@@ -379,12 +379,12 @@ text in ordinary layout containers such as `<div>` can supply prose on either
 side of the heading. Quotations, lists, standalone links and code blocks do not
 establish a new article in either representation. This includes a linked headline
 written as an inline HTML anchor or a Markdown reference link. Text outside a
-link in the same paragraph can still supply prose. A standalone form control
-such as a subscription button supplies no evidence of another article. Publisher names and rights notices
-may occur between articles or within a single article. Stories joined without
-a distinct heading can escape detection. For a labeled report cover, the
-section under a new H1 must also contain substantial prose with vocabulary
-distinct from the original title.
+link in the same paragraph can still supply prose. Subscription buttons and
+form labels alone cannot establish article prose after a summary or a new heading.
+Publisher names and rights notices may occur between articles or within a single
+article. Stories joined without a distinct heading can escape detection. For a
+labeled report cover, the section under a new H1 must also contain substantial
+prose with vocabulary distinct from the original title.
 
 The detector compares declared titles with the first H1, article prose and human-readable
 filenames. All three report paths resolve titles in the same order: frontmatter,

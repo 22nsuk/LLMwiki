@@ -16,6 +16,7 @@ OTHER = (
     "Researchers expect the instrument to provide calibrated measurements throughout its first mission."
 )
 SUMMARY = "**AI-generated summary**\n\n" + ARTICLE + "\n\nRead the full article for context.\n"
+EMAIL_SIGNUP = '<label for="email">Get library opening hours by email</label><input id="email" type="email">'
 
 ENGLISH_RIGHTS = "Copyright 2024 Example Press. All rights reserved."
 EXTENDED_RIGHTS = ENGLISH_RIGHTS + " No material from this publication may be reproduced without prior written permission."
@@ -428,6 +429,7 @@ def test_second_story_needs_a_heading_and_article_prose(notice, following, mixed
     (ARTICLE, f'<q>{OTHER}</q>', False),
     (ARTICLE, "<button>Subscribe now</button>", False),
     (ARTICLE, f"<button>Listen</button> {OTHER}", True),
+    (ARTICLE, f"{EMAIL_SIGNUP} {OTHER}", True),
     (ARTICLE, f"<article><p>{OTHER}</p></article>", True),
     (ARTICLE, f"<div><blockquote><p>{OTHER}</p></blockquote></div>", False),
     (f"<ul>\n\n<li><p>{ARTICLE}</p></li>\n\n</ul>", OTHER, False),
@@ -490,6 +492,10 @@ def test_korean_particles_do_not_turn_shared_title_words_into_mismatch():
         (False, False, EXTENDED_RIGHTS, ["raw_capture_body_missing"]),
         pytest.param(False, False, ARTICLE + "\n\n# Sign up for updates\n\n<button>Subscribe now</button>",
                      [], id="subscription-button-after-article"),
+        pytest.param(False, False, f"{ARTICLE}\n\n# Sign up for updates\n\n{EMAIL_SIGNUP}",
+                     [], id="email-label-after-article"),
+        pytest.param(False, False, f"{SUMMARY}\n<div>{EMAIL_SIGNUP}</div>",
+                     ["raw_capture_summary_only"], id="email-label-after-summary"),
         pytest.param(False, False, HTML_BLOCK_NOTICE, ["raw_capture_body_missing"], id="html-block-notice"),
         pytest.param(False, False, f"> {HTML_BLOCK_NOTICE}{HTML_BLOCK_NOTICE}", ["raw_capture_body_missing"],
                      id="quoted-html-notices"),

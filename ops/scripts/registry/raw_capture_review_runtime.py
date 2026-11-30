@@ -443,7 +443,7 @@ class _HTMLProse(HTMLParser):
     boundaries = frozenset(block_names) | {"pre", "textarea"}
     # These inline scopes retain their layout. Their text alone cannot
     # establish an article paragraph after a heading or a summary.
-    inline_excluded = {"a", "q", "code", "button", "select"}
+    inline_excluded = {"a", "button", "code", "label", "q", "select"}
     void = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
             "param", "source", "track", "wbr"}
 
