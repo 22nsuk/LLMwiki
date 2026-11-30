@@ -410,13 +410,18 @@ and register recovered bodies separately. A clear result means no recognized
 signal. Old report shapes remain readable; regenerate reports before relying on
 the new checks. Capture review does not change route/absorption authority.
 
+Normalization removes a cookie banner only when standalone consent controls lead
+to its closing action row. It preserves quoted notices, unfinished banners,
+intervening article prose and code examples. Metadata repairs retain structured
+YAML values and the indentation of the first Markdown block.
+
 Both report producers bind the complete raw and source-page file sets in
 `input_fingerprints.raw_files` and `input_fingerprints.source_pages`. Each digest
 covers sorted unique matrix paths, availability states, and full-file SHA-256
 hashes from the same reads used by the checks. Raw tail edits, source body edits,
 deletion/restoration, and changes to the referenced file set affect these
 digests. Reordering matrix rows leaves the file-set digests unchanged; the
-separate matrix byte fingerprint still changes. These digests are separate from
+separate matrix byte fingerprint covers the exact UTF-8 bytes consumed during admission. These digests are separate from
 the public `source_tree_fingerprint` and do not expose private file contents.
 Regenerate older reports before relying on corpus content identity: reports
 without these keys remain readable historical evidence but cannot establish it.

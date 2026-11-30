@@ -32,10 +32,11 @@ def _reject_json_constant(value: str) -> None:
     raise IntakeMatrixError(f"invalid JSON constant: {value}")
 
 
-def load_intake_matrix(matrix_path: Path) -> dict[str, Any]:
+def load_intake_matrix_snapshot(matrix_path: Path) -> tuple[dict[str, Any], str]:
     try:
+        text = matrix_path.read_bytes().decode("utf-8")
         matrix = json.loads(
-            matrix_path.read_text(encoding="utf-8"),
+            text,
             object_pairs_hook=_unique_json_object,
             parse_constant=_reject_json_constant,
         )
@@ -58,6 +59,11 @@ def load_intake_matrix(matrix_path: Path) -> dict[str, Any]:
             errors.append(f"{name} must exactly match matrix row counts (trimmed {field})")
     if errors:
         raise IntakeMatrixError("invalid intake matrix: " + "; ".join(errors))
+    return matrix, text
+
+
+def load_intake_matrix(matrix_path: Path) -> dict[str, Any]:
+    matrix, _ = load_intake_matrix_snapshot(matrix_path)
     return matrix
 
 

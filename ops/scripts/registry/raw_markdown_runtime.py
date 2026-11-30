@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
-import json
 import re
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 from ops.scripts.core.policy_runtime import report_path
 from ops.scripts.core.yaml_runtime import parse_simple_yaml
@@ -34,14 +35,9 @@ TRANSPORT_HEADER_PREFIXES = (
     "Number of Pages:",
     "Markdown Content:",
 )
-COOKIE_BLOCK_START_MARKERS = (
-    "[](https://www.cookiebot.com/",
-    "This website uses cookies",
-    "Consent Selection",
-)
-COOKIE_BLOCK_END_MARKERS = (
-    "Allow all Customize Allow selection Deny",
-)
+COOKIE_BANNER_LABELS = {"This website uses cookies", "Consent Selection"}
+COOKIE_BANNER_VENDOR_LINK = re.compile(r"\[\]\(https://www\.cookiebot\.com/[^()\s]*\)")
+COOKIE_BANNER_ACTIONS = "Allow all Customize Allow selection Deny"
 COOKIE_NOISE_MARKERS = (
     "cookiebot.com",
     "This website uses cookies",
@@ -326,7 +322,7 @@ def _metadata_changed(document: RawMarkdownDocument, metadata: dict[str, Any]) -
 
 
 def _body_changed(original: str, cleaned: str) -> bool:
-    return _normalized_newlines(original).rstrip("\n") != _normalized_newlines(cleaned).rstrip("\n")
+    return _normalized_newlines(original).strip("\n") != _normalized_newlines(cleaned).strip("\n")
 
 
 def _build_normalized_metadata(document: RawMarkdownDocument) -> dict[str, Any]:
@@ -356,28 +352,34 @@ def strip_transport_headers(body: str) -> tuple[str, bool]:
 
 
 def _strip_cookie_block(body: str) -> tuple[str, bool]:
-    lines = body.splitlines()
-    start_index: int | None = None
-    for index, line in enumerate(lines):
-        stripped = line.strip()
-        if any(marker in stripped for marker in COOKIE_BLOCK_START_MARKERS):
-            start_index = index
-            break
-    if start_index is None:
+    if COOKIE_BANNER_ACTIONS not in body:
         return body, False
-
-    end_index: int | None = None
-    for index in range(start_index, len(lines)):
-        stripped = lines[index].strip()
-        if any(marker in stripped for marker in COOKIE_BLOCK_END_MARKERS):
-            end_index = index + 1
-            break
-        if index > start_index and H1_RE.match(stripped):
-            end_index = index
-            break
-    if end_index is None:
-        end_index = len(lines)
-    return "\n".join(lines[:start_index] + lines[end_index:]), True
+    # Only standalone controls in ordinary Markdown paragraphs can be deleted.
+    # A heading, an example, or intervening article prose ends the candidate.
+    blocks, _ = markdown_blocks(body)
+    lines = body.split("\n")
+    start: int | None = None
+    for block in blocks:
+        if block.map is None or block.type == "inline":
+            continue
+        first, end = block.map
+        if block.type != "paragraph_open" or block.level != 0:
+            start = None
+            continue
+        labels = [line.strip() for line in lines[first:end]]
+        closes = labels[-1] == COOKIE_BANNER_ACTIONS
+        controls = labels[:-1] if closes else labels
+        if any(label not in COOKIE_BANNER_LABELS and not COOKIE_BANNER_VENDOR_LINK.fullmatch(label)
+               and not COOKIE_OPTION_RE.fullmatch(label) for label in controls):
+            start = None
+            continue
+        if start is None and controls and (
+            controls[0] in COOKIE_BANNER_LABELS or COOKIE_BANNER_VENDOR_LINK.fullmatch(controls[0])
+        ):
+            start = first
+        if start is not None and closes:
+            return "\n".join(lines[:start] + lines[end:]), True
+    return body, False
 
 
 def _strip_blob_localhost(body: str) -> tuple[str, bool]:
@@ -423,27 +425,14 @@ def _render_frontmatter(metadata: dict[str, Any]) -> str:
     ordered_keys = [key for key in FRONTMATTER_FIELD_ORDER if key in metadata]
     ordered_keys.extend(key for key in metadata if key not in ordered_keys)
 
-    lines = ["---"]
-    for key in ordered_keys:
-        value = metadata[key]
-        if isinstance(value, list):
-            lines.append(f"{key}:")
-            for item in value:
-                lines.append(f"  - {json.dumps(str(item), ensure_ascii=False)}")
-            continue
-        scalar = _string_value(value)
-        if scalar is None:
-            lines.append(f"{key}:")
-            continue
-        lines.append(f"{key}: {json.dumps(str(scalar), ensure_ascii=False)}")
-    lines.append("---")
-    return "\n".join(lines)
+    ordered = {key: metadata[key] for key in ordered_keys}
+    return "---\n" + yaml.safe_dump(ordered, allow_unicode=True, sort_keys=False) + "---"
 
 
 def _compose_text(metadata: dict[str, Any], body: str) -> str:
     frontmatter = _render_frontmatter(metadata)
     if body:
-        return f"{frontmatter}\n\n{body.lstrip()}"
+        return f"{frontmatter}\n\n{body}"
     return f"{frontmatter}\n"
 
 

@@ -33,7 +33,8 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         IntakeFile,
         IntakeMatrixError,
         intake_content_inputs,
-        load_intake_matrix as load_matrix,
+        load_intake_matrix,
+        load_intake_matrix_snapshot,
         read_intake_inputs,
     )
 else:
@@ -57,10 +58,13 @@ else:
         IntakeFile,
         IntakeMatrixError,
         intake_content_inputs,
-        load_intake_matrix as load_matrix,
+        load_intake_matrix,
+        load_intake_matrix_snapshot,
         read_intake_inputs,
     )
 
+
+load_matrix = load_intake_matrix
 
 DEFAULT_MATRIX = (
     "runs/run-20260422-raw-intake-registration-and-promotion/"
@@ -404,7 +408,7 @@ def build_report(
     runtime_context = context or RuntimeContext.from_policy(policy)
     generated_at = runtime_context.isoformat_z()
     resolved_matrix_path = _resolved_input_path(vault, matrix_path)
-    matrix = load_matrix(resolved_matrix_path)
+    matrix, matrix_text = load_intake_matrix_snapshot(resolved_matrix_path)
     entries = matrix["matrix"]
     inputs = read_intake_inputs(vault, entries)
     page_paths = corpus_page_paths(vault) if mode == "absorption_closeout" else {}
@@ -451,8 +455,8 @@ def build_report(
                 "ops/scripts/registry/raw_intake_input_runtime.py",
                 "ops/scripts/registry/raw_intake_absorption_runtime.py",
             ],
-            file_inputs={"matrix": resolved_matrix_path},
             text_inputs={
+                "matrix": matrix_text,
                 "mode": mode, **intake_content_inputs(entries, inputs),
                 **(absorption_content_inputs(audits, inputs, page_paths) if mode == "absorption_closeout" else {}),
             },

@@ -14,6 +14,7 @@ from ops.scripts.registry.raw_markdown_normalize import build_report
 from ops.scripts.registry.raw_markdown_runtime import (
     apply_raw_markdown_normalization,
     normalize_raw_markdown_file,
+    split_frontmatter,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -129,6 +130,40 @@ Body text.
             self.assertNotIn("blob:http://localhost", result.text)
             self.assertNotIn("Allow all Customize Allow selection Deny", result.text)
             self.assertIn("Body text.", result.text)
+
+    def test_write_preserves_article_text_and_cookie_examples(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for excerpt in (
+                'The notice read "This website uses cookies" during the study.',
+                "This website uses cookies",
+                "This website uses cookies\n\nIndependent findings.\n\nAllow all Customize Allow selection Deny",
+                "```text\nThis website uses cookies\nAllow all Customize Allow selection Deny\n```",
+            ):
+                with self.subTest(excerpt=excerpt):
+                    body = f"# Consent study\n\n{excerpt}\n\n## Results\nThe survey ran for six months.\n"
+                    path.write_text(body, encoding="utf-8")
+                    result = apply_raw_markdown_normalization(vault, path)
+                    self.assertNotIn("cookie_banner", result.removed_noise_classes)
+                    self.assertTrue(path.read_text(encoding="utf-8").endswith(body))
+
+    def test_metadata_repair_preserves_types_and_first_code_block(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "example.md"
+            body = "    total = 4\n    print(total)\n"
+            path.write_text(
+                "---\ntitle: Example\nsource: https://example.org\n"
+                "provenance: {edition: 2, verified: false}\nsamples: [1, 2]\n---\n\n" + body,
+                encoding="utf-8",
+            )
+            apply_raw_markdown_normalization(vault, path)
+            _, metadata, written_body = split_frontmatter(path.read_text(encoding="utf-8"))
+            self.assertEqual(metadata["provenance"], {"edition": 2, "verified": False})
+            self.assertEqual(metadata["samples"], [1, 2])
+            self.assertEqual(written_body, "\n" + body)
+            self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
 
     def test_normalizer_leaves_compliant_file_unchanged(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
