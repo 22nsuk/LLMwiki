@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-import hashlib
 import json
 from dataclasses import dataclass
 from typing import Any
 
+from ops.scripts.test.test_execution_command_runtime import (
+    recorded_toolchain_fingerprint,
+)
 from ops.scripts.test.test_execution_evidence_runtime import execution_evidence_failures
 
 REUSE_MISMATCH_SOURCE_TREE = "source_tree_mismatch"
@@ -37,16 +39,6 @@ class ReuseCurrentnessRequest:
     collect_nodeid_digest: dict[str, Any] | None
     local_corpus_policy_current: bool = True
     evidence_artifacts_current: bool = True
-
-
-def _toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
-    python_version = str(execution_environment.get("python_version", "")).strip()
-    pytest_version = str(execution_environment.get("pytest_version", "")).strip()
-    plugin_policy = execution_environment.get("plugin_autoload_policy", {})
-    plugin_policy = plugin_policy if isinstance(plugin_policy, dict) else {}
-    autoload_disabled = bool(plugin_policy.get("autoload_disabled"))
-    raw = f"python={python_version}|pytest={pytest_version}|plugin_autoload_disabled={autoload_disabled}"
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
 def _test_target_fingerprints_match(left: object, right: object) -> bool:
@@ -96,9 +88,8 @@ def _collect_nodeid_digest_matches(
 
 
 def _existing_toolchain_fingerprint(existing: dict[str, Any]) -> str:
-    execution_environment = existing.get("execution_environment")
-    if isinstance(execution_environment, dict):
-        return _toolchain_fingerprint(execution_environment)
+    if "execution_environment" in existing:
+        return recorded_toolchain_fingerprint(existing)
     return str(existing.get("toolchain_fingerprint", "")).strip()
 
 
@@ -238,7 +229,8 @@ def _reuse_currentness_diagnostics_from_request(
 
     existing_toolchain_fingerprint = _existing_toolchain_fingerprint(existing)
     checks["toolchain_fingerprint"] = (
-        existing_toolchain_fingerprint == request.current_toolchain_fingerprint
+        existing_toolchain_fingerprint not in {"", "unavailable"}
+        and existing_toolchain_fingerprint == request.current_toolchain_fingerprint
     )
     if not checks["toolchain_fingerprint"]:
         return _reuse_failure(

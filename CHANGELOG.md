@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Raw Markdown normalization preserves article text around cookie notices, YAML
+  value types and leading code indentation. Intake reports fingerprint the exact
+  matrix bytes they evaluated.
+- Goal session selection honors later changes to promotion history. Pytest
+  evidence reuse checks the versions observed through the selected launcher.
+
 ## 2026-10 — Git-based distribution
 
 - Retired project publication to PyPI, including the publisher Action and its

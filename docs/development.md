@@ -243,6 +243,11 @@ are output options: their paths do not restrict collection, become test-target
 fingerprints, or supply a focused selector for the pytest entrypoint guard.
 The wrapped execution keeps the requested JUnit output; collect-only omits it.
 
+Test summaries query the selected pytest launcher for its Python and pytest
+versions. Equivalent launcher paths can reuse the same evidence. A version
+change, an unavailable probe or a fingerprint from the earlier reporter-based
+measurement requires fresh execution before direct reuse.
+
 Before spending release-grade runtime, prefer the check/plan targets:
 `make release-run-ready-check`, `make release-sealed-run-ready-check`,
 `make release-sealed-run-ready-plan`, and

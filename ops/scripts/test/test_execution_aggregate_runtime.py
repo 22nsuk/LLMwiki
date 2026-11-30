@@ -28,6 +28,7 @@ from ops.scripts.core.source_tree_fingerprint_runtime import (
     release_source_tree_fingerprint,
 )
 from ops.scripts.test.test_execution_command_runtime import (
+    recorded_toolchain_fingerprint,
     toolchain_fingerprint as _toolchain_fingerprint,
 )
 from ops.scripts.test.test_execution_derivation_runtime import (
@@ -104,6 +105,7 @@ def reusable_aggregate_summary_diagnostics(
     checks = {
         "artifact_kind": existing.get("artifact_kind") == "test_execution_summary",
         "status": existing.get("status") == "pass",
+        "toolchain_fingerprint": bool(recorded_toolchain_fingerprint(existing)),
         "execution_evidence": current_artifact_consistency["status"] != "fail" and not execution_evidence_failures(
             existing.get("pytest_collect_nodeid_digest", {}),
             existing.get("nodeid_outcome_consistency", {}),
@@ -478,6 +480,8 @@ def build_aggregate_report(
     evidence_artifact_consistency = aggregate_evidence_artifact_consistency(vault, shards)
     failures = execution_evidence_failures(collect_nodeid_digest, nodeid_outcome_consistency, evidence_artifact_consistency)
     for shard in shards:
+        if not recorded_toolchain_fingerprint(shard):
+            failures.append("unverified pytest launcher in shard")
         failures.extend(execution_evidence_failures(
             shard.get("pytest_collect_nodeid_digest", {}), shard.get("nodeid_outcome_consistency", {}),
             shard.get("evidence_artifact_consistency", {}),

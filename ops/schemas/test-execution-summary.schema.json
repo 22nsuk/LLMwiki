@@ -299,7 +299,7 @@
       "properties": {
         "python_version": {
           "type": "string",
-          "pattern": "^\\d+\\.\\d+\\.\\d+.*$"
+          "pattern": "^(unavailable|\\d+\\.\\d+\\.\\d+.*)$"
         },
         "pytest_version": {
           "type": "string",

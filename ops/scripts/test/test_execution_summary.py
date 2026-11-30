@@ -55,6 +55,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         collection_semantic_command_text as _collection_semantic_command_text,
         display_command as _display_command,
         parse_pytest_counts,
+        recorded_toolchain_fingerprint,
         semantic_command,
         semantic_command_text as _semantic_command_text,
         tail_text as _tail_text,
@@ -159,6 +160,7 @@ else:
         collection_semantic_command_text as _collection_semantic_command_text,
         display_command as _display_command,
         parse_pytest_counts,
+        recorded_toolchain_fingerprint,
         semantic_command,
         semantic_command_text as _semantic_command_text,
         tail_text as _tail_text,
@@ -1011,6 +1013,8 @@ def build_reused_report(
             recorded_counts=dict(existing.get("counts", {})),
         ),
     )
+    if recorded_toolchain_fingerprint(existing) != report["toolchain_fingerprint"]:
+        raise ValueError("reused summary pytest launcher fingerprint mismatch")
     dependency = merge_local_corpus_policy_dependencies(vault, [report, existing])
     if dependency == UNKNOWN_LOCAL_CORPUS_POLICY:
         raise ValueError("reused summary local corpus policy drift or missing binding")
@@ -1472,6 +1476,7 @@ def _executed_report_for_args(
     collect_nodeid_digest: dict[str, Any] | None,
 ) -> tuple[dict[str, Any], int]:
     policy_inputs = _capture_test_policy_inputs(vault, args.policy, collect_nodeid_digest)
+    initial_environment = build_execution_environment(vault, args.command)
     interrupted = False
     started_at = time.monotonic()
     try:
@@ -1515,6 +1520,8 @@ def _executed_report_for_args(
         evidence_artifacts=[] if interrupted else _evidence_artifacts_for_args(vault, args, result),
         deselection_policy_path=args.deselection_policy,
     )
+    if report["execution_environment"] != initial_environment:
+        raise ValueError("pytest execution environment changed during the test command")
     _validate_test_policy_inputs(
         vault, policy_inputs, report["input_fingerprints"], operation="test execution",
     )

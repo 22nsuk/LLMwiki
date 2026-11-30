@@ -293,7 +293,7 @@ def _derived_fixture(
         ),
     }
     result = TimedProcessResult(
-        args=["python", "-m", "pytest"],
+        args=[sys.executable, "-m", "pytest"],
         returncode=0,
         stdout=stdout,
         stderr="",
@@ -303,7 +303,7 @@ def _derived_fixture(
     )
     full_summary = build_report(
         vault,
-        command=["python", "-m", "pytest"],
+        command=[sys.executable, "-m", "pytest"],
         result=result,
         duration_ms=10,
         suite="full-shard-1",

@@ -378,6 +378,51 @@ def test_invalid_legacy_shards_cannot_cancel_count_drift_or_be_reused(tmp_path: 
     assert aggregate["represents_full_suite"] is False
 
 
+@pytest.mark.parametrize("console", [False, True], ids=["python-module", "console-script"])
+def test_stored_versions_match_the_process_that_ran_pytest(tmp_path: Path, console: bool) -> None:
+    seed_minimal_vault(tmp_path)
+    output = tmp_path / "tmp/summary.json"
+    output.parent.mkdir(exist_ok=True)
+    test = tmp_path / "tests/test_env.py"
+    test.parent.mkdir(exist_ok=True)
+    test.write_text(
+        "import json, platform, pytest\nfrom pathlib import Path\n"
+        "def test_env():\n"
+        "    Path('tmp/versions.json').write_text(json.dumps([platform.python_version(), pytest.__version__]))\n",
+        encoding="utf-8",
+    )
+    command = (["pytest"] if console else [sys.executable, "-m", "pytest"]) + ["tests/test_env.py"]
+    with patch("platform.python_version", return_value="3.10.99"):
+        assert summary_main(["--vault", str(tmp_path), "--out", "tmp/summary.json", "--", *command]) == 0
+    environment = json.loads(output.read_text())["execution_environment"]
+    assert [environment["python_version"], environment["pytest_version"]] == json.loads(
+        (tmp_path / "tmp/versions.json").read_text()
+    )
+
+
+def test_reporter_based_fingerprint_requires_fresh_execution(tmp_path: Path) -> None:
+    seed_minimal_vault(tmp_path)
+    command = [sys.executable, "-m", "pytest"]
+    report = build_report(tmp_path, command=command, suite="unit", duration_ms=1,
+                          result=_result(returncode=0, stdout="1 passed"), context=_fixed_context())
+    env = report["execution_environment"]
+    legacy = (f"python={env['python_version']}|pytest={env['pytest_version']}|"
+              f"plugin_autoload_disabled={env['plugin_autoload_policy']['autoload_disabled']}")
+    report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]
+    diagnostics = reuse_currentness_diagnostics(
+        report, vault=tmp_path, command=command, suite="unit",
+        collect_nodeids=False, collect_nodeid_digest=None,
+    )
+    assert diagnostics["reason"] == REUSE_MISMATCH_INTERPRETER_TOOLCHAIN
+    with pytest.raises(ValueError, match="launcher fingerprint"):
+        build_reused_report(tmp_path, existing=report, command=command, suite="unit")
+    path = tmp_path / "ops/reports/shard.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report), encoding="utf-8")
+    aggregate = build_aggregate_report(tmp_path, shard_paths=["ops/reports/shard.json"], suite="unit")
+    assert aggregate["status"] == "fail"
+
+
 def test_reuse_validates_recorded_counts_instead_of_truncated_output(tmp_path: Path) -> None:
     seed_minimal_vault(tmp_path)
     command = ["python", "-m", "pytest"]
@@ -1193,6 +1238,12 @@ def test_removed_cache_policy_runs_real_pytest_with_current_default_policy(tmp_p
     assert refreshed.get("summary_mode") != "reused"
 
 
+@pytest.fixture(autouse=True)
+def python_for_test_commands(monkeypatch):
+    # Fixtures launching "python" need the interpreter with the test dependencies.
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"])
+
+
 class TestExecutionSummaryTest(unittest.TestCase):
     def test_parse_pytest_counts_reads_terminal_summary(self) -> None:
         counts = parse_pytest_counts(
@@ -1422,8 +1473,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
             seed_minimal_vault(vault)
 
             with patch(
-                "ops.scripts.test.test_execution_command_runtime.platform.python_version",
-                return_value="3.10.99",
+                "ops.scripts.test.test_execution_command_runtime._pytest_versions",
+                return_value=("3.10.99", "8.3.5"),
             ):
                 report = build_report(
                     vault,
@@ -1649,7 +1700,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
             test_file.parent.mkdir(parents=True, exist_ok=True)
             test_file.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
             existing_command = ["python", "-m", "pytest", "tests/test_sample.py"]
-            current_command = ["/opt/venv/bin/python3", "-m", "pytest", "tests/test_sample.py"]
+            current_command = [sys.executable, "-m", "pytest", "tests/test_sample.py"]
             existing = build_report(
                 vault,
                 command=existing_command,
@@ -1681,6 +1732,23 @@ class TestExecutionSummaryTest(unittest.TestCase):
                     collect_nodeid_digest=None,
                 )
             )
+
+    def test_reuse_requires_an_observable_pytest_launcher(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            command = [sys.executable, "-m", "pytest"]
+            existing = build_report(
+                vault, command=command, result=_result(returncode=0, stdout="1 passed"),
+                duration_ms=1, suite="unit", context=_fixed_context(),
+            )
+            missing_launcher = str(vault / "removed-env" / "python")
+            diagnostics = reuse_currentness_diagnostics(
+                existing, vault=vault, command=[missing_launcher, *command[1:]],
+                suite="unit", collect_nodeids=False, collect_nodeid_digest=None,
+            )
+            self.assertFalse(diagnostics["reusable"])
+            self.assertEqual(diagnostics["reason"], REUSE_MISMATCH_INTERPRETER_TOOLCHAIN)
 
     def test_interpreter_path_classification_is_portable_and_does_not_record_absolute_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

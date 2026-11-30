@@ -1,16 +1,15 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.metadata
 import os
-import platform
 import re
 import shlex
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ops.scripts.core.command_runtime import TimedProcessResult
+from ops.scripts.core.command_runtime import TimedProcessResult, run_with_timeout
 from ops.scripts.core.output_runtime import sanitize_report_text
 
 TAIL_LINE_COUNT = 80
@@ -189,11 +188,53 @@ def collection_semantic_command(command: list[str]) -> list[str]:
                        if arg.option not in PYTEST_JUNIT_OUTPUT_FLAGS for token in arg.tokens)]
 
 
-def _pytest_version() -> str:
-    try:
-        return importlib.metadata.version("pytest")
-    except importlib.metadata.PackageNotFoundError:
-        return "unavailable"
+def _pytest_versions(vault: Path, command: list[str]) -> tuple[str, str]:
+    """Ask the selected pytest launcher for both versions without collecting tests."""
+    start = _pytest_args_start(command)
+    unknown = ("unavailable", "unavailable")
+    if start is None:
+        return unknown
+    launcher = command[:start]
+    if launcher[-2:] == ["-m", "pytest"]:
+        # Forward interpreter options, but never replay a shell or a script
+        # prefix as part of a reuse check.
+        options = launcher[1:-2]
+        for i, arg in enumerate(options):
+            if arg in {"-c", "-m", "--"}:
+                return unknown
+            if not arg.startswith("-") and (i == 0 or options[i - 1] not in {"-X", "-W"}):
+                return unknown
+        probe = "import platform, pytest; print(platform.python_version(), pytest.__version__)"
+        try:
+            result = run_with_timeout([*launcher[:-2], "-c", probe], cwd=vault, timeout_seconds=15)
+        except OSError:
+            return unknown
+        versions = re.fullmatch(r"(\d+\.\d+\.\d+\S*) (\S+)", result.stdout.strip())
+        if result.returncode == 0 and not result.timed_out and versions:
+            return versions[1], versions[2]
+        return unknown
+    if start != 1:
+        return unknown
+    # Console scripts own their interpreter choice. Ask pytest for its trace header.
+    # The repeated --version enters configuration even on pytest's fast version path.
+    with tempfile.TemporaryDirectory() as temp:
+        trace = Path(temp) / "pytest.log"
+        try:
+            result = run_with_timeout(
+                [*launcher, "--noconftest", "--version", "--version", f"--debug={trace}"],
+                cwd=vault, timeout_seconds=15,
+            )
+            if result.returncode == 0 and not result.timed_out:
+                with trace.open(encoding="utf-8") as handle:
+                    match = re.fullmatch(
+                        r"versions pytest-([^, ]+), python-(\d+\.\d+\.\d+\S*)",
+                        handle.readline().strip(),
+                    )
+                if match:
+                    return match[2].removesuffix(".final.0"), match[1]
+        except (OSError, UnicodeError):
+            pass  # The launcher or its version trace is unavailable.
+    return "unavailable", "unavailable"
 
 
 def _major_minor(version: str) -> str:
@@ -237,8 +278,7 @@ def _toolchain_contract(python_version: str, pytest_version: str) -> dict[str, A
 def build_execution_environment(vault: Path, command: list[str]) -> dict[str, Any]:
     env_value = os.environ.get(PYTEST_PLUGIN_AUTOLOAD_ENV, "")
     command_executable = str(command[0]) if command else ""
-    python_version = platform.python_version()
-    pytest_version = _pytest_version()
+    python_version, pytest_version = _pytest_versions(vault, command)
     return {
         "python_version": python_version,
         "pytest_version": pytest_version,
@@ -279,8 +319,20 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     pytest_version = str(execution_environment.get("pytest_version", "")).strip()
     plugin_policy = execution_environment.get("plugin_autoload_policy", {})
     autoload_disabled = bool(plugin_policy.get("autoload_disabled"))
-    raw = f"python={python_version}|pytest={pytest_version}|plugin_autoload_disabled={autoload_disabled}"
+    if "unavailable" in (python_version, pytest_version):
+        return "unavailable"
+    raw = f"pytest-launcher-v1|python={python_version}|pytest={pytest_version}|plugin_autoload_disabled={autoload_disabled}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def recorded_toolchain_fingerprint(summary: dict[str, Any]) -> str:
+    stored = str(summary.get("toolchain_fingerprint", "")).strip()
+    environment = summary.get("execution_environment")
+    if not isinstance(environment, dict) or stored in {"", "unavailable"}:
+        return ""
+    if stored != toolchain_fingerprint(environment):
+        return ""
+    return stored
 
 
 def parse_pytest_counts(*streams: str) -> dict[str, int]:
