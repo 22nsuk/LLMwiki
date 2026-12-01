@@ -394,16 +394,64 @@ _ROW_MARKDOWN = MarkdownIt("commonmark")
 _ROW_MARKDOWN.inline.ruler.before("newline", "capture_row_break", _record_row_break)
 
 
+class _SourceHTMLScope(HTMLParser):
+    """Track quoted or literal source across Markdown tokens and block boundaries."""
+
+    protected = {"a", "blockquote", "code", "kbd", "pre", "q", "samp", "script", "style", "textarea"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.open_tags: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self.protected:
+            self.open_tags.append(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self.open_tags:
+            while self.open_tags.pop() != tag:
+                pass
+
+    @property
+    def outside(self) -> bool:
+        return not (self.open_tags or self.rawdata)
+
+
+def _independent_boundaries(block: Token, env: EnvType, scope: _SourceHTMLScope) -> set[int]:
+    """Return the source offsets at which a paragraph row can begin or end."""
+    if "<" not in block.content and "\n" not in block.content:
+        return {-1, len(block.content)} if scope.outside else set()
+    boundaries = {-1} if scope.outside else set()
+    for token in _inline_tokens(block.content, env, _ROW_MARKDOWN):
+        if token.type == "html_inline":
+            scope.feed(token.content)
+        elif token.level == 0 and "newline_offset" in token.meta and scope.outside:
+            boundaries.add(token.meta["newline_offset"])
+    if scope.outside:
+        boundaries.add(len(block.content))
+    return boundaries
+
+
 def independent_paragraph_rows(body: str, lines: list[str]) -> tuple[set[int], set[int]]:
     """Locate complete inline rows in top-level paragraphs and direct bullet items."""
     blocks, env = markdown_blocks(body)
     paragraphs: set[int] = set()
     bullet_items: set[int] = set()
+    scope = _SourceHTMLScope()
     top = ""
     for index, block in enumerate(blocks):
         if block.level == 0:
             top = block.type
-        if block.type != "inline" or block.map is None or blocks[index - 1].type != "paragraph_open":
+        try:
+            if block.type == "html_block":
+                scope.feed(block.content)
+            if block.type != "inline" or block.map is None:
+                continue
+            boundaries = _independent_boundaries(block, env, scope)
+        except (ValueError, AssertionError):
+            # After malformed HTML we can only establish the earlier rows.
+            break
+        if blocks[index - 1].type != "paragraph_open":
             continue
         if top == "paragraph_open":
             rows = paragraphs
@@ -418,20 +466,10 @@ def independent_paragraph_rows(body: str, lines: list[str]) -> tuple[set[int], s
             first += 1
         while first < end and not lines[end - 1].strip():
             end -= 1
-        if end == first + 1:
-            rows.add(first)
-            continue
-        offsets = [m.start() for m in re.finditer("\n", block.content)]
-        if len(offsets) != end - first - 1:
-            continue  # Whitespace trimming changed the block's source span.
-        breaks = {
-            token.meta["newline_offset"] for token in _inline_tokens(block.content, env, _ROW_MARKDOWN)
-            if token.level == 0 and "newline_offset" in token.meta
-        }
-        # A row is independent only if neither boundary falls inside Markdown
-        # syntax (a link destination, code span, nested emphasis, etc.).
-        boundaries = [True, *(offset in breaks for offset in offsets), True]
-        rows.update(first + i for i in range(end - first) if boundaries[i] and boundaries[i + 1])
+        offsets = [-1, *(m.start() for m in re.finditer("\n", block.content)), len(block.content)]
+        if len(offsets) == end - first + 1:
+            rows.update(first + i for i in range(end - first)
+                        if offsets[i] in boundaries and offsets[i + 1] in boundaries)
     return paragraphs, bullet_items
 
 

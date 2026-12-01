@@ -229,6 +229,24 @@ Body text.
             self.assertEqual(split_frontmatter(path.read_text())[2], f"\n{examples}\nFirst.\nLast.\n")
             self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
 
+    def test_write_preserves_noise_examples_inside_html(self) -> None:
+        banner = "This website uses cookies\nAllow all Customize Allow selection Deny"
+        blob = "blob:http://localhost/123"
+        examples = (
+            f'Quoted <Q cite="a>b">\n{banner}\n</Q> here.\n'
+            f"Example <code>\n{blob}\n</code> continues.\n"
+            f"Spans paragraphs <q><q>nested</q>\n\n{banner}\n\n</q> ends.\n"
+            f"<pre><code>\n\n{blob}\n\n</code></pre>\n"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            path.write_text(f"{examples}\nLiteral `<q>` only.\n{banner}\n{blob}\nArticle.\n")
+            result = apply_raw_markdown_normalization(vault, path)
+            self.assertEqual(result.removed_noise_classes, ["cookie_banner", "blob_localhost"])
+            self.assertEqual(split_frontmatter(path.read_text())[2], f"\n{examples}\nLiteral `<q>` only.\nArticle.\n")
+            self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
     def test_date_repair_retains_the_other_fields_explicit_timestamp(self) -> None:
         from tests.minimal_vault_runtime import seed_minimal_vault
 
