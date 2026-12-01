@@ -247,10 +247,18 @@ Collection and execution use the selected pytest launcher, including Python
 interpreter options such as `-O`. Summaries and collection manifests bind the
 Python and pytest versions, interpreter options, effective Python optimization
 level, Python warning options (including `PYTHONWARNINGS`), and the plugin
-autoload setting. The launcher fingerprints the discovered pytest config,
-configured `addopts`, `PYTEST_ADDOPTS`, and `PYTEST_PLUGINS`. Collection runs
-with the execution's selectors and plugins and records pytest's final item IDs
+autoload setting. The launcher binds node IDs to pytest's root relative to the
+vault. It fingerprints the config location and contents, configured `addopts`,
+`PYTEST_ADDOPTS`, `PYTEST_PLUGINS`, expanded `@argument-files`, and the
+registered pytest entry point plugins and their distribution versions. Collection
+uses the execution's selectors and plugins and records pytest's final item IDs
 directly. JUnit and log output files are reserved for execution.
+
+Discovery overrides such as `-o python_files=...` produce subset evidence,
+including when supplied through `addopts`. Unrecognized ini overrides also produce
+subset evidence because plugins can use them to narrow discovery. Last-failed and stepwise selections
+depend on mutable pytest cache entries. These commands require fresh execution
+and recheck the selected node IDs when consuming a saved manifest.
 
 Subset derivation permits differences in positional test targets, marker and
 keyword expressions, deselection, and supported output options. Plugin,

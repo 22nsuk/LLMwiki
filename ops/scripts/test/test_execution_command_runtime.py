@@ -217,6 +217,7 @@ class _PytestRuntime(NamedTuple):
     disable_autoload_option: bool
     options_digest: str
     configured_args: tuple[str, ...] = ()
+    cache_dependent_selection: bool = False
 
 
 def _observe_pytest(
@@ -276,12 +277,15 @@ def pytest_limits_collection(command: list[str]) -> bool:
             return True
         if arg.option not in PYTEST_OPTION_VALUE_FLAGS | PYTEST_BOOLEAN_FLAGS:
             return True
-        if (
-            arg.option in {"-o", "--override-ini"}
-            and str(arg.value).startswith("addopts=")
-            and str(arg.value).removeprefix("addopts=").strip()
-        ):
-            return True
+        if arg.option in {"-o", "--override-ini"}:
+            key, _, value = str(arg.value).partition("=")
+            if key == "addopts" and not value.strip():
+                continue
+            # Plugin-defined ini settings can also restrict discovery. Only
+            # recognize overrides with known reporting-only behavior here.
+            if key not in {"verbosity_assertions", "verbosity_test_cases", "junit_suite_name",
+                           "junit_logging", "junit_log_passing_tests", "junit_duration_report", "junit_family"}:
+                return True
     return False
 
 
@@ -356,6 +360,7 @@ def build_execution_environment(vault: Path, command: list[str]) -> dict[str, An
         "python_options_sha256": options_hash,
         "python_optimize": runtime.optimize,
         "pytest_options_sha256": hashlib.sha256(json.dumps(outcome_settings).encode()).hexdigest() if runtime.options_digest else None,
+        "cache_dependent_selection": runtime.cache_dependent_selection,
         "configured_selection": pytest_limits_collection(["pytest", *runtime.configured_args]),
         "pytest_version": runtime.pytest_version,
         "plugin_autoload_policy": {
@@ -404,7 +409,7 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v5|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v6|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}")
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 

@@ -260,15 +260,26 @@ def test_junit_authority_fails_closed_for_missing_duplicate_unmatched_or_malform
         )
 
 
-def test_derived_cli_rejects_outcome_changing_plugin_options(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+@pytest.mark.parametrize("difference", ["plugin", "rootpath"])
+def test_derived_cli_rejects_incompatible_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, difference: str,
 ) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
-    (tmp_path / "test_mode.py").write_text(
-        "def test_plugin(request): assert request.config.pluginmanager.hasplugin('xdist')\n"
-        "def test_other(): pass\n"
-    )
+    if difference == "rootpath":
+        nested = tmp_path / "nested"
+        nested.mkdir()
+        for root in (tmp_path, nested):
+            (root / "pytest.ini").write_text("[pytest]\ntestpaths = tests\n")
+            (root / "tests").mkdir(exist_ok=True)
+            (root / "tests/test_case.py").write_text(f"def test_value(): assert {root == tmp_path}\n")
+        subset_args = ["nested/tests/test_case.py"]
+    else:
+        (tmp_path / "test_mode.py").write_text(
+            "def test_plugin(request): assert request.config.pluginmanager.hasplugin('xdist')\n"
+            "def test_other(): pass\n"
+        )
+        subset_args = ["-k", "test_plugin", "-p", "no:xdist"]
     common = ["--vault", str(tmp_path), "--collect-nodeids"]
     command = ["--", sys.executable, "-m", "pytest"]
     full = "tmp/full.json"
@@ -278,7 +289,7 @@ def test_derived_cli_rejects_outcome_changing_plugin_options(
     assert summary_main([*common, "--collection-only", "--out", manifest, *command]) == 0
     assert summary_main([*common, "--collection-manifest", manifest, "--out", full, "--junit-xml-path", junit,
                          *command, "--junitxml", junit]) == 0
-    subset = [*command, "-k", "test_plugin", "-p", "no:xdist"]
+    subset = [*command, *subset_args]
     assert summary_main([*common, "--out", "tmp/direct.json", *subset]) == 1
     assert summary_main([*common, "--collection-only", "--out", selected, *subset]) == 0
     assert summary_main(["--vault", str(tmp_path), "--derive-subset-from-full", "--out", "tmp/derived.json",

@@ -261,6 +261,73 @@ def test_partial_execution_cannot_become_full_suite_evidence(
     assert aggregate["represents_full_suite"] is False
 
 
+@pytest.mark.parametrize("source", ["ini", "self-overriding-ini", "environment", "cli"])
+def test_discovery_override_cannot_certify_full_suite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "test_green.py").write_text("def test_green(): pass\n")
+    (tmp_path / "test_red.py").write_text("def test_red(): assert False\n")
+    override = ["-o", "python_files=test_green.py"]
+    if source in {"ini", "self-overriding-ini"}:
+        if source == "self-overriding-ini":
+            override.extend(["-o", "addopts="])
+        (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = " + " ".join(override) + "\n")
+    elif source == "environment":
+        monkeypatch.setenv("PYTEST_ADDOPTS", " ".join(override))
+    command = ["--", sys.executable, "-m", "pytest", *(override if source == "cli" else [])]
+    args = ["--vault", str(tmp_path), "--suite", "full", "--collect-nodeids"]
+    manifest = "tmp/collection.json"
+    assert summary_main([*args, "--out", manifest, "--collection-only", *command]) == 0
+    assert json.loads((tmp_path / manifest).read_bytes())["selection_kind"] == "selector_subset"
+    # Older pytest does not apply discovery overrides originating in ini addopts.
+    direct = subprocess.run(command[1:], cwd=tmp_path, capture_output=True, timeout=30)
+    assert direct.returncode in {0, 1}
+    assert summary_main([*args, "--out", "tmp/run.json", "--collection-manifest", manifest, *command]) == direct.returncode
+    report = json.loads((tmp_path / "tmp/run.json").read_bytes())
+    assert report["counts"]["passed"] == 1
+    assert report["counts"]["failed"] == direct.returncode
+    assert not report["represents_full_suite"]
+
+
+def test_cached_manifest_rechecks_last_failed_node_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "test_pair.py").write_text("def test_one(): pass\ndef test_two(): pass\n")
+    cache = tmp_path / ".pytest_cache/v/cache/lastfailed"
+    cache.parent.mkdir(parents=True)
+    cache.write_text(json.dumps({"test_pair.py::test_one": True}))
+    args = ["--vault", str(tmp_path), "--collect-nodeids"]
+    command = ["--", sys.executable, "-m", "pytest", "--lf"]
+    manifest = "tmp/collection.json"
+    assert summary_main([*args, "--out", manifest, "--collection-only", *command]) == 0
+    cache.write_text(json.dumps({"test_pair.py::test_two": True}))
+    with pytest.raises(ValueError, match="cache changed the selected node IDs"):
+        summary_main([*args, "--out", "tmp/run.json", "--collection-manifest", manifest, *command])
+    assert not (tmp_path / "tmp/run.json").exists()
+
+
+def test_last_failed_cache_change_requires_new_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --lf\n")
+    (tmp_path / "test_pair.py").write_text("def test_green(): pass\ndef test_red(): assert False\n")
+    cache = tmp_path / ".pytest_cache/v/cache/lastfailed"
+    cache.parent.mkdir(parents=True)
+    cache.write_text(json.dumps({"test_pair.py::test_green": True}))
+    args = ["--vault", str(tmp_path), "--collect-nodeids", "--out", "tmp/run.json"]
+    command = ["--", sys.executable, "-m", "pytest"]
+    assert summary_main([*args, *command]) == 0
+    out = tmp_path / "tmp/run.json"
+    passing = out.read_bytes()
+    assert json.loads(passing)["counts"]["passed"] == 1
+    assert summary_main([*args, "--reuse-only", *command]) == 1
+    assert out.read_bytes() == passing
+    assert summary_main([*args, "--reuse-if-current", *command]) == 1
+    report = json.loads(out.read_bytes())
+    assert report["counts"]["failed"] == 1
+    assert report["pytest_collect_nodeid_digest"]["nodeid_count"] == 2
+
+
 def test_collection_keeps_configuration_and_ini_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
@@ -486,6 +553,35 @@ def test_effective_plugin_autoload_policy_controls_reuse_and_collection(
     assert report["counts"]["failed"] == 1
 
 
+def test_changed_pytest11_registration_invalidates_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    seed_minimal_vault(vault)
+    plugins = tmp_path / "plugins"
+    metadata = plugins / "fixture_plugin-1.dist-info"
+    metadata.mkdir(parents=True)
+    (metadata / "METADATA").write_text("Metadata-Version: 2.1\nName: fixture-plugin\nVersion: 1\n")
+    (plugins / "fixture_plugin.py").write_text("")
+    entry = metadata / "entry_points.txt"
+    entry.write_text("[pytest11]\nfixture-plugin = fixture_plugin\n")
+    monkeypatch.setenv("PYTHONPATH", str(plugins))
+    monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
+    (vault / "test_plugin.py").write_text(
+        "def test_plugin(request): assert request.config.pluginmanager.hasplugin('fixture-plugin')\n"
+    )
+    args = ["--vault", str(vault), "--collect-nodeids", "--out", "tmp/run.json"]
+    command = ["--", sys.executable, "-m", "pytest"]
+    assert summary_main([*args, *command]) == 0
+    out = vault / "tmp/run.json"
+    passing = out.read_bytes()
+    assert summary_main([*args, "--reuse-only", *command]) == 0
+    entry.unlink()
+    assert summary_main([*args, "--reuse-only", *command]) == 1
+    assert out.read_bytes() == passing
+    assert summary_main([*args, *command]) == 1
+    assert json.loads(out.read_bytes())["counts"]["failed"] == 1
+
+
 def test_console_probe_respects_noconftest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_ADDOPTS", "--noconftest")
@@ -500,18 +596,29 @@ def test_console_probe_respects_noconftest(tmp_path: Path, monkeypatch: pytest.M
     assert summary_main([*args, "--reuse-only", *command]) == 0
 
 
-def test_warning_environment_invalidates_passing_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    seed_minimal_vault(tmp_path)
+@pytest.mark.parametrize("source", ["environment", "nested-argfile"])
+def test_warning_environment_invalidates_passing_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    seed_minimal_vault(vault)
     monkeypatch.delenv("PYTHONWARNINGS", raising=False)
-    (tmp_path / "test_warning.py").write_text(
+    (vault / "test_warning.py").write_text(
         "import warnings\ndef test_warning(): warnings.warn('review regression', UserWarning)\n"
     )
-    args = ["--vault", str(tmp_path), "--collect-nodeids", "--out", "tmp/run.json"]
+    args = ["--vault", str(vault), "--collect-nodeids", "--out", "tmp/run.json"]
     command = ["--", sys.executable, "-m", "pytest", "test_warning.py"]
+    options = tmp_path / "warnings.args"
+    if source == "nested-argfile":
+        options.write_text("-W\nignore\n")
+        (tmp_path / "pytest.args").write_text(f"@{options}\n")
+        command.append(f"@{tmp_path / 'pytest.args'}")
     assert summary_main([*args, *command]) == 0
-    out = tmp_path / "tmp/run.json"
+    out = vault / "tmp/run.json"
     passing = out.read_bytes()
-    monkeypatch.setenv("PYTHONWARNINGS", "error")
+    if source == "nested-argfile":
+        options.write_text("-W\nerror\n")
+    else:
+        monkeypatch.setenv("PYTHONWARNINGS", "error")
     assert summary_main([*args, "--reuse-only", *command]) == 1
     assert out.read_bytes() == passing
     assert summary_main([*args, *command]) == 1
@@ -606,7 +713,7 @@ def test_collection_only_rejects_launcher_drift_before_writing_manifest(tmp_path
     assert target.read_bytes() == b"previous manifest"
 
 
-@pytest.mark.parametrize("version", [1, 2, 3, 4])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5])
 def test_old_fingerprints_require_fresh_execution(tmp_path: Path, version: int) -> None:
     seed_minimal_vault(tmp_path)
     command = [sys.executable, "-m", "pytest"]
@@ -624,8 +731,8 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, version: int) 
     if version == 1:
         env.pop("python_options_sha256")
         legacy = f"{versions}|{plugin}"
-    elif version == 4:
-        legacy = (f"pytest-launcher-v4|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
+    elif version >= 4:
+        legacy = (f"pytest-launcher-v{version}|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
                   f"|pytest_options={env['pytest_options_sha256']}|{plugin}")
     else:
         prefix = "pytest-launcher-v2" if version == 2 else f"pytest-launcher-v3|optimize={env['python_optimize']}"

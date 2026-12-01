@@ -896,6 +896,7 @@ def reuse_currentness_diagnostics(
             current_source_tree_fingerprint=release_source_tree_fingerprint(vault),
             current_semantic_command=_semantic_command_text(vault, command),
             current_toolchain_fingerprint=_toolchain_fingerprint(current_execution_environment),
+            cache_dependent_selection=current_execution_environment["cache_dependent_selection"],
             current_display_command=_display_command(vault, command),
             current_target_fingerprints=current_target_fingerprints,
             current_deselected_tests=current_deselected_tests,
@@ -998,6 +999,8 @@ def build_reused_report(
             recorded_counts=dict(existing.get("counts", {})),
         ),
     )
+    if report["execution_environment"]["cache_dependent_selection"]:
+        raise ValueError("pytest cache-dependent selection requires fresh execution")
     if recorded_toolchain_fingerprint(existing) != report["toolchain_fingerprint"]:
         raise ValueError("reused summary pytest launcher fingerprint mismatch")
     dependency = merge_local_corpus_policy_dependencies(vault, [report, existing])
@@ -1476,6 +1479,11 @@ def _executed_report_for_args(
     if (collect_nodeid_digest and collect_nodeid_digest.get("status") == "collected"
             and collect_nodeid_digest.get("toolchain_fingerprint") != _toolchain_fingerprint(initial_environment)):
         raise ValueError("collection pytest launcher fingerprint mismatch; regenerate the collection manifest")
+    if args.collection_manifest and collect_nodeid_digest and initial_environment["cache_dependent_selection"]:
+        current = collect_pytest_nodeid_digest(vault, args.command, timeout_seconds=args.collect_timeout_seconds,
+                                               policy_path=args.policy)
+        if current["status"] != "collected" or current["sha256"] != collect_nodeid_digest["sha256"]:
+            raise ValueError("pytest cache changed the selected node IDs; regenerate the collection manifest")
     interrupted = False
     started_at = time.monotonic()
     try:

@@ -39,6 +39,7 @@ class ReuseCurrentnessRequest:
     collect_nodeid_digest: dict[str, Any] | None
     local_corpus_policy_current: bool = True
     evidence_artifacts_current: bool = True
+    cache_dependent_selection: bool = False
 
 
 def _test_target_fingerprints_match(left: object, right: object) -> bool:
@@ -176,6 +177,8 @@ def _command_identity_checks(
             or existing.get("nodeid_outcome_consistency", {}).get("status") == "pass"
         ),
     }
+    if request.cache_dependent_selection:
+        checks["selection_independent_of_pytest_cache"] = False
     if not request.local_corpus_policy_current:
         checks["local_corpus_policy"] = False
     return checks
