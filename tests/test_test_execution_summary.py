@@ -4074,7 +4074,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
             log_path = vault / "tmp" / "pytest.log"
             out_path = vault / "ops" / "reports" / "test-execution-summary.json"
 
-            def fake_run(command: list[str], *, cwd: Path, timeout_seconds: int) -> tuple[TimedProcessResult, str]:
+            def fake_run(command: list[str], *, cwd: Path, timeout_seconds: int, **_kwargs: Any) -> tuple[TimedProcessResult, str]:
                 junit_path.parent.mkdir(parents=True, exist_ok=True)
                 junit_path.write_text("<testsuite tests='3'></testsuite>\n", encoding="utf-8")
                 return _result(returncode=0, stdout="= 1 passed, 2 subtests passed in 0.01s ="), ""
@@ -4122,7 +4122,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
             junit_path = vault / "tmp" / "pytest.xml"
             out_path = vault / "ops" / "reports" / "test-execution-summary.json"
 
-            def fake_run(command: list[str], *, cwd: Path, timeout_seconds: int) -> tuple[TimedProcessResult, str]:
+            def fake_run(command: list[str], *, cwd: Path, timeout_seconds: int, **_kwargs: Any) -> tuple[TimedProcessResult, str]:
                 junit_path.parent.mkdir(parents=True, exist_ok=True)
                 junit_path.write_text("<testsuite tests='1'></testsuite>\n", encoding="utf-8")
                 return _result(returncode=0, stdout="= 2 passed, 1 subtest passed in 0.01s ="), ""

@@ -7,6 +7,7 @@ import re
 import shlex
 import shutil
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -227,7 +228,8 @@ class _PytestRuntime(NamedTuple):
 
 
 def _observe_pytest(
-    vault: Path, launcher: list[str], args: list[str], mode: str, timeout_seconds: int, **run_options: Any,
+    vault: Path, launcher: list[str], args: list[str], mode: str, timeout_seconds: int,
+    *, runner: Callable[..., TimedProcessResult] = run_with_timeout, **run_options: Any,
 ) -> tuple[TimedProcessResult, dict[str, Any]]:
     with tempfile.TemporaryDirectory() as temp:
         plugin = Path(temp) / "_llmwiki_evidence_observer.py"
@@ -243,7 +245,7 @@ def _observe_pytest(
         else:
             probe = launcher
             env["PYTHONPATH"] = os.pathsep.join(filter(None, (temp, env.get("PYTHONPATH"))))
-        result = run_with_timeout([*probe, "-p", plugin.stem, *args], cwd=vault, env=env,
+        result = runner([*probe, "-p", plugin.stem, *args], cwd=vault, env=env,
                                   timeout_seconds=timeout_seconds, **run_options)
         observation = plugin.with_suffix(".json")
         if result.timed_out or not observation.exists():
@@ -252,12 +254,12 @@ def _observe_pytest(
 
 
 def execute_test_command(
-    command: list[str], *, cwd: Path, timeout_seconds: int, **run_options: Any,
+    command: list[str], *, cwd: Path, timeout_seconds: int, runner: Callable[..., TimedProcessResult], **run_options: Any,
 ) -> tuple[TimedProcessResult, str]:
     launcher = pytest_launcher(command)
     if not launcher:
-        return run_with_timeout(command, cwd=cwd, timeout_seconds=timeout_seconds, **run_options), ""
-    result, observation = _observe_pytest(cwd, launcher, pytest_args(command), "execution", timeout_seconds, **run_options)
+        return runner(command, cwd=cwd, timeout_seconds=timeout_seconds, **run_options), ""
+    result, observation = _observe_pytest(cwd, launcher, pytest_args(command), "execution", timeout_seconds, runner=runner, **run_options)
     if result.returncode == 0 and "collection_plugins_digest" not in observation:
         raise ValueError("pytest completed without a collection plugin observation")
     return result, observation.get("collection_plugins_digest", "")

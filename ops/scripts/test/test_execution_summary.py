@@ -34,6 +34,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     from ops.scripts.core.command_runtime import (
         CommandHeartbeat,
         TimedProcessResult,
+        run_with_timeout,
     )
     from ops.scripts.core.output_runtime import display_path, sanitize_report_text
     from ops.scripts.core.policy_runtime import (
@@ -143,6 +144,7 @@ else:
     from ops.scripts.core.command_runtime import (
         CommandHeartbeat,
         TimedProcessResult,
+        run_with_timeout,
     )
     from ops.scripts.core.output_runtime import display_path, sanitize_report_text
     from ops.scripts.core.policy_runtime import (
@@ -1468,6 +1470,10 @@ def _exact_reuse_only_diagnostics(
     )
     if not diagnostics.get("reusable"):
         return None
+    if args.refresh_revision_if_same_tree:
+        inputs = _capture_test_policy_inputs(vault, args.policy, collect_nodeid_digest or existing.get("pytest_collect_nodeid_digest"))
+        if any(existing["input_fingerprints"].get(key) != value for key, value in inputs.items()):
+            return None
     return {
         "summary_mode": "reused",
         "write_status": "not_written",
@@ -1562,20 +1568,13 @@ def _executed_report_for_args(
     started_at = time.monotonic()
     try:
         heartbeat_callback = _execution_heartbeat_callback(vault, args)
-        if heartbeat_callback is None:
-            result, plugin_digest = execute_test_command(
-                args.command,
-                cwd=vault,
-                timeout_seconds=args.timeout_seconds,
-            )
-        else:
-            result, plugin_digest = execute_test_command(
-                args.command,
-                cwd=vault,
-                timeout_seconds=args.timeout_seconds,
-                heartbeat_interval_seconds=args.heartbeat_interval_seconds,
-                heartbeat_callback=heartbeat_callback,
-            )
+        heartbeat_options = (
+            {"heartbeat_interval_seconds": args.heartbeat_interval_seconds, "heartbeat_callback": heartbeat_callback}
+            if heartbeat_callback is not None else {}
+        )
+        result, plugin_digest = execute_test_command(
+            args.command, cwd=vault, timeout_seconds=args.timeout_seconds, runner=run_with_timeout, **heartbeat_options,
+        )
     except KeyboardInterrupt:
         interrupted = True
         result = TimedProcessResult(
