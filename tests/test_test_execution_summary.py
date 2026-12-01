@@ -906,7 +906,14 @@ def test_collected_module_plugins_bind_evidence(tmp_path: Path, monkeypatch: pyt
     declaration = "pytest_plugins = ['late_fixture']"
     if not distributed:
         declaration = f"import sys\nif '--collect-only' not in sys.argv:\n    {declaration}"
-    (vault / "test_value.py").write_text(f"{declaration}\ndef test_value(value): assert value == 42\n")
+    (vault / "test_value.py").write_text(
+        f"{declaration}\nfrom importlib.util import find_spec\n"
+        "def test_value(value, monkeypatch, tmp_path):\n"
+        "    (tmp_path / 'only_in_new_cwd.py').touch()\n"
+        "    monkeypatch.chdir(tmp_path)\n"
+        "    assert find_spec('only_in_new_cwd') is None\n"
+        "    assert value == 42\n"
+    )
     args = ["--vault", str(vault), "--suite", "full"]
     direct = [*args, "--out", "tmp/run.json"]
     aggregate = [*args, "--out", "tmp/aggregate.json"]

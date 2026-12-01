@@ -237,10 +237,15 @@ def _observe_pytest(
         env = {**os.environ, "LLMWIKI_PYTEST_OBSERVATION": mode}
         if launcher[-2:] == ["-m", "pytest"]:
             # -I and -E ignore PYTHONPATH. Inject only the probe directory.
-            bootstrap = "import sys, pytest; sys.path.insert(0, sys.argv.pop(1)); sys.exit(pytest.main())"
-            if mode == "execution":
-                bootstrap = ("import sys,runpy; sys.path.insert(0,sys.argv.pop(1)); "
-                             "runpy.run_module('pytest',run_name='__main__',alter_sys=True)")
+            # -m fixes its import root at startup; -c uses the live cwd ("").
+            # Preserve -I/-P safe-path behavior while loading the observer.
+            bootstrap = (
+                "import os, runpy, sys\n"
+                "if not sys.flags.safe_path:\n"
+                "    sys.path[0] = os.getcwd()\n"
+                "sys.path.insert(0, sys.argv.pop(1))\n"
+                "runpy.run_module('pytest', run_name='__main__', alter_sys=True)"
+            )
             probe = [*launcher[:-2], "-c", bootstrap, temp]
         else:
             probe = launcher
