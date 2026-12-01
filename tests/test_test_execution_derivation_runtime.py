@@ -776,6 +776,7 @@ def test_native_derived_evidence_reuse_and_aggregation_lifecycle(
     for args in (["init", "--template="], ["commit", "--allow-empty", "-m", "initial"]):
         subprocess.run([*git, *args], cwd=tmp_path, check=True, capture_output=True, timeout=30)
     command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    command.extend(["--junitprefix", "ci"])
     selected_command = [*command, "-m", "selected"]
     full_path = "ops/reports/native-full.json"
     full_manifest = "ops/reports/native-full.collection.json"
@@ -851,7 +852,7 @@ def test_native_derived_evidence_reuse_and_aggregation_lifecycle(
         aggregate_paths.append(shard_path)
         assert summary_main([
             "--vault", str(tmp_path), "--out", shard_path, "--suite", "unit",
-            "--aggregate", "--reuse-only",
+            "--aggregate", "--reuse-only", "--", *selected_command,
         ]) == 0
 
     original = stored.read_bytes()
@@ -875,7 +876,7 @@ def test_native_derived_evidence_reuse_and_aggregation_lifecycle(
         before_mtime = aggregate.stat().st_mtime_ns
         assert summary_main([
             "--vault", str(tmp_path), "--out", path, "--suite", "unit",
-            "--aggregate", "--reuse-only",
+            "--aggregate", "--reuse-only", "--", *selected_command,
         ]) == (0 if independent else 1)
         assert aggregate.read_bytes() == before
         assert aggregate.stat().st_mtime_ns == before_mtime
@@ -1154,7 +1155,7 @@ def test_direct_parity_is_exact_for_status_counts_nodeids_and_deselection(
     seed_minimal_vault(vault)
     _, full_summary, full_manifest, selected_manifest = _derived_fixture(vault)
     command = [
-        "python",
+        sys.executable,
         "-m",
         "pytest",
         "-m",

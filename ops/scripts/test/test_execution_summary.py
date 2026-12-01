@@ -612,7 +612,9 @@ def _test_execution_observations(
         for artifact in evidence_artifacts:
             if artifact.get("kind") == "junit_xml":
                 try:
-                    verify_execution_nodeids(vault, collect_nodeid_digest, artifact)
+                    verify_execution_nodeids(
+                        vault, collect_nodeid_digest, artifact, junit_prefix=execution_environment["junit_prefix"],
+                    )
                 except (OSError, ValueError) as exc:
                     nodeid_outcome_consistency.update(status="fail", reason=str(exc))
                     break
@@ -1039,12 +1041,13 @@ def reusable_aggregate_summary_diagnostics(
     path_value: str | Path,
     *,
     suite: str,
+    expected_toolchain: str | None = None,
 ) -> dict[str, Any]:
     from ops.scripts.test.test_execution_aggregate_runtime import (
         reusable_aggregate_summary_diagnostics as _diagnostics,
     )
 
-    return _diagnostics(vault, path_value, suite=suite)
+    return _diagnostics(vault, path_value, suite=suite, expected_toolchain=expected_toolchain)
 
 
 def _summary_shard_paths(vault: Path, aggregate_from: list[str], aggregate_dir: str) -> list[str]:
@@ -1177,7 +1180,7 @@ def _write_and_print_report(vault: Path, report: dict[str, Any], out_path: str |
     print(f"\nwritten_to={display_path(vault, destination)}")
 
 
-def _run_aggregate_cli(vault: Path, args: argparse.Namespace) -> int:
+def _run_aggregate_cli(vault: Path, args: argparse.Namespace, expected_toolchain: str | None) -> int:
     shard_paths = _summary_shard_paths(vault, list(args.aggregate_from), args.aggregate_dir)
     if not shard_paths:
         print(f"no test execution summary shards found under {args.aggregate_dir}", file=sys.stderr)
@@ -1188,9 +1191,13 @@ def _run_aggregate_cli(vault: Path, args: argparse.Namespace) -> int:
         suite=args.suite,
         policy_path=args.policy,
     )
+    if expected_toolchain is not None and recorded_toolchain_fingerprint(report) != expected_toolchain:
+        print("aggregate shard toolchain does not match the requested pytest environment", file=sys.stderr)
+        return 1
     digest = report.get("pytest_collect_nodeid_digest")
     if (
         args.refresh_revision_if_same_tree
+        and report["status"] == "pass"
         and isinstance(digest, dict)
         and digest.get("manifest_path")
     ):
@@ -1322,7 +1329,8 @@ def _run_derived_subset_cli(vault: Path, args: argparse.Namespace) -> int:
         if not junit_path.is_absolute():
             junit_path = vault / junit_path
         junit_evidence = parse_junit_testcases(
-            junit_path.read_bytes(), expected_nodeids=full_manifest["nodeids"]
+            junit_path.read_bytes(), expected_nodeids=full_manifest["nodeids"],
+            junit_prefix=full_summary["execution_environment"].get("junit_prefix", ""),
         )
         report = derive_subset_summary(
             full_summary, junit_evidence, full_manifest, selected_manifest
@@ -1558,18 +1566,27 @@ def main(argv: list[str] | None = None) -> int:
     if args.collection_only:
         return _run_collection_only_cli(vault, args)
     if args.aggregate or args.aggregate_from:
+        from ops.scripts.test.test_execution_aggregate_runtime import (
+            requested_aggregate_toolchain,
+        )
+
+        expected_toolchain = (
+            requested_aggregate_toolchain(vault, args.command, args.suite)
+            if args.reuse_if_current or args.command else None
+        )
         if args.reuse_if_current:
             diagnostics = reusable_aggregate_summary_diagnostics(
                 vault,
                 args.reuse_from or args.out,
                 suite=args.suite,
+                expected_toolchain=expected_toolchain,
             )
             if (
                 args.refresh_revision_if_same_tree
                 and not diagnostics.get("reusable")
                 and diagnostics.get("result_reusable")
             ):
-                return _run_aggregate_cli(vault, args)
+                return _run_aggregate_cli(vault, args, expected_toolchain)
             if diagnostics["reusable"]:
                 print(json.dumps({"summary_mode": "reused", **diagnostics}, ensure_ascii=False, indent=2))
                 return 0
@@ -1582,7 +1599,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             if args.reuse_only:
                 return 1
-        return _run_aggregate_cli(vault, args)
+        return _run_aggregate_cli(vault, args, expected_toolchain)
 
     collect_nodeid_digest = _collect_nodeid_digest_for_args(vault, args)
     exact_reuse = _exact_reuse_only_diagnostics(

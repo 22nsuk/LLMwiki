@@ -556,7 +556,10 @@ def test_effective_plugin_autoload_policy_controls_reuse_and_collection(
     assert report["counts"]["failed"] == 1
 
 
-def test_explicit_plugin_upgrade_invalidates_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("registration", ["command", "conftest"])
+def test_explicit_plugin_upgrade_invalidates_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registration: str,
+) -> None:
     vault = tmp_path / "vault"
     vault.mkdir()
     seed_minimal_vault(vault)
@@ -576,13 +579,52 @@ def test_explicit_plugin_upgrade_invalidates_pass(tmp_path: Path, monkeypatch: p
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     (vault / "test_version.py").write_text("def test_version(release): assert release == '1'\n")
     args = ["--vault", str(vault), "--collect-nodeids", "--out", "tmp/run.json"]
-    command = ["--", sys.executable, "-m", "pytest", "-p", "sample_package.plugin"]
+    command = ["--", sys.executable, "-m", "pytest"]
+    if registration == "command":
+        command.extend(["-p", "sample_package.plugin"])
+    else:
+        (vault / "conftest.py").write_text("pytest_plugins = ['sample_package.plugin']\n")
     assert summary_main([*args, *command]) == 0
     assert summary_main([*args, "--reuse-only", *command]) == 0
     (metadata / "METADATA").write_text("Name: sample-dist\nVersion: 2\n")
     assert summary_main([*args, "--reuse-only", *command]) == 1
     assert summary_main([*args, *command]) == 1
     assert json.loads((vault / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
+
+
+def test_collection_keeps_dangling_cache_links_private(tmp_path: Path) -> None:
+    seed_minimal_vault(tmp_path)
+    cache = tmp_path / ".pytest_cache/d/plugin"
+    cache.mkdir(parents=True)
+    external = tmp_path / "previous-run"
+    try:
+        (cache / "relative").symlink_to("missing")
+        (cache / "external").symlink_to(external)
+    except OSError as exc:
+        if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+            pytest.skip("symlink creation requires Windows privileges")
+        raise
+    (tmp_path / "conftest.py").write_text(
+        "def pytest_generate_tests(metafunc):\n"
+        "    directory = metafunc.config.cache.mkdir('plugin')\n"
+        "    for name in ('relative', 'external'):\n"
+        "        link = directory / name\n"
+        "        assert link.is_symlink() and not link.exists()\n"
+        "        link.write_text('new')\n"
+        "    assert (directory / 'missing').read_text() == 'new'\n"
+        "    metafunc.parametrize('value', ['selected'])\n"
+    )
+    (tmp_path / "test_cache.py").write_text("def test_cache(value): pass\n")
+    command = [sys.executable, "-m", "pytest"]
+    digest = collect_pytest_nodeid_digest(tmp_path, command, timeout_seconds=30)
+    assert digest["status"] == "collected"
+    assert digest["sha256"] == hashlib.sha256(b"test_cache.py::test_cache[selected]\n").hexdigest()
+    assert not external.exists()
+    assert not (cache / "missing").exists()
+    assert (cache / "relative").is_symlink() and (cache / "external").is_symlink()
+    direct = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=30)
+    assert direct.returncode == 0, direct.stdout
+    assert external.read_text() == (cache / "missing").read_text() == "new"
 
 
 def test_collection_failure_keeps_live_cache_absent(tmp_path: Path) -> None:
@@ -619,6 +661,8 @@ def test_worker_collection_matches_execution(tmp_path: Path, monkeypatch: pytest
         "@pytest.mark.parametrize('mode', [mode])\n"
         "def test_mode(mode): Path('tmp/executed').touch()\n"
     )
+    # Exercise the effective prefix from configured addopts in both report consumers.
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--junit-prefix=ci.workers")
     # The outer test runner may itself use xdist.
     monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
     common = ["--vault", str(tmp_path), "--suite", "full", "--collect-nodeids"]
@@ -632,6 +676,7 @@ def test_worker_collection_matches_execution(tmp_path: Path, monkeypatch: pytest
     assert summary_main([*common, "--collection-manifest", manifest, "--out", report,
                          "--junit-xml-path", junit, *command, "--junitxml", junit]) == 0
     assert (tmp_path / "tmp/executed").exists()
+    assert b'classname="ci.workers.test_mode"' in (tmp_path / junit).read_bytes()
     assert summary_main(["--vault", str(tmp_path), "--validate-full-suite-sidecars", "--full-summary", report,
                          "--full-collection-manifest", manifest, "--junit-xml-path", junit]) == 0
 
@@ -700,6 +745,35 @@ def test_console_probe_respects_noconftest(tmp_path: Path, monkeypatch: pytest.M
     assert report["counts"]["passed"] == 1
     assert report["pytest_collect_nodeid_digest"]["nodeid_count"] == 1
     assert summary_main([*args, "--reuse-only", *command]) == 0
+
+
+def test_full_make_reuse_checks_requested_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.delenv("PYTHONWARNINGS", raising=False)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "test_warn.py").write_text("import warnings\ndef test_warn(): warnings.warn('warn')\n")
+    common = ["--vault", str(tmp_path), "--suite", "full"]
+    command = ["--", sys.executable, "-m", "pytest", "-p", "no:cacheprovider"]
+    shard = "tmp/shard.json"
+    report = "tmp/aggregate.json"
+    assert summary_main([*common, "--out", shard, "--collect-nodeids", *command]) == 0
+    assert summary_main([*common, "--out", report, "--aggregate-from", shard]) == 0
+    candidate = tmp_path / "tmp/candidate.json"
+    make = ["make", "-s", f"VAULT={tmp_path}", f"PYTHON={sys.executable}",
+            "TEST_EXECUTION_SUMMARY_FULL_PYTEST_FLAGS=-p no:cacheprovider",
+            f"TEST_EXECUTION_SUMMARY_FULL_REUSE_FROM={report}",
+            f"TEST_EXECUTION_SUMMARY_FULL_CANDIDATE_OUT={candidate}"]
+    check = "test-execution-summary-full-current-check"
+    before = (tmp_path / report).read_bytes()
+    assert subprocess.run([*make, check], cwd=REPO_ROOT, capture_output=True, timeout=30).returncode == 0
+    monkeypatch.setenv("PYTHONWARNINGS", "error")
+    for target in (check, "test-execution-summary-full-revision-rebind"):
+        result = subprocess.run([*make, target], cwd=REPO_ROOT, capture_output=True, timeout=30)
+        assert result.returncode != 0 and b"not_current:toolchain_fingerprint" in result.stdout
+    assert (tmp_path / report).read_bytes() == before
+    assert not candidate.exists()
+    assert summary_main([*common, "--out", shard, "--collect-nodeids", *command]) == 1
+    assert json.loads((tmp_path / shard).read_bytes())["counts"]["failed"] == 1
 
 
 @pytest.mark.parametrize("source", ["environment", "nested-argfile"])
@@ -819,7 +893,7 @@ def test_collection_only_rejects_launcher_drift_before_writing_manifest(tmp_path
     assert target.read_bytes() == b"previous manifest"
 
 
-@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7])
 def test_old_fingerprints_require_fresh_execution(tmp_path: Path, version: int) -> None:
     seed_minimal_vault(tmp_path)
     command = [sys.executable, "-m", "pytest"]
@@ -3509,6 +3583,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
                     "test-execution-summary-full-revision-rebind",
                     f"VAULT={vault}",
                     f"PYTHON={sys.executable}",
+                    "TEST_EXECUTION_SUMMARY_FULL_PYTEST_FLAGS=",
+                    f"PYTEST_DISABLE_PLUGIN_AUTOLOAD={os.getenv('PYTEST_DISABLE_PLUGIN_AUTOLOAD', '')}",
                     f"TEST_EXECUTION_SUMMARY_FULL_CANDIDATE_OUT={candidate_path}",
                 ],
                 cwd=REPO_ROOT,
@@ -3536,6 +3612,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
                     "test-execution-summary-full-revision-rebind",
                     f"VAULT={vault}",
                     f"PYTHON={sys.executable}",
+                    "TEST_EXECUTION_SUMMARY_FULL_PYTEST_FLAGS=",
+                    f"PYTEST_DISABLE_PLUGIN_AUTOLOAD={os.getenv('PYTEST_DISABLE_PLUGIN_AUTOLOAD', '')}",
                     f"TEST_EXECUTION_SUMMARY_FULL_CANDIDATE_OUT={candidate_path}",
                 ],
                 cwd=REPO_ROOT,

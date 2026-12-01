@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import sys
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ from ops.scripts.core.source_tree_fingerprint_runtime import (
     release_source_tree_fingerprint,
 )
 from ops.scripts.test.test_execution_command_runtime import (
+    build_execution_environment,
     recorded_toolchain_fingerprint,
     toolchain_fingerprint as _toolchain_fingerprint,
 )
@@ -67,11 +69,24 @@ def load_test_execution_summary(vault: Path, path_value: str | Path) -> dict[str
     return payload
 
 
+def requested_aggregate_toolchain(vault: Path, command: list[str], suite: str) -> str:
+    command = command or [sys.executable, "-m", "pytest"]
+    environment = build_execution_environment(vault, command)
+    if suite.strip().lower().replace("_", "-") in FULL_SUITE_SCOPES and (
+        environment["configured_selection"] or not _suite_coverage(suite=suite, command=command)["represents_full_suite"]
+    ):
+        return "unavailable"
+    if environment["cache_dependent_selection"]:
+        return "unavailable"
+    return _toolchain_fingerprint(environment)
+
+
 def reusable_aggregate_summary_diagnostics(
     vault: Path,
     path_value: str | Path,
     *,
     suite: str,
+    expected_toolchain: str | None = None,
 ) -> dict[str, Any]:
     path = Path(path_value)
     if not path.is_absolute():
@@ -102,10 +117,12 @@ def reusable_aggregate_summary_diagnostics(
         has_collection_manifest
         and collection_manifest_reference_is_rebindable(vault, digest)
     )
+    if expected_toolchain is None:
+        expected_toolchain = requested_aggregate_toolchain(vault, [], suite)
     checks = {
         "artifact_kind": existing.get("artifact_kind") == "test_execution_summary",
         "status": existing.get("status") == "pass",
-        "toolchain_fingerprint": bool(recorded_toolchain_fingerprint(existing)),
+        "toolchain_fingerprint": recorded_toolchain_fingerprint(existing) == expected_toolchain,
         "execution_evidence": current_artifact_consistency["status"] != "fail" and not execution_evidence_failures(
             existing.get("pytest_collect_nodeid_digest", {}),
             existing.get("nodeid_outcome_consistency", {}),

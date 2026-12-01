@@ -39,14 +39,17 @@ def _path_identity(path: Path, invocation_dir: Path) -> str:
     return path.relative_to(invocation_dir).as_posix() if path.is_relative_to(invocation_dir) else path.as_posix()
 
 
-def _plugin_inputs(manager: pytest.PytestPluginManager) -> list[tuple]:
+def _plugin_inputs(manager: pytest.PytestPluginManager, invocation_dir: Path) -> list[tuple]:
     # Pluggy records distribution metadata only for entry-point loading. The
     # same installed plugin may instead be imported by module name with -p.
     entry_points = dict(manager.list_plugin_distinfo())
     owners: Mapping[str, list[str]] | None = None
     inputs: list[tuple] = []
     for name, plugin in manager.list_name_plugin():
-        if plugin in entry_points:
+        if isinstance(plugin, ModuleType) and plugin in manager._conftest_plugins:
+            path = Path(name)
+            inputs.append(("conftest", _path_identity(path, invocation_dir), hashlib.sha256(path.read_bytes()).hexdigest()))
+        elif plugin in entry_points:
             dist = entry_points[plugin]
             inputs.append((name, getattr(plugin, "__name__", None), dist.project_name, dist.version))
         elif isinstance(plugin, ModuleType):
@@ -64,14 +67,15 @@ def _plugin_inputs(manager: pytest.PytestPluginManager) -> list[tuple]:
     return inputs
 
 
-@pytest.hookimpl(tryfirst=True)
-def pytest_load_initial_conftests(early_config: pytest.Config, args: list[str]) -> None:
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_load_initial_conftests(early_config: pytest.Config, args: list[str]) -> Iterator[None]:
     options = early_config.known_args_namespace
     if os.environ["LLMWIKI_PYTEST_OBSERVATION"] == "collection":
         # pytest opens its debug log immediately after command-line parsing.
         if getattr(options, "debug", None):
             position = args.index("--") if "--" in args else len(args)
             args.insert(position, f"--debug={os.devnull}")
+        yield
         return
     option = getattr(options, "disable_plugin_autoload", False)
     disabled = bool(os.getenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD") or option)
@@ -80,6 +84,9 @@ def pytest_load_initial_conftests(early_config: pytest.Config, args: list[str]) 
     invocation = early_config.invocation_params.args
     prefix_length = len(args) - len(invocation)
     configured_args = args[:prefix_length] if tuple(args[prefix_length:]) == invocation else args
+    # Let pytest import initial conftests and their transitive pytest_plugins.
+    # Stop before pytest configures output writers, collects items or runs tests.
+    yield
     config_file = early_config.inipath
     # A selector path can cause pytest to discover a different config file.
     config_digest = hashlib.sha256(config_file.read_bytes()).hexdigest() if config_file else None
@@ -87,16 +94,39 @@ def pytest_load_initial_conftests(early_config: pytest.Config, args: list[str]) 
     settings = [sys.warnoptions, configured_args, os.getenv("PYTEST_ADDOPTS", ""), os.getenv("PYTEST_PLUGINS", ""),
                 config_digest, _path_identity(config_file, invocation_dir) if config_file else None,
                 _path_identity(early_config.rootpath, invocation_dir), options.plugins,
-                _plugin_inputs(early_config.pluginmanager), _argument_file_inputs(args)]
+                _plugin_inputs(early_config.pluginmanager, invocation_dir), _argument_file_inputs(args)]
     _write_observation(
         python_version=platform.python_version(), pytest_version=pytest.__version__,
         optimize=sys.flags.optimize, autoload_disabled=disabled, disable_autoload_option=option,
         options_digest=hashlib.sha256(json.dumps(settings).encode()).hexdigest(),
         cache_dependent_selection=any(getattr(options, key, False)
                                       for key in ("lf", "stepwise", "stepwise_skip", "stepwise_reset")),
-        configured_args=configured_args,
+        configured_args=configured_args, junit_prefix=getattr(options, "junitprefix", None) or "",
     )
     raise SystemExit(0)
+
+
+def _snapshot_cache(cache: Path, snapshot: Path) -> None:
+    def copy_file(source: str, destination: str) -> str:
+        path = Path(source)
+        if path.is_symlink() and not path.exists():
+            # Preserve dangling links without letting writes through a snapshot
+            # link create files in the original cache or an external directory.
+            target = path.resolve()
+            if target.is_relative_to(cache):
+                private_target = snapshot / target.relative_to(cache)
+            else:
+                missing = snapshot.parent / "missing-targets"
+                missing.mkdir(exist_ok=True)
+                private_target = missing / hashlib.sha256(os.fsencode(target)).hexdigest()
+            Path(destination).symlink_to(private_target)
+            return destination
+        return shutil.copy2(source, destination)
+
+    # Cache.get/set and Cache.mkdir own these two directories.
+    for prefix in ("v", "d"):
+        if (cache / prefix).is_dir():
+            shutil.copytree(cache / prefix, snapshot / prefix, copy_function=copy_file)
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -114,11 +144,7 @@ def pytest_cmdline_main(config: pytest.Config) -> None:
         cache = pytest.Cache.cache_dir_from_config(config, _ispytest=True)
         snapshot = private / "cache"
         if not config.option.cacheclear:
-            # Cache.get/set and Cache.mkdir own these two directories. Copy
-            # their contents so plugin reads see the same initial state.
-            for prefix in ("v", "d"):
-                if (cache / prefix).is_dir():
-                    shutil.copytree(cache / prefix, snapshot / prefix)
+            _snapshot_cache(cache.resolve(), snapshot)
         config._inicache["cache_dir"] = str(snapshot)
 
 

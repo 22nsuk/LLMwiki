@@ -249,9 +249,13 @@ level, Python warning options (including `PYTHONWARNINGS`), and the plugin
 autoload setting. The launcher binds node IDs to pytest's root relative to the
 vault. It fingerprints the config location and contents, configured `addopts`,
 `PYTEST_ADDOPTS`, `PYTEST_PLUGINS`, expanded `@argument-files`, and the
-loaded pytest plugins, including modules imported with `-p`, and their distribution versions. Collection
+plugins loaded through entry points, `-p`, and initial conftests (including
+`pytest_plugins`), together with their distribution versions. Collection
 uses the execution's selectors and plugins and records pytest's final item IDs
-directly. JUnit and log output files are reserved for execution.
+directly. Collection uses a private copy of the pytest cache, including dangling
+plugin links. JUnit and log output files are reserved for execution. Reports
+record the effective JUnit classname prefix so later readers can match each XML
+case to its collected node ID.
 
 Discovery overrides such as `-o python_files=...` produce subset evidence,
 including when supplied through `addopts`. An explicitly selected config file
@@ -298,8 +302,11 @@ explicit full-proof lanes such as `make release-run-ready` or
 `make test-execution-summary-revision-rebind` and
 `make test-execution-summary-full-revision-rebind` when a lightweight workflow
 may reuse same-tree evidence, especially after the prepared tree has been
-committed. These targets never execute pytest or collect-only and fail fast when
-the source tree differs. This keeps the expensive run in the prepare phase
+committed. Local aggregate reuse and revision rebinding probe the requested
+pytest environment before reusing a passing result. Pass the original pytest
+command after `--` when checking an aggregate directly. The default probe uses
+the summary interpreter with `-m pytest`. These checks load initial conftests
+and plugins and finish before test collection or execution. This keeps the expensive run in the prepare phase
 instead of repeating it for the commit SHA. Use
 `test-execution-summary-full-refresh-no-converge` only as the explicit fallback
 when current full-suite evidence cannot be reused and generated-artifact

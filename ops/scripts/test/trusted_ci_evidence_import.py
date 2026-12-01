@@ -318,7 +318,8 @@ def _junit_check(
     junit_sha = sha256_bytes(members[JUNIT_MEMBER])
     junit_count = junit_test_count(members[JUNIT_MEMBER])
     junit = parse_junit_testcases(
-        members[JUNIT_MEMBER], expected_nodeids=collection["nodeids"]
+        members[JUNIT_MEMBER], expected_nodeids=collection["nodeids"],
+        junit_prefix=summary["execution_environment"].get("junit_prefix", ""),
     )
     summary_counts = summary.get("counts", {})
     outcome_counts_match = all(

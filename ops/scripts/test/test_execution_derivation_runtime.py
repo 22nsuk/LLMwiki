@@ -320,7 +320,7 @@ def validate_full_suite_evidence_bindings(
     _validate_full_summary_collection_contract(summary, collection)
     _validate_summary_collection_digest(summary, collection, collection_bytes)
     junit_count = _validate_summary_junit_digest(summary, junit_bytes)
-    _match_junit_cases(junit_bytes, collection["nodeids"])
+    _match_junit_cases(junit_bytes, collection["nodeids"], summary["execution_environment"].get("junit_prefix", ""))
     return {
         "collection_count": int(collection["nodeid_count"]),
         "junit_count": junit_count,
@@ -440,7 +440,7 @@ def _xml_local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def _xunit_identity_for_nodeid(nodeid: str) -> tuple[str, str]:
+def _xunit_identity_for_nodeid(nodeid: str, prefix: str) -> tuple[str, str]:
     parts: list[str] = []
     segment_start = 0
     bracket_depth = 0
@@ -461,7 +461,8 @@ def _xunit_identity_for_nodeid(nodeid: str) -> tuple[str, str]:
     if len(parts) < 2:
         raise ValueError(f"nodeid has no test name: {nodeid}")
     module_name = parts[0][:-3].replace("/", ".")
-    return ".".join([module_name, *parts[1:-1]]), parts[-1]
+    classname = ".".join([module_name, *parts[1:-1]])
+    return (f"{prefix}.{classname}" if prefix else classname), parts[-1]
 
 
 def _junit_outcome(testcase: ET.Element) -> str:
@@ -601,12 +602,12 @@ def _junit_subtest_total_for_suite(
 
 
 def _match_junit_cases(
-    raw: bytes, expected_nodeids: Sequence[str],
+    raw: bytes, expected_nodeids: Sequence[str], junit_prefix: str,
 ) -> list[tuple[ET.Element, list[tuple[str, ET.Element]]]]:
     expected = canonical_nodeids(expected_nodeids)
     identity_map: dict[tuple[str, str], str] = {}
     for nodeid in expected:
-        identity = _xunit_identity_for_nodeid(nodeid)
+        identity = _xunit_identity_for_nodeid(nodeid, junit_prefix)
         if identity in identity_map:
             raise ValueError(
                 "collection nodeids are ambiguous under pytest xunit2 classname/name: "
@@ -656,26 +657,29 @@ def _match_junit_cases(
     return suites
 
 
-def verify_execution_nodeids(vault: Path, digest: dict[str, Any], junit: dict[str, Any]) -> None:
+def verify_execution_nodeids(
+    vault: Path, digest: dict[str, Any], junit: dict[str, Any], *, junit_prefix: str,
+) -> None:
     reference = _collection_manifest_reference(vault, digest)
     if reference is None:
         raise ValueError("collection manifest no longer matches its recorded digest")
     payload = (vault / junit["path"]).read_bytes()
     if hashlib.sha256(payload).hexdigest() != junit.get("sha256"):
         raise ValueError("JUnit file no longer matches its recorded digest")
-    _match_junit_cases(payload, reference[1]["nodeids"])
+    _match_junit_cases(payload, reference[1]["nodeids"], junit_prefix)
 
 
 def parse_junit_testcases(
     junit_xml: str | bytes,
     *,
     expected_nodeids: Sequence[str],
+    junit_prefix: str = "",
 ) -> dict[str, Any]:
     raw = junit_xml.encode("utf-8") if isinstance(junit_xml, str) else bytes(junit_xml)
     outcomes: dict[str, str] = {}
     suite_cases: list[tuple[ET.Element, list[str]]] = []
     subtests_by_nodeid: dict[str, int | None] = {}
-    for suite, cases in _match_junit_cases(raw, expected_nodeids):
+    for suite, cases in _match_junit_cases(raw, expected_nodeids, junit_prefix):
         testcase_outcomes = []
         for nodeid, testcase in cases:
             outcome = _junit_outcome(testcase)
