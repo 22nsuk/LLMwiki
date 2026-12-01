@@ -52,6 +52,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     )
     from ops.scripts.test.test_execution_command_runtime import (
         DEFAULT_COLLECT_TIMEOUT_SECONDS,
+        CollectedInputs,
         build_execution_environment,
         classify_interpreter_path,
         classify_status,
@@ -61,6 +62,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         execute_test_command,
         observe_execution_inputs,
         parse_pytest_counts,
+        probe_collected_inputs,
         pytest_launcher,
         pytest_selection_identity,
         recorded_toolchain_fingerprint,
@@ -71,6 +73,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     )
     from ops.scripts.test.test_execution_derivation_runtime import (
         build_collection_manifest,
+        canonical_json_sha256,
         derive_subset_summary,
         load_collection_manifest_digest,
         parse_junit_testcases,
@@ -162,6 +165,7 @@ else:
     )
     from ops.scripts.test.test_execution_command_runtime import (
         DEFAULT_COLLECT_TIMEOUT_SECONDS,
+        CollectedInputs,
         build_execution_environment,
         classify_interpreter_path,
         classify_status,
@@ -171,6 +175,7 @@ else:
         execute_test_command,
         observe_execution_inputs,
         parse_pytest_counts,
+        probe_collected_inputs,
         pytest_launcher,
         pytest_selection_identity,
         recorded_toolchain_fingerprint,
@@ -181,6 +186,7 @@ else:
     )
     from ops.scripts.test.test_execution_derivation_runtime import (
         build_collection_manifest,
+        canonical_json_sha256,
         derive_subset_summary,
         load_collection_manifest_digest,
         parse_junit_testcases,
@@ -299,7 +305,7 @@ class TestExecutionReportRequest:
     evidence_artifacts: list[dict[str, Any]] | None = None
     deselection_policy_path: str | None = None
     # None means the caller supplied an outcome without observing collection.
-    collection_plugins_digest: str | None = None
+    executed_inputs: CollectedInputs | None = None
     recorded_counts: dict[str, int] | None = None
     collect_timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS
 
@@ -332,29 +338,24 @@ class TestExecutionRenderInputs:
     observations: TestExecutionObservations
 
 
+def _target_fingerprints(vault: Path, files: dict[str, str]) -> list[dict[str, str]]:
+    targets = {report_path(vault, Path(path)): digest for path, digest in files.items()}
+    return [{"path": path, "sha256": digest} for path, digest in sorted(targets.items())]
+
+
 def execution_environment_and_targets(
-    vault: Path, command: list[str], *, timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
-    discover_plugins: bool = False,
-) -> tuple[dict[str, Any], list[str]]:
-    environment, files = observe_execution_inputs(vault, command, timeout_seconds=timeout_seconds, discover_plugins=discover_plugins)
+    vault: Path, command: list[str], *, timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS, collect_inputs: bool = True,
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    environment, files = observe_execution_inputs(vault, command, timeout_seconds=timeout_seconds, collect_inputs=collect_inputs)
     if files is None:
-        # Without a launcher we can still identify literal files for diagnostics.
+        # An unavailable collection cannot authenticate a pass. Keep literal files for diagnostics.
         paths = (vault / selector.split("::", 1)[0] for selector in _pytest_selector_args(command))
-        files = tuple(str(path) for path in paths if path.is_file())
-    return environment, sorted({report_path(vault, Path(path)) for path in files})
+        files = {str(path): _sha256_file(path) for path in paths if path.is_file()}
+    return environment, _target_fingerprints(vault, files)
 
 
 def resolve_pytest_target_paths(vault: Path, command: list[str]) -> list[str]:
-    return execution_environment_and_targets(vault, command)[1]
-
-
-def build_test_target_fingerprints(vault: Path, target_paths: list[str]) -> list[dict[str, str]]:
-    fingerprints: list[dict[str, str]] = []
-    for rel_path in target_paths:
-        path = (vault / rel_path).resolve()
-        if path.is_file():
-            fingerprints.append({"path": rel_path, "sha256": _sha256_file(path)})
-    return fingerprints
+    return [item["path"] for item in execution_environment_and_targets(vault, command)[1]]
 
 
 def _test_policy_dependency(
@@ -426,10 +427,10 @@ def collect_pytest_nodeid_digest(
         raise ValueError("cannot verify pytest launcher for collection")
     collect_command = [*launcher, "--collect-only", *command[len(launcher):]]
     started_at = time.monotonic()
-    result, nodeids, plugin_digest = collect_pytest_ids(vault, collect_command, timeout_seconds=timeout_seconds)
+    result, nodeids, collected = collect_pytest_ids(vault, collect_command, timeout_seconds=timeout_seconds)
     elapsed_ms = max(0, round((time.monotonic() - started_at) * 1000))
     command_text = _display_command(vault, collect_command)
-    if result.returncode != 0 or result.timed_out or nodeids is None:
+    if result.returncode != 0 or result.timed_out or nodeids is None or collected is None:
         return {
             "status": "failed",
             "command": command_text,
@@ -438,6 +439,8 @@ def collect_pytest_nodeid_digest(
             "reason": result.termination_reason if result.returncode or result.timed_out else "missing collection observation",
             "duration_ms": elapsed_ms,
         }
+    targets = _target_fingerprints(vault, collected.files)
+    plugin_digest = collected.plugins_digest
     if plugin_digest:
         environment["collection_plugins_digest"] = plugin_digest
         collection_toolchain = _toolchain_fingerprint(environment)
@@ -447,6 +450,7 @@ def collect_pytest_nodeid_digest(
     digest = {
         "status": "collected",
         "toolchain_fingerprint": collection_toolchain,
+        "test_targets_sha256": canonical_json_sha256(targets),
         "command": command_text,
         "nodeid_count": len(nodeids),
         "sha256": _sha256_text(digest_input),
@@ -457,16 +461,19 @@ def collect_pytest_nodeid_digest(
     if plugin_digest:
         digest["collection_plugins_digest"] = plugin_digest
     if collection_manifest_out:
-        final_environment, _ = observe_execution_inputs(vault, command, timeout_seconds=timeout_seconds,
-                                                        discover_plugins=bool(plugin_digest))
+        final_environment, final_files = observe_execution_inputs(vault, command, timeout_seconds=timeout_seconds,
+                                                        collect_inputs=True)
         if collection_toolchain != _toolchain_fingerprint(final_environment):
             raise ValueError("pytest launcher changed during collection; regenerate the manifest")
+        if final_files != collected.files:
+            raise ValueError("selected pytest files changed during collection; regenerate the manifest")
         manifest = build_collection_manifest(
             vault,
             suite=suite,
             semantic_command=_collection_semantic_command_text(vault, command),
             toolchain_fingerprint=collection_toolchain,
             selection_identity=pytest_selection_identity(command),
+            test_target_fingerprints=targets,
             nodeids=nodeids,
             selection_kind=(
                 "selector_subset"
@@ -588,13 +595,25 @@ def _test_execution_observations(
         dict(request.recorded_counts) if request.recorded_counts is not None
         else parse_pytest_counts(request.result.stdout, request.result.stderr)
     )
-    execution_environment, target_paths = execution_environment_and_targets(
-        vault, request.command, timeout_seconds=request.collect_timeout_seconds,
-        discover_plugins=request.collection_plugins_digest is None,
-    )
-    if request.collection_plugins_digest:
-        execution_environment["collection_plugins_digest"] = request.collection_plugins_digest
-    test_target_fingerprints = build_test_target_fingerprints(vault, target_paths)
+    if request.executed_inputs is None:
+        execution_environment, test_target_fingerprints = execution_environment_and_targets(
+            vault, request.command, timeout_seconds=request.collect_timeout_seconds, collect_inputs=request.result.returncode == 0,
+        )
+    else:
+        execution_environment = build_execution_environment(vault, request.command, timeout_seconds=request.collect_timeout_seconds)
+        if request.executed_inputs.plugins_digest:
+            execution_environment["collection_plugins_digest"] = request.executed_inputs.plugins_digest
+        test_target_fingerprints = _target_fingerprints(vault, request.executed_inputs.files)
+        if (request.result.returncode == 0 and execution_environment["pytest_options_sha256"]
+                and not execution_environment["cache_dependent_selection"]):
+            # A run can create new test files or enable a plugin. Verify the selection
+            # that a subsequent invocation would use before publishing a reusable pass.
+            if probe_collected_inputs(vault, request.command, request.collect_timeout_seconds) != request.executed_inputs:
+                raise ValueError("pytest collection inputs changed during the test command")
+        elif any(not Path(path).is_file() or _sha256_file(Path(path)) != digest
+                 for path, digest in request.executed_inputs.files.items()):
+            raise ValueError("selected pytest targets changed during the test command")
+    target_paths = [item["path"] for item in test_target_fingerprints]
     deselected_tests = structured_deselected_tests(
         request.command,
         vault=vault,
@@ -920,11 +939,9 @@ def reuse_currentness_diagnostics(
         generated_at=generated_at,
         policy_payload=_load_deselection_policy_payload(vault, deselection_policy_path),
     )
-    current_execution_environment, target_paths = execution_environment_and_targets(
+    current_execution_environment, current_target_fingerprints = execution_environment_and_targets(
         vault, command, timeout_seconds=collect_timeout_seconds,
-        discover_plugins=bool(existing.get("execution_environment", {}).get("collection_plugins_digest")),
     )
-    current_target_fingerprints = build_test_target_fingerprints(vault, target_paths)
     return reuse_currentness_diagnostics_from_state(
         ReuseCurrentnessRequest(
             existing=existing,
@@ -1037,7 +1054,6 @@ def build_reused_report(
             evidence_artifacts=[item for item in existing.get("evidence_artifacts", []) if isinstance(item, dict)],
             deselection_policy_path=deselection_policy_path,
             collect_timeout_seconds=collect_timeout_seconds,
-            collection_plugins_digest=None if existing.get("execution_environment", {}).get("collection_plugins_digest") else "",
             recorded_counts=dict(existing.get("counts", {})),
         ),
     )
@@ -1230,8 +1246,7 @@ def _run_aggregate_cli(vault: Path, args: argparse.Namespace) -> int:
             requested_aggregate_inputs,
         )
 
-        request = requested_aggregate_inputs(vault, args.command, args.suite, timeout_seconds=args.collect_timeout_seconds,
-                                             discover_plugins=bool(report["execution_environment"].get("collection_plugins_digest")))
+        request = requested_aggregate_inputs(vault, args.command, args.suite, timeout_seconds=args.collect_timeout_seconds)
         checks = request.checks(report)
         if not all(checks.values()):
             print("aggregate shard request mismatch:", ", ".join(k for k in checks if not checks[k]), file=sys.stderr)
@@ -1392,94 +1407,56 @@ def _run_derived_subset_cli(vault: Path, args: argparse.Namespace) -> int:
     return 0
 
 
-def _reused_report_for_args(
-    vault: Path,
-    args: argparse.Namespace,
-    *,
-    collect_nodeid_digest: dict[str, Any] | None,
-) -> dict[str, Any] | None:
-    if args.reuse_if_current:
-        reuse_path = args.reuse_from or args.out
-        try:
-            existing = _load_summary(vault, reuse_path)
-        except (OSError, json.JSONDecodeError, ValueError):
-            existing = {}
-        diagnostics = (
-            reuse_currentness_diagnostics(
-                existing,
-                vault=vault,
-                command=args.command,
-                suite=args.suite,
-                collect_nodeids=args.collect_nodeids,
-                collect_nodeid_digest=collect_nodeid_digest,
-                collect_timeout_seconds=args.collect_timeout_seconds,
-                deselection_policy_path=args.deselection_policy,
-            )
-            if existing
-            else {}
-        )
-        if existing and (
-            diagnostics.get("reusable")
-            or (
-                args.refresh_revision_if_same_tree
-                and diagnostics.get("reason") == REUSE_MISMATCH_SOURCE_REVISION
-                and diagnostics.get("result_reusable")
-            )
-        ):
-            return build_reused_report(
-                vault,
-                existing=existing,
-                command=args.command,
-                suite=args.suite,
-                policy_path=args.policy,
-                collect_nodeids=args.collect_nodeids,
-                collect_nodeid_digest=collect_nodeid_digest,
-                collect_timeout_seconds=args.collect_timeout_seconds,
-                deselection_policy_path=args.deselection_policy,
-            )
-    return None
-
-
-def _exact_reuse_only_diagnostics(
-    vault: Path,
-    args: argparse.Namespace,
-    *,
-    collect_nodeid_digest: dict[str, Any] | None,
-) -> dict[str, Any] | None:
+def _reuse_without_writing(
+    vault: Path, args: argparse.Namespace, existing: dict[str, Any], digest: dict[str, Any] | None,
+) -> bool:
     if not args.reuse_only:
-        return None
-    if (args.refresh_revision_if_same_tree and args.reuse_from
-            and (vault / args.reuse_from).resolve() != (vault / args.out).resolve()):
-        return None  # A successful rebind must materialize the requested output.
+        return False
+    if not args.refresh_revision_if_same_tree:
+        return True
+    if args.reuse_from and (vault / args.reuse_from).resolve() != (vault / args.out).resolve():
+        return False
+    previous = existing.get("pytest_collect_nodeid_digest", {})
+    if digest and previous.get("manifest_sha256") != digest.get("manifest_sha256"):
+        return False
+    inputs = _capture_test_policy_inputs(vault, args.policy, digest or previous)
+    return all(existing["input_fingerprints"].get(key) == value for key, value in inputs.items())
+
+
+def _try_reuse(vault: Path, args: argparse.Namespace, digest: dict[str, Any] | None) -> int | None:
+    path = vault / (args.reuse_from or args.out)
     try:
-        existing = _load_summary(vault, args.reuse_from or args.out)
-    except (OSError, json.JSONDecodeError, ValueError):
-        return None
-    previous_manifest = existing.get("pytest_collect_nodeid_digest", {}).get("manifest_sha256")
-    if args.refresh_revision_if_same_tree and collect_nodeid_digest and previous_manifest != collect_nodeid_digest.get("manifest_sha256"):
-        return None
-    diagnostics = reuse_currentness_diagnostics(
-        existing,
-        vault=vault,
-        command=args.command,
-        suite=args.suite,
-        collect_nodeids=args.collect_nodeids,
-        collect_nodeid_digest=collect_nodeid_digest,
-        collect_timeout_seconds=args.collect_timeout_seconds,
-        deselection_policy_path=args.deselection_policy,
-    )
-    if not diagnostics.get("reusable"):
-        return None
-    if args.refresh_revision_if_same_tree:
-        inputs = _capture_test_policy_inputs(vault, args.policy, collect_nodeid_digest or existing.get("pytest_collect_nodeid_digest"))
-        if any(existing["input_fingerprints"].get(key) != value for key, value in inputs.items()):
-            return None
-    return {
-        "summary_mode": "reused",
-        "write_status": "not_written",
-        "reused_from": str(existing.get("generated_at", "")),
-        "reuse_diagnostics": diagnostics,
-    }
+        existing = _load_summary(vault, path)
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        diagnostics = _unavailable_reuse_diagnostics(vault, exc)
+    else:
+        diagnostics = reuse_currentness_diagnostics(
+            existing, vault=vault, command=args.command, suite=args.suite, collect_nodeids=args.collect_nodeids,
+            collect_nodeid_digest=digest, collect_timeout_seconds=args.collect_timeout_seconds,
+            deselection_policy_path=args.deselection_policy,
+        )
+        if diagnostics["reusable"] and _reuse_without_writing(vault, args, existing, digest):
+            print(json.dumps({
+                "summary_mode": "reused", "write_status": "not_written",
+                "reused_from": existing.get("generated_at", ""), "reuse_diagnostics": diagnostics,
+            }, ensure_ascii=False, indent=2))
+            return 0
+        if diagnostics["reusable"] or (
+            args.refresh_revision_if_same_tree and diagnostics["reason"] == REUSE_MISMATCH_SOURCE_REVISION
+            and diagnostics.get("result_reusable")
+        ):
+            report = build_reused_report(
+                vault, existing=existing, command=args.command, suite=args.suite, policy_path=args.policy,
+                collect_nodeids=args.collect_nodeids, collect_nodeid_digest=digest,
+                collect_timeout_seconds=args.collect_timeout_seconds, deselection_policy_path=args.deselection_policy,
+            )
+            _write_and_print_report(vault, report, args.out)
+            return 0 if report["status"] == "pass" else 1
+    if args.reuse_only:
+        diagnostics["path"] = report_path(vault, path)
+        print(json.dumps({"summary_mode": "single", "reuse_diagnostics": diagnostics}, ensure_ascii=False, indent=2))
+        return 1
+    return None
 
 
 def _evidence_artifacts_for_args(
@@ -1550,21 +1527,23 @@ def _executed_report_for_args(
     collect_nodeid_digest: dict[str, Any] | None,
 ) -> tuple[dict[str, Any], int]:
     policy_inputs = _capture_test_policy_inputs(vault, args.policy, collect_nodeid_digest)
-    initial_environment, target_paths = execution_environment_and_targets(
-        vault, args.command, timeout_seconds=args.collect_timeout_seconds,
-        discover_plugins=bool(collect_nodeid_digest and collect_nodeid_digest.get("collection_plugins_digest")),
+    verify_manifest = bool(collect_nodeid_digest and collect_nodeid_digest.get("status") == "collected")
+    initial_environment, initial_files = observe_execution_inputs(
+        vault, args.command, timeout_seconds=args.collect_timeout_seconds, collect_inputs=verify_manifest,
     )
-    initial_targets = build_test_target_fingerprints(vault, target_paths)
     if (collect_nodeid_digest and collect_nodeid_digest.get("status") == "collected"
             and collect_nodeid_digest.get("toolchain_fingerprint") != _toolchain_fingerprint(initial_environment)):
         raise ValueError("collection pytest launcher fingerprint mismatch; regenerate the collection manifest")
+    expected_targets = (collect_nodeid_digest or {}).get("test_targets_sha256")
+    if expected_targets and (initial_files is None or canonical_json_sha256(_target_fingerprints(vault, initial_files)) != expected_targets):
+        raise ValueError("collection pytest targets changed; regenerate the collection manifest")
     if args.collection_manifest and collect_nodeid_digest and initial_environment["cache_dependent_selection"]:
         current = collect_pytest_nodeid_digest(vault, args.command, timeout_seconds=args.collect_timeout_seconds,
                                                policy_path=args.policy)
         if current["status"] != "collected" or current["sha256"] != collect_nodeid_digest["sha256"]:
             raise ValueError("pytest cache changed the selected node IDs; regenerate the collection manifest")
     interrupted = False
-    plugin_digest = ""
+    executed_inputs = None
     started_at = time.monotonic()
     try:
         heartbeat_callback = _execution_heartbeat_callback(vault, args)
@@ -1572,7 +1551,7 @@ def _executed_report_for_args(
             {"heartbeat_interval_seconds": args.heartbeat_interval_seconds, "heartbeat_callback": heartbeat_callback}
             if heartbeat_callback is not None else {}
         )
-        result, plugin_digest = execute_test_command(
+        result, executed_inputs = execute_test_command(
             args.command, cwd=vault, timeout_seconds=args.timeout_seconds, runner=run_with_timeout, **heartbeat_options,
         )
     except KeyboardInterrupt:
@@ -1592,19 +1571,19 @@ def _executed_report_for_args(
         vault,
         TestExecutionReportRequest(
             command=args.command, result=result, duration_ms=elapsed_ms, suite=args.suite,
-            collection_plugins_digest=plugin_digest,
+            executed_inputs=executed_inputs,
             policy_path=args.policy, collect_nodeids=args.collect_nodeids, collect_nodeid_digest=collect_nodeid_digest,
             evidence_artifacts=[] if interrupted else _evidence_artifacts_for_args(vault, args, result),
             collect_timeout_seconds=args.collect_timeout_seconds, deselection_policy_path=args.deselection_policy,
         ),
     )
-    if plugin_digest:
-        initial_environment.setdefault("collection_plugins_digest", plugin_digest)
     if (collect_nodeid_digest and collect_nodeid_digest.get("status") == "collected"
             and collect_nodeid_digest.get("toolchain_fingerprint") != report["toolchain_fingerprint"]):
         raise ValueError("executed pytest plugins differ from the collection manifest")
-    if report["test_target_fingerprints"] != initial_targets:
-        raise ValueError("selected pytest targets changed during the test command")
+    if verify_manifest and executed_inputs and initial_files != executed_inputs.files:
+        raise ValueError("executed pytest files differ from the collection manifest")
+    if not verify_manifest and executed_inputs and executed_inputs.plugins_digest:
+        initial_environment["collection_plugins_digest"] = executed_inputs.plugins_digest
     if report["execution_environment"] != initial_environment:
         raise ValueError("pytest execution environment changed during the test command")
     _validate_test_policy_inputs(
@@ -1654,45 +1633,10 @@ def main(argv: list[str] | None = None) -> int:
         return _run_aggregate_cli(vault, args)
 
     collect_nodeid_digest = _collect_nodeid_digest_for_args(vault, args)
-    exact_reuse = _exact_reuse_only_diagnostics(
-        vault,
-        args,
-        collect_nodeid_digest=collect_nodeid_digest,
-    )
-    if exact_reuse is not None:
-        print(json.dumps(exact_reuse, ensure_ascii=False, indent=2))
-        return 0
-    report = _reused_report_for_args(
-        vault,
-        args,
-        collect_nodeid_digest=collect_nodeid_digest,
-    )
-    if report is not None:
-        _write_and_print_report(vault, report, args.out)
-        return 0 if report["status"] == "pass" else 1
-    if args.reuse_only:
-        diagnostics = reusable_summary_diagnostics_for_path(
-            vault,
-            args.reuse_from or args.out,
-            command=args.command,
-            suite=args.suite,
-            collect_nodeids=args.collect_nodeids,
-            collect_nodeid_digest=collect_nodeid_digest,
-            collect_timeout_seconds=args.collect_timeout_seconds,
-            deselection_policy_path=args.deselection_policy,
-        )
-        print(
-            json.dumps(
-                {
-                    "summary_mode": "single",
-                    "reuse_diagnostics": diagnostics,
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
-        return 1
-
+    if args.reuse_if_current:
+        reuse_status = _try_reuse(vault, args, collect_nodeid_digest)
+        if reuse_status is not None:
+            return reuse_status
     report, returncode = _executed_report_for_args(
         vault,
         args,

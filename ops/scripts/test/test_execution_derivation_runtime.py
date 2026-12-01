@@ -97,6 +97,7 @@ def build_collection_manifest(
     nodeids: Sequence[str],
     selection_kind: str,
     selection_identity: str | None = None,
+    test_target_fingerprints: list[dict[str, str]] | None = None,
     deselected_tests: list[dict[str, Any]],
     deselection_lifecycle: dict[str, Any],
     policy_path: str | None = None,
@@ -143,6 +144,7 @@ def build_collection_manifest(
         "semantic_command": semantic_command,
         "semantic_command_sha256": sha256_text(semantic_command),
         "toolchain_fingerprint": toolchain_fingerprint,
+        **({"test_target_fingerprints": test_target_fingerprints} if test_target_fingerprints is not None else {}),
         "nodeid_count": len(canonical),
         "nodeids_sha256": nodeids_sha256(canonical),
         "nodeids": canonical,
@@ -158,6 +160,8 @@ def _collection_manifest_identity(
     return {
         "toolchain_fingerprint": str(manifest["toolchain_fingerprint"]),
         **({"collection_plugins_digest": digest} if (digest := manifest["input_fingerprints"].get("collection_plugins")) else {}),
+        **({"test_targets_sha256": canonical_json_sha256(manifest["test_target_fingerprints"])}
+           if "test_target_fingerprints" in manifest else {}),
         "manifest_schema": COLLECTION_MANIFEST_SCHEMA_PATH,
         "manifest_nodeids_sha256": str(manifest["nodeids_sha256"]),
         "source_tree_fingerprint": str(manifest["source_tree_fingerprint"]),
@@ -255,6 +259,10 @@ def _junit_summary_identity(summary: dict[str, Any]) -> dict[str, Any]:
     return matches[0]
 
 
+def _target_pairs(payload: dict[str, Any]) -> set[tuple[str, str]]:
+    return {(item["path"], item["sha256"]) for item in payload.get("test_target_fingerprints", [])}
+
+
 def _validate_full_summary_collection_contract(
     summary: dict[str, Any],
     collection: dict[str, Any],
@@ -268,6 +276,8 @@ def _validate_full_summary_collection_contract(
         raise ValueError("full collection manifest must use selection_kind=full_suite")
     if collection["toolchain_fingerprint"] != recorded_toolchain_fingerprint(summary):
         raise ValueError("summary/collection toolchain_fingerprint mismatch")
+    if "test_target_fingerprints" in collection and _target_pairs(collection) != _target_pairs(summary):
+        raise ValueError("full collection test files differ from parent execution")
     for field in ("source_revision", "source_tree_fingerprint"):
         if summary.get(field) != collection.get(field):
             raise ValueError(f"summary/collection {field} mismatch")
@@ -912,7 +922,7 @@ def _build_validated_subset_summary(
                 "total_wall_time_source": "command_plus_collect_only",
             },
             "counts": counts,
-            "test_target_fingerprints": [],
+            "test_target_fingerprints": deepcopy(selected_manifest.get("test_target_fingerprints", full_summary.get("test_target_fingerprints", []))),
             "deselected_tests": deselected_tests,
             "deselection_lifecycle": lifecycle,
             "pytest_marker_deselected_count": marker_deselected_count,
@@ -1031,6 +1041,11 @@ def derive_subset_summary(
             raise ValueError(f"{label} collection source_tree_fingerprint drift")
         if manifest.get("source_revision") != full_summary.get("source_revision"):
             raise ValueError(f"{label} collection source_revision drift")
+    parent_targets = _target_pairs(full_summary)
+    if "test_target_fingerprints" in collection_manifest and _target_pairs(collection_manifest) != parent_targets:
+        raise ValueError("full collection test files differ from parent execution")
+    if not _target_pairs(selected_manifest).issubset(parent_targets):
+        raise ValueError("selected collection test file differs from parent execution")
     digest = full_summary.get("pytest_collect_nodeid_digest", {})
     if (
         digest.get("status") != "collected"

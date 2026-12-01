@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from _pytest.junitxml import mangle_test_address
 from _pytest.main import wrap_session
-from _pytest.python import path_matches_patterns
 
 if TYPE_CHECKING:
     from execnet import XSpec
@@ -107,7 +106,7 @@ def _plugin_inputs(
     inputs: list[tuple] = []
     scoped_conftests: dict[str, str] = {}
     for name, plugin in manager.list_name_plugin():
-        if exclude is not None and (plugin in exclude or plugin in manager._conftest_plugins):
+        if exclude is not None and plugin in exclude:
             continue
         if isinstance(plugin, ModuleType) and plugin in manager._conftest_plugins:
             path = Path(name)
@@ -137,27 +136,6 @@ def _plugin_inputs(
 
 _effective_args = pytest.StashKey[list[str]]()
 _debug_redirect = f"--debug={os.devnull}"
-
-
-def _target_files(config: pytest.Config) -> list[str]:
-    python_patterns = config.getini("python_files")
-    doctest_patterns = (config.getoption("doctestglob") or ["test*.txt"]) if config.pluginmanager.hasplugin("doctest") else []
-    if getattr(config.option, "doctestmodules", False):
-        python_patterns = ["*.py"]
-    paths: set[Path] = set()
-    for selector in config.option.file_or_dir:
-        filename = selector.split("::", 1)[0]
-        if not filename:
-            continue
-        path = config.invocation_params.dir / filename
-        if path.is_file():
-            paths.add(path)
-        elif path.is_dir():
-            for candidate in path.rglob("*"):
-                patterns = python_patterns if candidate.suffix == ".py" else doctest_patterns
-                if path_matches_patterns(candidate, patterns) and candidate.is_file():
-                    paths.add(candidate)
-    return sorted(str(path) for path in paths)
 
 
 def _runtime_inputs(config: pytest.Config) -> dict[str, Any]:
@@ -199,7 +177,6 @@ def _runtime_inputs(config: pytest.Config) -> dict[str, Any]:
         "cache_dependent_selection": any(getattr(options, key, False)
                                       for key in ("lf", "stepwise", "stepwise_skip", "stepwise_reset")),
         "selectors": options.file_or_dir,
-        "target_files": _target_files(config),
         "scoped_conftests": scoped_conftests,
         "configured_args": configured_before + configured_after,
         "junit_prefix": getattr(options, "junitprefix", None) or "",
@@ -245,7 +222,9 @@ def _isolate_outputs(config: pytest.Config) -> None:
 
 
 _collection_digest = pytest.StashKey[str]()
+_target_files = pytest.StashKey[dict[str, str]]()
 _collected_ids = pytest.StashKey[list[str]]()
+_release_conftests = pytest.StashKey[dict[str, str]]()
 _startup_plugins = pytest.StashKey[set[object]]()
 _worker_inputs = pytest.StashKey[dict[str, dict[str, Any]]]()
 
@@ -254,6 +233,9 @@ _worker_inputs = pytest.StashKey[dict[str, dict[str, Any]]]()
 def pytest_testnodedown(node: WorkerController, error: object) -> None:
     if _MODE != "runtime" and not error:
         digest = node.workeroutput["collection_plugins_digest"]
+        targets = node.workeroutput["evidence_target_files"]
+        if targets != node.config.stash.setdefault(_target_files, targets):
+            raise pytest.UsageError("workers collected different test files")
         if digest != node.config.stash.setdefault(_collection_digest, digest):
             raise pytest.UsageError("workers registered different plugins during collection")
     if _worker_inputs in node.config.stash:
@@ -271,12 +253,25 @@ def _worker_lifecycle(config: pytest.Config, session: pytest.Session) -> int:
 @pytest.hookimpl(tryfirst=True)
 def pytest_cmdline_main(config: pytest.Config) -> None:
     if _MODE != "runtime":
+        config.stash[_release_conftests] = json.loads(Path(__file__).with_suffix(".inputs.json").read_bytes())
         config.stash[_startup_plugins] = config.pluginmanager.get_plugins()
 
 
 def _collection_plugins_digest(config: pytest.Config) -> str:
-    plugins, _ = _plugin_inputs(config.pluginmanager, config.invocation_params.dir, exclude=config.stash[_startup_plugins])
+    plugins, scoped = _plugin_inputs(config.pluginmanager, config.invocation_params.dir, exclude=config.stash[_startup_plugins])
+    # In-tree, fixture-only conftests already have a selector-independent binding.
+    # Include late scoped fixtures outside that tree just like startup fixtures.
+    tree = config.stash[_release_conftests]
+    plugins.extend(("conftest", path, digest) for path, digest in sorted(scoped.items()) if tree.get(path) != digest)
     return hashlib.sha256(json.dumps(plugins).encode()).hexdigest() if plugins else ""
+
+
+def pytest_collectstart(collector: pytest.Collector) -> None:
+    if isinstance(collector, pytest.File) and _MODE != "runtime":
+        targets = collector.config.stash.setdefault(_target_files, {})
+        path = collector.path
+        if str(path) not in targets:
+            targets[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
@@ -286,7 +281,12 @@ def pytest_collection_finish(session: pytest.Session) -> Iterator[None]:
     config = session.config
     if _startup_plugins in config.stash:
         digest = _collection_plugins_digest(config)
+        targets = config.stash.setdefault(_target_files, {})
+        for path in {item.path for item in session.items}:
+            if str(path) not in targets:
+                targets[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
         if hasattr(config, "workerinput"):
+            config.workeroutput["evidence_target_files"] = targets
             config.stash[_collection_digest] = digest
             config.workeroutput["collection_plugins_digest"] = digest
         elif not config.pluginmanager.hasplugin("dsession"):
@@ -300,15 +300,15 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
     if _collection_digest not in config.stash:
         return
     digest = config.stash[_collection_digest]
-    if (_MODE == "execution" and digest and not config.pluginmanager.hasplugin("dsession")
+    if (_MODE == "execution" and not config.pluginmanager.hasplugin("dsession")
             and _collection_plugins_digest(config) != digest):
         raise pytest.UsageError("registered pytest plugins changed during execution")
     if hasattr(config, "workerinput"):
         return
-    if _MODE in {"execution", "plugins"}:
-        _write_observation(collection_plugins_digest=digest)
+    if _MODE in {"execution", "inputs"}:
+        _write_observation(collection_plugins_digest=digest, target_files=config.stash[_target_files])
     elif _MODE == "collection" and _collected_ids in config.stash:
-        _write_observation(nodeids=config.stash[_collected_ids], collection_plugins_digest=digest)
+        _write_observation(nodeids=config.stash[_collected_ids], collection_plugins_digest=digest, target_files=config.stash[_target_files])
 
 
 def pytest_addhooks(pluginmanager: pytest.PytestPluginManager) -> None:
@@ -337,7 +337,7 @@ class _ProbeHooks:
             raise pytest.UsageError("runtime verification requires workers in the local checkout")
 
     def pytest_cmdline_main(self, config: pytest.Config) -> int | None:
-        if _MODE in {"collection", "plugins"}:
+        if _MODE in {"collection", "inputs"}:
             if _MODE == "collection" and not config.option.collectonly:
                 raise pytest.UsageError("the evidence observer requires --collect-only")
             _isolate_outputs(config)
@@ -402,7 +402,7 @@ class _ProbeHooks:
         # Preserve execution-time collection semantics while verifying late plugins.
         # In distributed mode the scheduler handles shutdown without assigning tests.
         config = session.config
-        if (_MODE == "plugins" and not hasattr(config, "workerinput")
+        if (_MODE == "inputs" and not hasattr(config, "workerinput")
                 and not config.pluginmanager.hasplugin("dsession")):
             return True
         return None

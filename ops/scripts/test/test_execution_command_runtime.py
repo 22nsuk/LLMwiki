@@ -224,7 +224,6 @@ class _PytestRuntime(NamedTuple):
     cache_dependent_selection: bool = False
     junit_prefix: str = ""
     junit_legacy_bracket_paths: bool = False
-    target_files: tuple[str, ...] | None = None
 
 
 def _observe_pytest(
@@ -234,6 +233,8 @@ def _observe_pytest(
     with tempfile.TemporaryDirectory() as temp:
         plugin = Path(temp) / "_llmwiki_evidence_observer.py"
         shutil.copyfile(Path(__file__).with_name("pytest_evidence_observer.py"), plugin)
+        if mode != "runtime":
+            plugin.with_suffix(".inputs.json").write_text(json.dumps(release_source_file_digests(vault, "conftest.py")), encoding="utf-8")
         env = {**os.environ, "LLMWIKI_PYTEST_OBSERVATION": mode}
         if launcher[-2:] == ["-m", "pytest"]:
             # -I and -E ignore PYTHONPATH. Inject only the probe directory.
@@ -258,24 +259,43 @@ def _observe_pytest(
         return result, json.loads(observation.read_text(encoding="utf-8"))
 
 
+class CollectedInputs(NamedTuple):
+    plugins_digest: str
+    files: dict[str, str]
+
+    @classmethod
+    def from_observation(cls, observation: dict[str, Any]) -> CollectedInputs | None:
+        if not observation:
+            return None
+        return cls(observation["collection_plugins_digest"], observation["target_files"])
+
+
 def execute_test_command(
     command: list[str], *, cwd: Path, timeout_seconds: int, runner: Callable[..., TimedProcessResult], **run_options: Any,
-) -> tuple[TimedProcessResult, str]:
+) -> tuple[TimedProcessResult, CollectedInputs | None]:
     launcher = pytest_launcher(command)
     if not launcher:
-        return runner(command, cwd=cwd, timeout_seconds=timeout_seconds, **run_options), ""
+        return runner(command, cwd=cwd, timeout_seconds=timeout_seconds, **run_options), None
     result, observation = _observe_pytest(cwd, launcher, pytest_args(command), "execution", timeout_seconds, runner=runner, **run_options)
     if result.returncode == 0 and "collection_plugins_digest" not in observation:
         raise ValueError("pytest completed without a collection plugin observation")
-    return result, observation.get("collection_plugins_digest", "")
+    return result, CollectedInputs.from_observation(observation)
+
+
+def probe_collected_inputs(vault: Path, command: list[str], timeout_seconds: int) -> CollectedInputs | None:
+    result, observation = _observe_pytest(vault, pytest_launcher(command), pytest_args(command), "inputs", timeout_seconds)
+    # Exit 5 is a completed collection with zero selected items.
+    if result.returncode not in (0, 5) or "collection_plugins_digest" not in observation:
+        return None
+    return CollectedInputs.from_observation(observation)
 
 
 def collect_pytest_ids(
     vault: Path, command: list[str], *, timeout_seconds: int,
-) -> tuple[TimedProcessResult, list[str] | None, str]:
+) -> tuple[TimedProcessResult, list[str] | None, CollectedInputs | None]:
     result, observation = _observe_pytest(vault, pytest_launcher(command), pytest_args(command),
                                           "collection", timeout_seconds)
-    return result, observation.get("nodeids"), observation.get("collection_plugins_digest", "")
+    return result, observation.get("nodeids"), CollectedInputs.from_observation(observation)
 
 
 def _observed_runtime(vault: Path, observation: dict[str, Any]) -> _PytestRuntime:
@@ -294,19 +314,18 @@ def _observed_runtime(vault: Path, observation: dict[str, Any]) -> _PytestRuntim
         # heterogeneous workers or divergent selections we cannot represent.
         worker = next(iter(workers.values()))
         if any(other != worker for other in workers.values()) or any(
-            observation[key] != worker[key] for key in ("selectors", "target_files", "configured_args", "cache_dependent_selection")
+            observation[key] != worker[key] for key in ("selectors", "configured_args", "cache_dependent_selection")
         ):
             raise ValueError("xdist workers have incompatible execution environments")
         controller = [observation[key] for key in ("options_digest", "python_version", "pytest_version", "optimize")]
         # Explicit targets are checked separately so verified subsets can
         # still be derived from a full-suite run under the same toolchain.
-        binding = [controller, {key: value for key, value in worker.items() if key not in {"selectors", "target_files"}}]
+        binding = [controller, {key: value for key, value in worker.items() if key != "selectors"}]
         observation["options_digest"] = hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
         for key in ("python_version", "pytest_version", "optimize"):
             observation[key] = worker[key]
     observation["configured_args"] = tuple(observation["configured_args"])
     del observation["selectors"]
-    observation["target_files"] = tuple(observation["target_files"])
     return _PytestRuntime(**observation)
 
 
@@ -417,20 +436,20 @@ def _toolchain_contract(python_version: str, pytest_version: str) -> dict[str, A
 
 def observe_execution_inputs(
     vault: Path, command: list[str], *, timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
-    discover_plugins: bool = False,
-) -> tuple[dict[str, Any], tuple[str, ...] | None]:
+    collect_inputs: bool = False,
+) -> tuple[dict[str, Any], dict[str, str] | None]:
     env_value = os.environ.get(PYTEST_PLUGIN_AUTOLOAD_ENV, "")
     command_executable = str(command[0]) if command else ""
     launcher = pytest_launcher(command)
     runtime = _pytest_runtime(vault, launcher, pytest_args(command), timeout_seconds)
     plugin_digest = ""
-    if discover_plugins and runtime.options_digest:
-        check, observation = _observe_pytest(vault, launcher, pytest_args(command), "plugins", timeout_seconds)
-        # Exit 5 is a completed collection with zero selected items.
-        if check.returncode not in (0, 5) or "collection_plugins_digest" not in observation:
+    target_files = None
+    if collect_inputs and runtime.options_digest:
+        current = probe_collected_inputs(vault, command, timeout_seconds)
+        if current is None:
             runtime = runtime._replace(options_digest="")
         else:
-            plugin_digest = observation["collection_plugins_digest"]
+            plugin_digest, target_files = current
     options = launcher[1:-2]
     options_hash = hashlib.sha256(json.dumps(options).encode()).hexdigest()
     outcome_settings = [runtime.options_digest, _outcome_options(command)]
@@ -454,7 +473,7 @@ def observe_execution_inputs(
         },
         "interpreter_path_class": classify_interpreter_path(vault, command_executable),
         "toolchain_contract": _toolchain_contract(runtime.python_version, runtime.pytest_version),
-    }, runtime.target_files
+    }, target_files
 
 
 def build_execution_environment(
@@ -498,7 +517,7 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v13|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v14|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}"
            f"|legacy_bracket_paths={execution_environment.get('junit_legacy_bracket_paths')}"
            f"|junit_prefix={execution_environment.get('junit_prefix', '')}")

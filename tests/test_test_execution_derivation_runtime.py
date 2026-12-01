@@ -448,6 +448,17 @@ def _derived_fixture(
     return derived, full_summary, full_manifest, selected_manifest
 
 
+def test_subset_cannot_inherit_a_pass_for_changed_test_bytes(tmp_path: Path) -> None:
+    seed_minimal_vault(tmp_path)
+    _, parent, full, selected = _derived_fixture(tmp_path)
+    test_path = selected["nodeids"][0].split("::", 1)[0]
+    parent["test_target_fingerprints"] = [{"path": test_path, "sha256": "a" * 64}]
+    selected["test_target_fingerprints"] = [{"path": test_path, "sha256": "b" * 64}]
+    outcomes = parse_junit_testcases(_junit_xml(), expected_nodeids=full["nodeids"])
+    with pytest.raises(ValueError, match="selected collection test file differs"):
+        derive_subset_summary(parent, outcomes, full, selected)
+
+
 def test_full_suite_sidecar_binding_rejects_collection_and_junit_drift(
     tmp_path: Path,
 ) -> None:
@@ -935,9 +946,9 @@ def test_native_derived_evidence_reuse_and_aggregation_lifecycle(
         ]) == (0 if independent else 1)
         assert aggregate.read_bytes() == before
         assert aggregate.stat().st_mtime_ns == before_mtime
-    # Cache-only requests must not run either pytest or collection again.
+    # Reuse verifies collection inputs without executing the selected tests.
     assert (tmp_path / "tmp/executions.txt").read_text() == "2"
-    assert (tmp_path / "tmp/collections.txt").read_text() == "3"
+    assert int((tmp_path / "tmp/collections.txt").read_text()) > 3
 
 
 @pytest.mark.parametrize("custom_policy", [False, True], ids=["default", "custom"])

@@ -480,6 +480,7 @@
           "pattern": "^(independent|missing|[a-f0-9]{64})$"
         },
         "toolchain_fingerprint": { "type": "string", "pattern": "^[a-f0-9]{16}$" },
+        "test_targets_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "manifest_path": { "type": "string", "minLength": 1 },
         "manifest_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "collection_plugins_digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },

@@ -57,7 +57,6 @@ from ops.scripts.test.test_execution_selection_runtime import (
 )
 from ops.scripts.test.test_execution_summary import (
     PRODUCER,
-    build_test_target_fingerprints,
     execution_environment_and_targets,
 )
 
@@ -97,15 +96,13 @@ class AggregateRequest:
 
 def requested_aggregate_inputs(
     vault: Path, command: list[str], suite: str, *, timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
-    discover_plugins: bool = True,
 ) -> AggregateRequest:
     command = command or [sys.executable, "-m", "pytest"]
-    environment, paths = execution_environment_and_targets(vault, command, timeout_seconds=timeout_seconds, discover_plugins=discover_plugins)
+    environment, targets = execution_environment_and_targets(vault, command, timeout_seconds=timeout_seconds)
     limited_full_suite = suite.strip().lower().replace("_", "-") in FULL_SUITE_SCOPES and (
         environment["configured_selection"] or not _suite_coverage(suite=suite, command=command)["represents_full_suite"]
     )
     toolchain = "unavailable" if limited_full_suite or environment["cache_dependent_selection"] else _toolchain_fingerprint(environment)
-    targets = build_test_target_fingerprints(vault, paths)
     return AggregateRequest(toolchain, _sha256_text(pytest_selection_identity(command)),
                             frozenset((item["path"], item["sha256"]) for item in targets))
 
@@ -150,8 +147,7 @@ def reusable_aggregate_summary_diagnostics(
         and collection_manifest_reference_is_rebindable(vault, digest)
     )
     if request is None:
-        request = requested_aggregate_inputs(vault, command or [], suite, timeout_seconds=timeout_seconds,
-                                             discover_plugins=bool(existing["execution_environment"].get("collection_plugins_digest")))
+        request = requested_aggregate_inputs(vault, command or [], suite, timeout_seconds=timeout_seconds)
     checks = {
         "artifact_kind": existing.get("artifact_kind") == "test_execution_summary",
         "status": existing.get("status") == "pass",

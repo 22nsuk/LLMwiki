@@ -258,9 +258,10 @@ including fixture helpers in editable installations and namespace packages. They
 also hash installed code listed by the owning distribution, including sibling
 modules imported by single-file plugins. The execution also records module
 plugins registered during collection, including fixtures loaded by a test
-module's `pytest_plugins` declaration. When a run records these plugins, reuse
-repeats collection in the requested launcher to verify their code and distribution
-versions. Distributed workers must agree on that fingerprint.
+module's `pytest_plugins` declaration. Reuse repeats collection in the requested
+launcher, including when the original collection registered no additional plugins.
+This detects newly available plugins as well as changes to their code and versions.
+Distributed workers must agree on the collected files and plugin fingerprint.
 Launcher checks use the collection timeout and bind startup-hook arguments
 after parsing and the repository's `LLMWIKI_HYPOTHESIS_MAX_EXAMPLES` setting.
 For distributed runs the launcher starts the configured xdist workers, reads
@@ -269,13 +270,15 @@ items. The reported Python version and optimization level describe the workers.
 Reuse requires a complete, consistent set of worker observations from the local
 checkout. Worker configurations that require a proxy or synchronization into
 another checkout cannot certify reusable evidence. Direct and
-aggregate reuse check directory targets against the launcher's Python test and
-doctest patterns, including `--doctest-glob` and `--doctest-modules`, after
-pytest expands nested `@argument-files`. Aggregation validates each shard and
-hashes the same bytes. Reuse verifies those hashes through nested aggregates.
-The fingerprint binds source-tree conftests by
-path and contents. Conftests registering hooks also retain their startup
-identity because their registration time can affect execution. Collection uses
+aggregate reuse compare the hashes of the files pytest actually collected. This
+covers implicit discovery, configured `testpaths`, `--pyargs` imports, doctests,
+and nested `@argument-files`. Aggregation validates each shard and hashes the
+same bytes. Reuse verifies those hashes through nested aggregates.
+The fingerprint binds source-tree conftests by path and contents. Collection also
+fingerprints nested conftests loaded from outside the release tree. Conftests
+registering hooks retain their registration phase because it can affect execution.
+Subset derivation checks the selection manifest’s file hashes against the parent
+execution and carries those hashes into the derived report. Collection uses
 a private copy of the pytest cache, including dangling plugin links. JUnit and log output files are reserved for execution. Reports
 record the effective JUnit classname prefix and how the selected writer encodes
 brackets in file paths so later readers can match each XML case to its node ID.
@@ -334,9 +337,8 @@ pytest environment and the shard selectors before reusing a passing result.
 An aggregate combining different selections can still report their outcomes,
 but cannot satisfy a request to reuse a single selection. Pass the original pytest
 command after `--` when checking an aggregate directly. The default probe uses
-the summary interpreter with `-m pytest`. These checks load initial conftests
-and plugins and finish before test collection or execution. This keeps the expensive run in the prepare phase
-instead of repeating it for the commit SHA. Use
+the summary interpreter with `-m pytest`. These checks run pytest collection under the execution flags to verify current files and
+plugins. They leave test execution to the prepare phase. Use
 `test-execution-summary-full-refresh-no-converge` only as the explicit fallback
 when current full-suite evidence cannot be reused and generated-artifact
 convergence must be deferred to a later release lane. The full-suite shard
