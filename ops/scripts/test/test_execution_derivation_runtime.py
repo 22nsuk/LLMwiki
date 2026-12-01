@@ -322,7 +322,9 @@ def validate_full_suite_evidence_bindings(
     _validate_full_summary_collection_contract(summary, collection)
     _validate_summary_collection_digest(summary, collection, collection_bytes)
     junit_count = _validate_summary_junit_digest(summary, junit_bytes)
-    _match_junit_cases(junit_bytes, collection["nodeids"], summary["execution_environment"].get("junit_prefix", ""))
+    environment = summary["execution_environment"]
+    _match_junit_cases(junit_bytes, collection["nodeids"], environment.get("junit_prefix", ""),
+                       environment.get("junit_legacy_bracket_paths", False))
     return {
         "collection_count": int(collection["nodeid_count"]),
         "junit_count": junit_count,
@@ -442,10 +444,15 @@ def _xml_local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def _xunit_identity_for_nodeid(nodeid: str, prefix: str) -> tuple[str, str]:
+def _xunit_identity_for_nodeid(nodeid: str, prefix: str, legacy_bracket_paths: bool) -> tuple[str, str]:
     module, separator, tail = nodeid.partition("::")
     if not separator:
         raise ValueError(f"nodeid has no test name: {nodeid}")
+    if legacy_bracket_paths and "[" in module:
+        # Older pytest JUnit writers split the entire address at the first
+        # bracket, even inside the filename. Only the leading path is dotted.
+        path, bracket, rest = nodeid.partition("[")
+        return prefix, path.replace("/", ".").removesuffix(".py") + bracket + rest
     names, bracket, parameters = tail.partition("[")
     *classes, test = names.split("::")
     classname = ".".join([module.removesuffix(".py").replace("/", "."), *classes])
@@ -589,12 +596,12 @@ def _junit_subtest_total_for_suite(
 
 
 def _match_junit_cases(
-    raw: bytes, expected_nodeids: Sequence[str], junit_prefix: str,
+    raw: bytes, expected_nodeids: Sequence[str], junit_prefix: str, legacy_bracket_paths: bool,
 ) -> list[tuple[ET.Element, list[tuple[str, ET.Element]]]]:
     expected = canonical_nodeids(expected_nodeids)
     identity_map: dict[tuple[str, str], str] = {}
     for nodeid in expected:
-        identity = _xunit_identity_for_nodeid(nodeid, junit_prefix)
+        identity = _xunit_identity_for_nodeid(nodeid, junit_prefix, legacy_bracket_paths)
         if identity in identity_map:
             raise ValueError(
                 "collection nodeids are ambiguous under pytest xunit2 classname/name: "
@@ -617,7 +624,7 @@ def _match_junit_cases(
         for testcase in testcases:
             classname = testcase.attrib.get("classname")
             name = testcase.attrib.get("name")
-            if not classname or not name:
+            if classname is None or not name:
                 raise ValueError("JUnit testcase is missing xunit2 classname or name")
             matched_nodeid = identity_map.get((classname, name))
             if matched_nodeid is None:
@@ -645,7 +652,7 @@ def _match_junit_cases(
 
 
 def verify_execution_nodeids(
-    vault: Path, digest: dict[str, Any], junit: dict[str, Any], *, junit_prefix: str,
+    vault: Path, digest: dict[str, Any], junit: dict[str, Any], *, junit_prefix: str, legacy_bracket_paths: bool = False,
 ) -> None:
     reference = _collection_manifest_reference(vault, digest)
     if reference is None:
@@ -653,7 +660,7 @@ def verify_execution_nodeids(
     payload = (vault / junit["path"]).read_bytes()
     if hashlib.sha256(payload).hexdigest() != junit.get("sha256"):
         raise ValueError("JUnit file no longer matches its recorded digest")
-    _match_junit_cases(payload, reference[1]["nodeids"], junit_prefix)
+    _match_junit_cases(payload, reference[1]["nodeids"], junit_prefix, legacy_bracket_paths)
 
 
 def parse_junit_testcases(
@@ -661,12 +668,13 @@ def parse_junit_testcases(
     *,
     expected_nodeids: Sequence[str],
     junit_prefix: str = "",
+    legacy_bracket_paths: bool = False,
 ) -> dict[str, Any]:
     raw = junit_xml.encode("utf-8") if isinstance(junit_xml, str) else bytes(junit_xml)
     outcomes: dict[str, str] = {}
     suite_cases: list[tuple[ET.Element, list[str]]] = []
     subtests_by_nodeid: dict[str, int | None] = {}
-    for suite, cases in _match_junit_cases(raw, expected_nodeids, junit_prefix):
+    for suite, cases in _match_junit_cases(raw, expected_nodeids, junit_prefix, legacy_bracket_paths):
         testcase_outcomes = []
         for nodeid, testcase in cases:
             outcome = _junit_outcome(testcase)

@@ -95,7 +95,8 @@ execution artifact contradicts the outcomes. Such summaries have `status=fail`,
 return a nonzero summary CLI status, and cannot represent the full suite or be
 reused as passing evidence. The report's `returncode` still records the child
 exit code. Aggregation preserves these failures even if shard count differences
-cancel, and checks each artifact against its owning shard's counts. Nested
+cancel, checks each artifact against its owning shard's counts, and rechecks
+selected file digests before reusing an aggregate. Nested
 aggregates retain the referenced shard reports for this revalidation. Reuse
 checks read the current artifacts, including in `--reuse-only` mode; stale
 artifacts trigger execution when allowed, or a nonzero status otherwise.
@@ -253,12 +254,15 @@ plugins loaded through entry points, `-p`, and initial conftests (including
 `pytest_plugins`), together with their distribution versions. Collection
 uses the execution's selectors and plugins and records pytest's final item IDs
 directly. Plugin fingerprints cover the registered module and package code,
-including fixture helpers in editable installations. The fingerprint binds source-tree conftests by
+including fixture helpers in editable installations and namespace packages.
+Launcher checks use the collection timeout and bind startup-hook arguments
+after parsing along with the resolved xdist worker configuration.
+The fingerprint binds source-tree conftests by
 path and contents. Conftests registering hooks also retain their startup
 identity because their registration time can affect execution. Collection uses
 a private copy of the pytest cache, including dangling plugin links. JUnit and log output files are reserved for execution. Reports
-record the effective JUnit classname prefix so later readers can match each XML
-case to its collected node ID.
+record the effective JUnit classname prefix and how the selected writer encodes
+brackets in file paths so later readers can match each XML case to its node ID.
 
 Discovery overrides such as `-o python_files=...` produce subset evidence,
 including when supplied through `addopts`. An explicitly selected config file

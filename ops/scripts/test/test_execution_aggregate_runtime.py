@@ -13,7 +13,10 @@ from ops.scripts.core.artifact_envelope_runtime import (
     local_corpus_policy_is_current,
     merge_local_corpus_policy_dependencies,
 )
-from ops.scripts.core.artifact_freshness_runtime import build_canonical_report_envelope
+from ops.scripts.core.artifact_freshness_runtime import (
+    build_canonical_report_envelope,
+    test_target_fingerprint_issues,
+)
 from ops.scripts.core.policy_runtime import (
     load_policy,
     report_path,
@@ -29,6 +32,7 @@ from ops.scripts.core.source_tree_fingerprint_runtime import (
     release_source_tree_fingerprint,
 )
 from ops.scripts.test.test_execution_command_runtime import (
+    DEFAULT_COLLECT_TIMEOUT_SECONDS,
     build_execution_environment,
     pytest_selection_identity,
     recorded_toolchain_fingerprint,
@@ -53,6 +57,8 @@ from ops.scripts.test.test_execution_selection_runtime import (
 )
 from ops.scripts.test.test_execution_summary import (
     PRODUCER,
+    build_test_target_fingerprints,
+    resolve_pytest_target_paths,
 )
 
 
@@ -70,9 +76,11 @@ def load_test_execution_summary(vault: Path, path_value: str | Path) -> dict[str
     return payload
 
 
-def requested_aggregate_toolchain(vault: Path, command: list[str], suite: str) -> str:
+def requested_aggregate_toolchain(
+    vault: Path, command: list[str], suite: str, *, timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
+) -> str:
     command = command or [sys.executable, "-m", "pytest"]
-    environment = build_execution_environment(vault, command)
+    environment = build_execution_environment(vault, command, timeout_seconds=timeout_seconds)
     if suite.strip().lower().replace("_", "-") in FULL_SUITE_SCOPES and (
         environment["configured_selection"] or not _suite_coverage(suite=suite, command=command)["represents_full_suite"]
     ):
@@ -83,9 +91,13 @@ def requested_aggregate_toolchain(vault: Path, command: list[str], suite: str) -
 
 
 def aggregate_request_checks(
-    report: dict[str, Any], toolchain: str, command: list[str],
+    vault: Path, report: dict[str, Any], toolchain: str, command: list[str],
 ) -> dict[str, bool]:
+    current_targets = build_test_target_fingerprints(vault, resolve_pytest_target_paths(vault, command))
+    # Overlapping shards can legitimately record the same target more than once.
+    recorded = {(item["path"], item["sha256"]) for item in report["test_target_fingerprints"]}
     return {
+        "test_target_fingerprints": recorded == {(item["path"], item["sha256"]) for item in current_targets},
         "toolchain_fingerprint": recorded_toolchain_fingerprint(report) == toolchain,
         "pytest_selection": report["input_fingerprints"].get("pytest_selection")
         == _sha256_text(pytest_selection_identity(command)),
@@ -134,7 +146,7 @@ def reusable_aggregate_summary_diagnostics(
     checks = {
         "artifact_kind": existing.get("artifact_kind") == "test_execution_summary",
         "status": existing.get("status") == "pass",
-        **aggregate_request_checks(existing, expected_toolchain, command or []),
+        **aggregate_request_checks(vault, existing, expected_toolchain, command or []),
         "execution_evidence": current_artifact_consistency["status"] != "fail" and not execution_evidence_failures(
             existing.get("pytest_collect_nodeid_digest", {}),
             existing.get("nodeid_outcome_consistency", {}),
@@ -509,6 +521,7 @@ def build_aggregate_report(
     evidence_artifact_consistency = aggregate_evidence_artifact_consistency(vault, shards)
     failures = execution_evidence_failures(collect_nodeid_digest, nodeid_outcome_consistency, evidence_artifact_consistency)
     for shard in shards:
+        failures.extend(test_target_fingerprint_issues(vault, shard))
         if not recorded_toolchain_fingerprint(shard):
             failures.append("unverified pytest launcher in shard")
         failures.extend(execution_evidence_failures(
@@ -576,12 +589,7 @@ def build_aggregate_report(
         "duration_telemetry": duration_telemetry,
         "counts": counts,
         "execution_environment": execution_environment,
-        "test_target_fingerprints": [
-            item
-            for shard in shards
-            for item in shard.get("test_target_fingerprints", [])
-            if isinstance(item, dict)
-        ],
+        "test_target_fingerprints": aggregate_shard_dict_items(shards, "test_target_fingerprints"),
         "deselected_tests": deselected_tests,
         "deselection_lifecycle": deselection_lifecycle,
         "pytest_collect_nodeid_digest": collect_nodeid_digest,

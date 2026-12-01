@@ -778,6 +778,123 @@ def test_partial_aggregate_checks_requested_selection(tmp_path: Path) -> None:
     assert summary_main([*args, "--out", shard, *command, "second"]) == 1
 
 
+def test_startup_hook_selection_binds_full_suite_and_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    (tmp_path / "selector.py").write_text(
+        "import os\ndef pytest_load_initial_conftests(args): args.append(os.environ['SELECTED_TEST'])\n"
+    )
+    (tmp_path / "test_pass.py").write_text("def test_ok(): pass\n")
+    (tmp_path / "test_fail.py").write_text("def test_bad(): assert False\n")
+    monkeypatch.setenv("SELECTED_TEST", "test_pass.py")
+    common = ["--vault", str(tmp_path), "--suite", "full", "--collect-nodeids"]
+    command = ["--", sys.executable, "-m", "pytest", "-p", "selector"]
+    manifest, shard, junit = "tmp/manifest.json", "tmp/shard.json", "tmp/run.xml"
+    assert summary_main([*common, "--collection-only", "--out", manifest, *command]) == 0
+    assert json.loads((tmp_path / manifest).read_bytes())["selection_kind"] == "selector_subset"
+    args = [*common, "--out", shard, "--collection-manifest", manifest, "--junit-xml-path", junit]
+    run = [*command, "--junitxml", junit]
+    assert summary_main([*args, *run]) == 0
+    assert not json.loads((tmp_path / shard).read_bytes())["represents_full_suite"]
+    assert summary_main(["--vault", str(tmp_path), "--validate-full-suite-sidecars", "--full-summary", shard,
+                         "--full-collection-manifest", manifest, "--junit-xml-path", junit]) == 1
+    monkeypatch.setenv("SELECTED_TEST", "test_fail.py")
+    assert summary_main([*args, "--reuse-only", *run]) == 1
+    assert summary_main([*common, "--out", shard, *command]) == 1
+    assert json.loads((tmp_path / shard).read_bytes())["counts"]["failed"] == 1
+
+
+def test_partial_aggregate_rechecks_selected_directory_contents(tmp_path: Path) -> None:
+    seed_minimal_vault(tmp_path)
+    target = tmp_path / "tmp/cases/test_local.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("def test_local(): pass\n")
+    command = ["--", sys.executable, "-m", "pytest", "tmp/cases"]
+    args = ["--vault", str(tmp_path), "--suite", "fast"]
+    shard, aggregate = "tmp/shard.json", "tmp/aggregate.json"
+    assert summary_main([*args, "--out", shard, *command]) == 0
+    build = [*args, "--aggregate-from", shard, "--out", aggregate]
+    assert summary_main([*build, *command]) == 0
+    reuse = [*args, "--aggregate", "--reuse-only", "--out", aggregate, *command]
+    assert summary_main(reuse) == 0
+    new_file = target.with_name("test_extra.py")
+    new_file.write_text("def test_extra(): assert False\n")
+    assert summary_main(reuse) == 1
+    new_file.unlink()
+    target.write_text("def test_local(): assert False\n")
+    assert summary_main(reuse) == 1
+    assert summary_main([*build, *command]) == 1
+    assert summary_main(build) == 1
+
+
+def test_namespace_plugin_sibling_invalidates_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    seed_minimal_vault(vault)
+    namespace = tmp_path / "plugins/acme"
+    namespace.mkdir(parents=True)
+    (namespace / "plugin.py").write_text(
+        "import pytest\n@pytest.fixture\ndef enabled():\n    from .helpers import flag\n    return flag\n"
+    )
+    helper = namespace / "helpers.py"
+    helper.write_text("flag = True\n")
+    monkeypatch.setenv("PYTHONPATH", str(namespace.parent))
+    (vault / "test_flag.py").write_text("def test_flag(enabled): assert enabled\n")
+    args = ["--vault", str(vault), "--out", "tmp/run.json"]
+    command = ["--", sys.executable, "-m", "pytest", "-p", "acme.plugin"]
+    assert summary_main([*args, *command]) == 0
+    assert summary_main([*args, "--reuse-only", *command]) == 0
+    helper.write_text("flag = False\n")
+    assert summary_main([*args, "--reuse-only", *command]) == 1
+    assert summary_main([*args, *command]) == 1
+
+
+def test_xdist_resolved_worker_count_binds_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "1")
+    (tmp_path / "test_workers.py").write_text(
+        "import os\ndef test_count(): assert os.environ['PYTEST_XDIST_WORKER_COUNT'] == '1'\n"
+    )
+    args = ["--vault", str(tmp_path), "--out", "tmp/run.json"]
+    command = ["--", sys.executable, "-m", "pytest", "-p", "xdist.plugin", "-n", "auto"]
+    assert summary_main([*args, *command]) == 0
+    assert summary_main([*args, "--reuse-only", *command]) == 0
+    monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "2")
+    assert summary_main([*args, "--reuse-only", *command]) == 1
+    assert summary_main([*args, *command]) == 1
+
+
+def test_collection_probes_use_requested_timeout(tmp_path: Path) -> None:
+    from ops.scripts.test.test_execution_command_runtime import _observe_pytest
+
+    seed_minimal_vault(tmp_path)
+    (tmp_path / "test_local.py").write_text("def test_local(): pass\n")
+    with patch("ops.scripts.test.test_execution_command_runtime._observe_pytest", wraps=_observe_pytest) as observe:
+        assert summary_main(["--vault", str(tmp_path), "--collect-timeout-seconds", "60", "--collect-nodeids",
+                             "--collection-only", "--out", "tmp/manifest.json", "--", sys.executable, "-m", "pytest"]) == 0
+    assert [(call.args[-2], call.args[-1]) for call in observe.call_args_list] == [
+        ("runtime", 60), ("collection", 60), ("runtime", 60),
+    ]
+
+
+@pytest.mark.parametrize("prefix", ["", "ci"])
+def test_bracketed_directory_junit_matches_launcher(tmp_path: Path, prefix: str) -> None:
+    seed_minimal_vault(tmp_path)
+    target = tmp_path / "tests/[slug]/test_route.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("def test_index(): pass\n")
+    common = ["--vault", str(tmp_path), "--suite", "full", "--collect-nodeids"]
+    command = ["--", sys.executable, "-m", "pytest"]
+    if prefix:
+        command.extend(["--junit-prefix", prefix])
+    manifest, shard, junit = "tmp/manifest.json", "tmp/shard.json", "tmp/result.xml"
+    assert summary_main([*common, "--collection-only", "--out", manifest, *command]) == 0
+    assert summary_main([*common, "--out", shard, "--collection-manifest", manifest,
+                         "--junit-xml-path", junit, *command, "--junitxml", junit]) == 0
+    assert summary_main(["--vault", str(tmp_path), "--validate-full-suite-sidecars", "--full-summary", shard,
+                         "--full-collection-manifest", manifest, "--junit-xml-path", junit]) == 0
+
+
 def test_full_make_reuse_checks_requested_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.delenv("PYTHONWARNINGS", raising=False)
@@ -924,7 +1041,7 @@ def test_collection_only_rejects_launcher_drift_before_writing_manifest(tmp_path
     assert target.read_bytes() == b"previous manifest"
 
 
-@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7, 8])
+@pytest.mark.parametrize("version", range(1, 10))
 def test_old_fingerprints_require_fresh_execution(tmp_path: Path, version: int) -> None:
     seed_minimal_vault(tmp_path)
     command = [sys.executable, "-m", "pytest"]
@@ -948,7 +1065,7 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, version: int) 
     else:
         prefix = "pytest-launcher-v2" if version == 2 else f"pytest-launcher-v3|optimize={env['python_optimize']}"
         legacy = f"{prefix}|{versions}|options={env['python_options_sha256']}|{plugin}"
-    if version == 8:
+    if version >= 8:
         legacy += f"|junit_prefix={env['junit_prefix']}"
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]
     diagnostics = reuse_currentness_diagnostics(

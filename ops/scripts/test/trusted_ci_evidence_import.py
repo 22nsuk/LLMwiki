@@ -320,6 +320,7 @@ def _junit_check(
     junit = parse_junit_testcases(
         members[JUNIT_MEMBER], expected_nodeids=collection["nodeids"],
         junit_prefix=summary["execution_environment"].get("junit_prefix", ""),
+        legacy_bracket_paths=summary["execution_environment"].get("junit_legacy_bracket_paths", False),
     )
     summary_counts = summary.get("counts", {})
     outcome_counts_match = all(

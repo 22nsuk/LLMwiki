@@ -48,6 +48,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         release_source_tree_fingerprint,
     )
     from ops.scripts.test.test_execution_command_runtime import (
+        DEFAULT_COLLECT_TIMEOUT_SECONDS,
         build_execution_environment,
         classify_interpreter_path,
         classify_status,
@@ -155,6 +156,7 @@ else:
         release_source_tree_fingerprint,
     )
     from ops.scripts.test.test_execution_command_runtime import (
+        DEFAULT_COLLECT_TIMEOUT_SECONDS,
         build_execution_environment,
         classify_interpreter_path,
         classify_status,
@@ -290,6 +292,7 @@ class TestExecutionReportRequest:
     evidence_artifacts: list[dict[str, Any]] | None = None
     deselection_policy_path: str | None = None
     recorded_counts: dict[str, int] | None = None
+    collect_timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS
 
 
 @dataclass(frozen=True)
@@ -419,7 +422,7 @@ def collect_pytest_nodeid_digest(
     launcher = pytest_launcher(command)
     if not launcher:
         raise ValueError("node ID collection requires a pytest console script or python [options] -m pytest")
-    environment = build_execution_environment(vault, command)
+    environment = build_execution_environment(vault, command, timeout_seconds=timeout_seconds)
     collection_toolchain = _toolchain_fingerprint(environment)
     if collection_toolchain == "unavailable":
         raise ValueError("cannot verify pytest launcher for collection")
@@ -451,7 +454,8 @@ def collect_pytest_nodeid_digest(
         "local_corpus_policy": policy_inputs["local_corpus_policy"],
     }
     if collection_manifest_out:
-        if collection_toolchain != _toolchain_fingerprint(build_execution_environment(vault, command)):
+        final_environment = build_execution_environment(vault, command, timeout_seconds=timeout_seconds)
+        if collection_toolchain != _toolchain_fingerprint(final_environment):
             raise ValueError("pytest launcher changed during collection; regenerate the manifest")
         manifest = build_collection_manifest(
             vault,
@@ -488,6 +492,7 @@ _BUILD_REPORT_KWARGS = {
     "collect_nodeid_digest",
     "evidence_artifacts",
     "deselection_policy_path",
+    "collect_timeout_seconds",
 }
 
 
@@ -531,6 +536,7 @@ def _test_execution_report_request(
         suite=str(legacy_kwargs["suite"]),
         policy_path=_optional_text(legacy_kwargs.get("policy_path")),
         context=context,
+        collect_timeout_seconds=int(legacy_kwargs.get("collect_timeout_seconds", DEFAULT_COLLECT_TIMEOUT_SECONDS)),
         collect_nodeids=bool(legacy_kwargs.get("collect_nodeids", False)),
         collect_nodeid_digest=legacy_kwargs.get("collect_nodeid_digest"),
         evidence_artifacts=legacy_kwargs.get("evidence_artifacts"),
@@ -603,7 +609,9 @@ def _test_execution_observations(
         counts=counts,
         evidence_artifacts=evidence_artifacts,
     )
-    execution_environment = build_execution_environment(vault, request.command)
+    execution_environment = build_execution_environment(
+        vault, request.command, timeout_seconds=request.collect_timeout_seconds,
+    )
     coverage = _apply_toolchain_contract_to_coverage(
         _suite_coverage(suite=request.suite, command=request.command),
         execution_environment,
@@ -617,6 +625,7 @@ def _test_execution_observations(
                 try:
                     verify_execution_nodeids(
                         vault, collect_nodeid_digest, artifact, junit_prefix=execution_environment["junit_prefix"],
+                        legacy_bracket_paths=execution_environment["junit_legacy_bracket_paths"],
                     )
                 except (OSError, ValueError) as exc:
                     nodeid_outcome_consistency.update(status="fail", reason=str(exc))
@@ -880,6 +889,7 @@ def reuse_currentness_diagnostics(
     collect_nodeids: bool,
     collect_nodeid_digest: dict[str, Any] | None,
     deselection_policy_path: str | None = None,
+    collect_timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     target_paths = resolve_pytest_target_paths(vault, command)
     current_target_fingerprints = build_test_target_fingerprints(vault, target_paths)
@@ -904,7 +914,7 @@ def reuse_currentness_diagnostics(
         generated_at=generated_at,
         policy_payload=_load_deselection_policy_payload(vault, deselection_policy_path),
     )
-    current_execution_environment = build_execution_environment(vault, command)
+    current_execution_environment = build_execution_environment(vault, command, timeout_seconds=collect_timeout_seconds)
     return reuse_currentness_diagnostics_from_state(
         ReuseCurrentnessRequest(
             existing=existing,
@@ -938,6 +948,7 @@ def reusable_summary_diagnostics_for_path(
     collect_nodeids: bool,
     collect_nodeid_digest: dict[str, Any] | None,
     deselection_policy_path: str | None = None,
+    collect_timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     path = Path(path_value)
     try:
@@ -950,6 +961,7 @@ def reusable_summary_diagnostics_for_path(
     diagnostics = reuse_currentness_diagnostics(
         existing,
         vault=vault,
+        collect_timeout_seconds=collect_timeout_seconds,
         command=command,
         suite=suite,
         collect_nodeids=collect_nodeids,
@@ -994,6 +1006,7 @@ def build_reused_report(
     collect_nodeids: bool = False,
     collect_nodeid_digest: dict[str, Any] | None = None,
     deselection_policy_path: str | None = None,
+    collect_timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     result = TimedProcessResult(
         args=[str(item) for item in command],
@@ -1013,6 +1026,7 @@ def build_reused_report(
             collect_nodeid_digest=collect_nodeid_digest or dict(existing.get("pytest_collect_nodeid_digest", {})),
             evidence_artifacts=[item for item in existing.get("evidence_artifacts", []) if isinstance(item, dict)],
             deselection_policy_path=deselection_policy_path,
+            collect_timeout_seconds=collect_timeout_seconds,
             recorded_counts=dict(existing.get("counts", {})),
         ),
     )
@@ -1114,7 +1128,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional shard or lane label included in heartbeat lines.",
     )
     parser.add_argument("--collect-nodeids", action="store_true")
-    parser.add_argument("--collect-timeout-seconds", type=int, default=300)
+    parser.add_argument("--collect-timeout-seconds", type=int, default=DEFAULT_COLLECT_TIMEOUT_SECONDS)
     parser.add_argument("--collection-manifest")
     parser.add_argument("--collection-only", action="store_true")
     parser.add_argument("--validate-full-suite-sidecars", action="store_true")
@@ -1201,7 +1215,7 @@ def _run_aggregate_cli(vault: Path, args: argparse.Namespace, expected_toolchain
             aggregate_request_checks,
         )
 
-        checks = aggregate_request_checks(report, expected_toolchain, args.command)
+        checks = aggregate_request_checks(vault, report, expected_toolchain, args.command)
         if not all(checks.values()):
             print("aggregate shard request mismatch:", ", ".join(k for k in checks if not checks[k]), file=sys.stderr)
             return 1
@@ -1342,6 +1356,7 @@ def _run_derived_subset_cli(vault: Path, args: argparse.Namespace) -> int:
         junit_evidence = parse_junit_testcases(
             junit_path.read_bytes(), expected_nodeids=full_manifest["nodeids"],
             junit_prefix=full_summary["execution_environment"].get("junit_prefix", ""),
+            legacy_bracket_paths=full_summary["execution_environment"].get("junit_legacy_bracket_paths", False),
         )
         report = derive_subset_summary(
             full_summary, junit_evidence, full_manifest, selected_manifest
@@ -1380,6 +1395,7 @@ def _reused_report_for_args(
                 suite=args.suite,
                 collect_nodeids=args.collect_nodeids,
                 collect_nodeid_digest=collect_nodeid_digest,
+                collect_timeout_seconds=args.collect_timeout_seconds,
                 deselection_policy_path=args.deselection_policy,
             )
             if existing
@@ -1401,6 +1417,7 @@ def _reused_report_for_args(
                 policy_path=args.policy,
                 collect_nodeids=args.collect_nodeids,
                 collect_nodeid_digest=collect_nodeid_digest,
+                collect_timeout_seconds=args.collect_timeout_seconds,
                 deselection_policy_path=args.deselection_policy,
             )
     return None
@@ -1425,6 +1442,7 @@ def _exact_reuse_only_diagnostics(
         suite=args.suite,
         collect_nodeids=args.collect_nodeids,
         collect_nodeid_digest=collect_nodeid_digest,
+        collect_timeout_seconds=args.collect_timeout_seconds,
         deselection_policy_path=args.deselection_policy,
     )
     if not diagnostics.get("reusable"):
@@ -1505,7 +1523,7 @@ def _executed_report_for_args(
     collect_nodeid_digest: dict[str, Any] | None,
 ) -> tuple[dict[str, Any], int]:
     policy_inputs = _capture_test_policy_inputs(vault, args.policy, collect_nodeid_digest)
-    initial_environment = build_execution_environment(vault, args.command)
+    initial_environment = build_execution_environment(vault, args.command, timeout_seconds=args.collect_timeout_seconds)
     if (collect_nodeid_digest and collect_nodeid_digest.get("status") == "collected"
             and collect_nodeid_digest.get("toolchain_fingerprint") != _toolchain_fingerprint(initial_environment)):
         raise ValueError("collection pytest launcher fingerprint mismatch; regenerate the collection manifest")
@@ -1555,6 +1573,7 @@ def _executed_report_for_args(
         collect_nodeids=args.collect_nodeids,
         collect_nodeid_digest=collect_nodeid_digest,
         evidence_artifacts=[] if interrupted else _evidence_artifacts_for_args(vault, args, result),
+        collect_timeout_seconds=args.collect_timeout_seconds,
         deselection_policy_path=args.deselection_policy,
     )
     if report["execution_environment"] != initial_environment:
@@ -1582,7 +1601,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         expected_toolchain = (
-            requested_aggregate_toolchain(vault, args.command, args.suite)
+            requested_aggregate_toolchain(vault, args.command, args.suite, timeout_seconds=args.collect_timeout_seconds)
             if args.reuse_if_current or args.command else None
         )
         if args.reuse_if_current:
@@ -1638,6 +1657,7 @@ def main(argv: list[str] | None = None) -> int:
             suite=args.suite,
             collect_nodeids=args.collect_nodeids,
             collect_nodeid_digest=collect_nodeid_digest,
+            collect_timeout_seconds=args.collect_timeout_seconds,
             deselection_policy_path=args.deselection_policy,
         )
         print(

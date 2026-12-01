@@ -307,8 +307,9 @@
         },
         "python_optimize": { "type": ["integer", "null"], "minimum": 0 },
         "cache_dependent_selection": { "type": "boolean", "description": "The effective pytest selection depends on mutable last-failed or stepwise cache state." },
+        "junit_legacy_bracket_paths": { "type": "boolean", "description": "The selected pytest JUnit writer treats the first bracket anywhere in a node ID as the parameter boundary." },
         "junit_prefix": { "type": "string", "description": "Effective pytest JUnit classname prefix for matching XML cases to collected node IDs." },
-        "configured_selection": { "type": "boolean", "description": "Configured or environment addopts limit collection or prevent full-suite proof." },
+        "configured_selection": { "type": "boolean", "description": "Effective options from configuration, environment, or startup hooks limit collection or prevent full-suite proof." },
         "pytest_options_sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
         "python_options_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "plugin_autoload_policy": {

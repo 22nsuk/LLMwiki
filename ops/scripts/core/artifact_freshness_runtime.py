@@ -501,7 +501,7 @@ def _test_target_mtime_status(
     return "current"
 
 
-def _test_target_fingerprint_issues(vault: Path, payload: dict[str, Any]) -> list[str]:
+def test_target_fingerprint_issues(vault: Path, payload: dict[str, Any]) -> list[str]:
     issues: list[str] = []
     for target in _test_target_fingerprints(payload):
         path = vault / target["path"]
@@ -912,7 +912,7 @@ def _json_artifact_record(
     if mtime_status == "stale":
         issues.append("generated_at_older_than_file_mtime")
     if not noncanonical_archive:
-        issues.extend(_test_target_fingerprint_issues(vault, normalized_payload))
+        issues.extend(test_target_fingerprint_issues(vault, normalized_payload))
     schema_validation_status, schema_validation_errors, schema_issues = _artifact_record_schema_state(
         vault,
         rel_path,

@@ -6,6 +6,7 @@ import hashlib
 import importlib.metadata as metadata
 import json
 import os
+import pkgutil
 import platform
 import shutil
 import sys
@@ -16,6 +17,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING
 
 import pytest
+from _pytest.junitxml import mangle_test_address
 
 if TYPE_CHECKING:
     from xdist.scheduler import LoadScheduling
@@ -46,31 +48,39 @@ def _plugin_code_digest(plugin: object) -> str:
     else:
         module = sys.modules[getattr(plugin, "__module__", type(plugin).__module__)]
 
-    archive = getattr(module.__loader__, "archive", None)
-    if archive:
-        # zipimport paths are archive members, not individually readable files.
-        with Path(archive).open("rb") as stream:
-            return hashlib.file_digest(stream, "sha256").hexdigest()
-
     # Editable distributions may omit the source from RECORD. Include helpers
-    # that fixtures import during execution. Stop at shared namespace packages.
+    # that fixtures import during execution.
     package = module
     while "." in package.__name__:
         parent = sys.modules[package.__name__.rpartition(".")[0]]
         if not getattr(parent, "__file__", None):
+            # A module directly under a namespace can import siblings from any
+            # namespace portion. Regular packages already have their own root.
+            if not hasattr(package, "__path__"):
+                package = parent
             break
         package = parent
     hashes = {}
     code_suffixes = (".py", ".pyc", *EXTENSION_SUFFIXES)
     for index, root in enumerate(map(Path, getattr(package, "__path__", ()))):
+        if not root.is_dir():
+            # A namespace can span both directories and portions of archives.
+            archive = getattr(pkgutil.get_importer(str(root)), "archive", None)
+            if not archive:
+                raise OSError(f"cannot fingerprint plugin package root {root}")
+            with Path(archive).open("rb") as stream:
+                hashes[f"{index}/<archive>"] = hashlib.file_digest(stream, "sha256").hexdigest()
+            continue
         for path in root.rglob("*"):
             relative = path.relative_to(root)
             if "__pycache__" in relative.parts or not path.name.endswith(code_suffixes):
                 continue
             if path.is_file():
                 hashes[f"{index}/{relative.as_posix()}"] = hashlib.sha256(path.read_bytes()).hexdigest()
-    if module.__file__:
-        hashes["<entry>"] = hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
+    entry_file = getattr(module.__loader__, "archive", None) or module.__file__
+    if entry_file:
+        with Path(entry_file).open("rb") as stream:
+            hashes["<entry>"] = hashlib.file_digest(stream, "sha256").hexdigest()
     return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
 
 
@@ -109,44 +119,56 @@ def _plugin_inputs(
     return inputs, scoped_conftests
 
 
+_effective_args = pytest.StashKey[list[str]]()
+_debug_redirect = f"--debug={os.devnull}"
+
+
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_load_initial_conftests(early_config: pytest.Config, args: list[str]) -> Iterator[None]:
-    options = early_config.known_args_namespace
-    if os.environ["LLMWIKI_PYTEST_OBSERVATION"] == "collection":
-        # pytest opens its debug log immediately after command-line parsing.
-        if getattr(options, "debug", None):
-            position = args.index("--") if "--" in args else len(args)
-            args.insert(position, f"--debug={os.devnull}")
-        yield
-        return
-    option = getattr(options, "disable_plugin_autoload", False)
-    disabled = bool(os.getenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD") or option)
-    # pytest prepends ini and environment addopts before parsing the invocation.
-    # Reading getini("addopts") again can return a later override instead.
-    invocation = early_config.invocation_params.args
-    prefix_length = len(args) - len(invocation)
-    configured_args = args[:prefix_length] if tuple(args[prefix_length:]) == invocation else args
-    # Let pytest import initial conftests and their transitive pytest_plugins.
-    # Stop before pytest configures output writers, collects items or runs tests.
+    # Keep the live list until parsing finishes, including changes made by
+    # other wrappers as they unwind. Redirect pytest's parse-time debug writer.
+    early_config.stash[_effective_args] = args
     yield
-    config_file = early_config.inipath
+    if early_config._parser.parse_known_args(args).debug:
+        position = args.index("--") if "--" in args else len(args)
+        args.insert(position, _debug_redirect)
+
+
+def _record_runtime(config: pytest.Config) -> None:
+    options = config.option
+    args = [arg for arg in config.stash[_effective_args] if arg is not _debug_redirect]
+    invocation = config.invocation_params.args
+    # Startup hooks can insert arguments on either side of the explicit CLI.
+    # If they rewrite the CLI itself, bind the complete effective argument list.
+    configured_before = args
+    configured_after: list[str] = []
+    for index in range(len(args) - len(invocation) + 1):
+        if tuple(args[index:index + len(invocation)]) == invocation:
+            configured_before = args[:index]
+            configured_after = args[index + len(invocation):]
+            break
+    option = getattr(config.known_args_namespace, "disable_plugin_autoload", False)
+    disabled = bool(os.getenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD") or option)
+    config_file = config.inipath
     # A selector path can cause pytest to discover a different config file.
     config_digest = hashlib.sha256(config_file.read_bytes()).hexdigest() if config_file else None
-    invocation_dir = early_config.invocation_params.dir
-    plugins, scoped_conftests = _plugin_inputs(early_config.pluginmanager, invocation_dir)
-    settings = [sys.warnoptions, configured_args, os.getenv("PYTEST_ADDOPTS", ""), os.getenv("PYTEST_PLUGINS", ""),
+    invocation_dir = config.invocation_params.dir
+    plugins, scoped_conftests = _plugin_inputs(config.pluginmanager, invocation_dir)
+    settings = [sys.warnoptions, configured_before, configured_after, os.getenv("PYTEST_ADDOPTS", ""), os.getenv("PYTEST_PLUGINS", ""),
                 config_digest, _path_identity(config_file, invocation_dir) if config_file else None,
-                _path_identity(early_config.rootpath, invocation_dir), options.plugins,
-                plugins, _argument_file_inputs(args)]
+                _path_identity(config.rootpath, invocation_dir), options.plugins,
+                plugins, _argument_file_inputs(args), getattr(options, "numprocesses", None),
+                getattr(options, "tx", None)]
     _write_observation(
         python_version=platform.python_version(), pytest_version=pytest.__version__,
         optimize=sys.flags.optimize, autoload_disabled=disabled, disable_autoload_option=option,
         options_digest=hashlib.sha256(json.dumps(settings).encode()).hexdigest(),
         cache_dependent_selection=any(getattr(options, key, False)
                                       for key in ("lf", "stepwise", "stepwise_skip", "stepwise_reset")),
-        scoped_conftests=scoped_conftests, configured_args=configured_args, junit_prefix=getattr(options, "junitprefix", None) or "",
+        scoped_conftests=scoped_conftests, configured_args=configured_before + configured_after,
+        junit_prefix=getattr(options, "junitprefix", None) or "",
+        junit_legacy_bracket_paths=len(mangle_test_address("[dir]/test_a.py::test_a")) == 1,
     )
-    raise SystemExit(0)
 
 
 def _snapshot_cache(cache: Path, snapshot: Path) -> None:
@@ -172,8 +194,12 @@ def _snapshot_cache(cache: Path, snapshot: Path) -> None:
             shutil.copytree(cache / prefix, snapshot / prefix, copy_function=copy_file)
 
 
-@pytest.hookimpl(tryfirst=True)
-def pytest_cmdline_main(config: pytest.Config) -> None:
+def pytest_cmdline_main(config: pytest.Config) -> int | None:
+    # xdist's tryfirst hook has resolved auto/logical worker counts and tx.
+    # Return before the default implementation configures writers or runs tests.
+    if os.environ["LLMWIKI_PYTEST_OBSERVATION"] == "runtime":
+        _record_runtime(config)
+        return 0
     # Configuration and plugin discovery are complete. Suppress the output
     # writers before pytest_configure opens them, including paths from addopts.
     if not config.option.collectonly:
@@ -189,6 +215,7 @@ def pytest_cmdline_main(config: pytest.Config) -> None:
         if not config.option.cacheclear:
             _snapshot_cache(cache.resolve(), snapshot)
         config._inicache["cache_dir"] = str(snapshot)
+    return None
 
 
 @pytest.hookimpl(tryfirst=True)

@@ -122,6 +122,22 @@ def test_xunit2_classname_name_and_parametrized_names_map_to_canonical_nodeids()
     assert evidence["subtests_passed_by_nodeid"] == dict.fromkeys(sorted(nodeids), 0)
 
 
+def test_pytest8_bracket_path_requires_exact_junit_identity() -> None:
+    nodeid = "tests/[slug]/test_route.py::test_index"
+    xml = (
+        '<testsuite name="pytest" tests="1" errors="0" failures="0" skipped="0">'
+        '<testcase classname="" name="tests.[slug]/test_route.py::test_index"/>'
+        '</testsuite>'
+    )
+    assert parse_junit_testcases(xml, expected_nodeids=[nodeid], legacy_bracket_paths=True)["outcomes"] == {
+        nodeid: "passed",
+    }
+    with pytest.raises(ValueError, match="unmatched_or_extra"):
+        parse_junit_testcases(xml, expected_nodeids=[nodeid])
+    with pytest.raises(ValueError, match="missing xunit2 classname"):
+        parse_junit_testcases(xml.replace(' classname=""', ''), expected_nodeids=[nodeid], legacy_bracket_paths=True)
+
+
 @pytest.mark.parametrize(
     "parameter_id",
     [

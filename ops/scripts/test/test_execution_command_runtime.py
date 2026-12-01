@@ -15,6 +15,7 @@ from ops.scripts.core.command_runtime import TimedProcessResult, run_with_timeou
 from ops.scripts.core.output_runtime import sanitize_report_text
 from ops.scripts.core.source_tree_fingerprint_runtime import release_source_file_digests
 
+DEFAULT_COLLECT_TIMEOUT_SECONDS = 300
 TAIL_LINE_COUNT = 80
 RELEASE_BUILDER_ENVIRONMENT = ".venv clean release-builder"
 SUPPORTED_PYTHON_MAJOR_MINOR = ("3.11", "3.12", "3.13", "3.14")
@@ -221,6 +222,7 @@ class _PytestRuntime(NamedTuple):
     configured_args: tuple[str, ...] = ()
     cache_dependent_selection: bool = False
     junit_prefix: str = ""
+    junit_legacy_bracket_paths: bool = False
 
 
 def _observe_pytest(
@@ -254,10 +256,10 @@ def collect_pytest_ids(
     return result, observation.get("nodeids")
 
 
-def _pytest_runtime(vault: Path, launcher: list[str], args: list[str]) -> _PytestRuntime:
+def _pytest_runtime(vault: Path, launcher: list[str], args: list[str], timeout_seconds: int) -> _PytestRuntime:
     if launcher:
         try:
-            _, observation = _observe_pytest(vault, launcher, args, "runtime", 15)
+            _, observation = _observe_pytest(vault, launcher, args, "runtime", timeout_seconds)
             if observation:
                 # Directory-scoped fixtures apply by node ancestry, independent
                 # of whether the selector made pytest import them at startup.
@@ -364,11 +366,13 @@ def _toolchain_contract(python_version: str, pytest_version: str) -> dict[str, A
     }
 
 
-def build_execution_environment(vault: Path, command: list[str]) -> dict[str, Any]:
+def build_execution_environment(
+    vault: Path, command: list[str], *, timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
     env_value = os.environ.get(PYTEST_PLUGIN_AUTOLOAD_ENV, "")
     command_executable = str(command[0]) if command else ""
     launcher = pytest_launcher(command)
-    runtime = _pytest_runtime(vault, launcher, pytest_args(command))
+    runtime = _pytest_runtime(vault, launcher, pytest_args(command), timeout_seconds)
     options = launcher[1:-2]
     options_hash = hashlib.sha256(json.dumps(options).encode()).hexdigest()
     outcome_settings = [runtime.options_digest, _outcome_options(command)]
@@ -379,6 +383,7 @@ def build_execution_environment(vault: Path, command: list[str]) -> dict[str, An
         "pytest_options_sha256": hashlib.sha256(json.dumps(outcome_settings).encode()).hexdigest() if runtime.options_digest else None,
         "cache_dependent_selection": runtime.cache_dependent_selection,
         "junit_prefix": runtime.junit_prefix,
+        "junit_legacy_bracket_paths": runtime.junit_legacy_bracket_paths,
         "configured_selection": pytest_limits_collection(["pytest", *runtime.configured_args]),
         "pytest_version": runtime.pytest_version,
         "plugin_autoload_policy": {
@@ -427,8 +432,9 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v9|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v10|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}"
+           f"|legacy_bracket_paths={execution_environment.get('junit_legacy_bracket_paths')}"
            f"|junit_prefix={execution_environment.get('junit_prefix', '')}")
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
