@@ -3576,22 +3576,20 @@ class TestExecutionSummaryTest(unittest.TestCase):
 
             before_bytes = out_path.read_bytes()
             before_mtime_ns = out_path.stat().st_mtime_ns
+            # A release run can set these Make variables for its own artifacts.
+            # Both rebind checks must read and write only the seeded vault.
+            rebind_command = [
+                "make", "-s", "test-execution-summary-full-revision-rebind",
+                f"VAULT={vault}", f"PYTHON={sys.executable}",
+                "TEST_EXECUTION_SUMMARY_FULL_PYTEST_FLAGS=",
+                f"PYTEST_DISABLE_PLUGIN_AUTOLOAD={os.getenv('PYTEST_DISABLE_PLUGIN_AUTOLOAD', '')}",
+                f"TEST_EXECUTION_SUMMARY_FULL_OUT={out_path}",
+                f"TEST_EXECUTION_SUMMARY_FULL_REUSE_FROM={out_path}",
+                f"TEST_EXECUTION_SUMMARY_FULL_SHARD_DIR={shard_dir}",
+                f"TEST_EXECUTION_SUMMARY_FULL_CANDIDATE_OUT={candidate_path}",
+            ]
             current_result = subprocess.run(
-                [
-                    "make",
-                    "-s",
-                    "test-execution-summary-full-revision-rebind",
-                    f"VAULT={vault}",
-                    f"PYTHON={sys.executable}",
-                    "TEST_EXECUTION_SUMMARY_FULL_PYTEST_FLAGS=",
-                    f"PYTEST_DISABLE_PLUGIN_AUTOLOAD={os.getenv('PYTEST_DISABLE_PLUGIN_AUTOLOAD', '')}",
-                    f"TEST_EXECUTION_SUMMARY_FULL_CANDIDATE_OUT={candidate_path}",
-                ],
-                cwd=REPO_ROOT,
-                text=True,
-                capture_output=True,
-                timeout=30,
-                check=False,
+                rebind_command, cwd=REPO_ROOT, text=True, capture_output=True, timeout=30,
             )
 
             self.assertEqual(current_result.returncode, 0, current_result.stderr)
@@ -3606,21 +3604,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
             )
             candidate_path.write_text('{"stale": true}\n', encoding="utf-8")
             stale_result = subprocess.run(
-                [
-                    "make",
-                    "-s",
-                    "test-execution-summary-full-revision-rebind",
-                    f"VAULT={vault}",
-                    f"PYTHON={sys.executable}",
-                    "TEST_EXECUTION_SUMMARY_FULL_PYTEST_FLAGS=",
-                    f"PYTEST_DISABLE_PLUGIN_AUTOLOAD={os.getenv('PYTEST_DISABLE_PLUGIN_AUTOLOAD', '')}",
-                    f"TEST_EXECUTION_SUMMARY_FULL_CANDIDATE_OUT={candidate_path}",
-                ],
-                cwd=REPO_ROOT,
-                text=True,
-                capture_output=True,
-                timeout=30,
-                check=False,
+                rebind_command, cwd=REPO_ROOT, text=True, capture_output=True, timeout=30,
             )
             rebound = json.loads(out_path.read_text(encoding="utf-8"))
 
