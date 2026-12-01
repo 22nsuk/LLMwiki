@@ -12,6 +12,7 @@ from ops.scripts.core.policy_runtime import report_path
 from ops.scripts.core.yaml_runtime import dump_simple_yaml, parse_simple_yaml
 from ops.scripts.registry.raw_capture_review_runtime import (
     capture_review_reasons,
+    independent_paragraph_rows,
     markdown_blocks,
 )
 
@@ -252,11 +253,17 @@ def _extract_source(document: RawMarkdownDocument) -> str | None:
     return None
 
 
-def _extract_published(document: RawMarkdownDocument) -> str | None:
-    frontmatter_published = _string_value(document.frontmatter.get("published"))
-    if frontmatter_published is not None:
-        normalized = _parse_date_to_iso(frontmatter_published)
-        return normalized or frontmatter_published
+def _existing_date(value: Any) -> dt.date | str | None:
+    if isinstance(value, dt.date):
+        return value
+    text = _string_value(value)
+    return _parse_date_to_iso(text) or text
+
+
+def _extract_published(document: RawMarkdownDocument) -> dt.date | str:
+    existing = _existing_date(document.frontmatter.get("published"))
+    if existing is not None:
+        return existing
 
     match = PUBLISHED_TIME_RE.search(document.body)
     if match:
@@ -279,11 +286,10 @@ def _extract_published(document: RawMarkdownDocument) -> str | None:
     return "unknown"
 
 
-def _extract_created(document: RawMarkdownDocument) -> str | None:
-    frontmatter_created = _string_value(document.frontmatter.get("created"))
-    if frontmatter_created is not None:
-        normalized = _parse_date_to_iso(frontmatter_created)
-        return normalized or frontmatter_created
+def _extract_created(document: RawMarkdownDocument) -> dt.date | str:
+    existing = _existing_date(document.frontmatter.get("created"))
+    if existing is not None:
+        return existing
 
     match = CAPTURE_DATE_RE.search(document.body)
     if match:
@@ -327,8 +333,8 @@ def _build_normalized_metadata(document: RawMarkdownDocument) -> dict[str, Any]:
     metadata = _preserved_frontmatter_metadata(document)
     metadata["title"] = _extract_title(document)
     metadata["source"] = _extract_source(document)
-    metadata["published"] = _extract_published(document) or "unknown"
-    metadata["created"] = _extract_created(document) or "unknown"
+    metadata["published"] = _extract_published(document)
+    metadata["created"] = _extract_created(document)
     return metadata
 
 
@@ -351,73 +357,52 @@ def strip_transport_headers(body: str) -> tuple[str, bool]:
     return ("\n".join(lines[end:]), True) if end else (body, False)
 
 
-def _strip_cookie_block(body: str) -> tuple[str, bool]:
-    if COOKIE_BANNER_ACTIONS not in body:
-        return body, False
-    blocks, _ = markdown_blocks(body)
-    lines = body.split("\n")
-    keep_from = 0
-    kept: list[str] = []
-    start: int | None = None
-    for block in blocks:
-        if block.level != 0 or block.map is None:
-            continue
-        first, end = block.map
-        if block.type not in {"paragraph_open", "bullet_list_open"}:
-            start = None
-            continue
-        labels = [line.strip() for line in lines[first:end] if line.strip()]
-        closes = labels[-1] == COOKIE_BANNER_ACTIONS
-        controls = labels[:-1] if closes else labels
-        # CommonMark can include the unindented closing row in a list item.
-        # Only the known checkbox rows may precede it in a list block.
-        if block.type == "bullet_list_open" and not all(COOKIE_OPTION_RE.fullmatch(label) for label in controls):
-            start = None
-            continue
-        if any(label not in COOKIE_BANNER_LABELS and not COOKIE_BANNER_VENDOR_LINK.fullmatch(label)
-               and not COOKIE_OPTION_RE.fullmatch(label) for label in controls):
-            start = None
-            continue
-        if start is None and controls and (
-            controls[0] in COOKIE_BANNER_LABELS or COOKIE_BANNER_VENDOR_LINK.fullmatch(controls[0])
-        ):
-            start = first
-        if start is not None and closes:
-            kept.extend(lines[keep_from:start])
-            keep_from = end
-            start = None
-    if keep_from:
-        return "\n".join(kept + lines[keep_from:]), True
-    return body, False
+def _strip_capture_noise(body: str) -> tuple[str, list[str]]:
+    has_banner = COOKIE_BANNER_ACTIONS in body
+    has_blob = BLOB_LOCALHOST_RE.search(body) is not None
+    if not (has_banner or has_blob):
+        return body, []
 
-
-def _strip_blob_localhost(body: str) -> tuple[str, bool]:
-    if not BLOB_LOCALHOST_RE.search(body):
-        return body, False
-    blocks, _ = markdown_blocks(body)
     lines = body.split("\n")
-    removable = {
-        i for block in blocks if block.type == "paragraph_open" and block.level == 0 and block.map
-        for i in range(*block.map) if BLOB_LOCALHOST_RE.fullmatch(lines[i])
-    }
-    return "\n".join(line for i, line in enumerate(lines) if i not in removable), bool(removable)
+    paragraph_rows, list_rows = independent_paragraph_rows(body, lines)
+    removed: set[int] = set()
+    banner_start: int | None = None
+    removed_banner = removed_blob = False
+    for i, line in enumerate(lines):
+        label = line.strip()
+        if not label:
+            continue
+        paragraph = i in paragraph_rows
+        if has_banner and paragraph and (label in COOKIE_BANNER_LABELS or COOKIE_BANNER_VENDOR_LINK.fullmatch(label)):
+            if banner_start is None:
+                banner_start = i
+        elif banner_start is not None and (paragraph or i in list_rows):
+            if label == COOKIE_BANNER_ACTIONS:
+                removed.update(range(banner_start, i + 1))
+                removed_banner = True
+            elif COOKIE_OPTION_RE.fullmatch(label):
+                continue
+            banner_start = None
+        else:
+            banner_start = None
+
+        if has_blob and paragraph and BLOB_LOCALHOST_RE.fullmatch(line):
+            removed.add(i)
+            removed_blob = True
+
+    classes = []
+    if removed_banner:
+        classes.append("cookie_banner")
+    if removed_blob:
+        classes.append("blob_localhost")
+    return "\n".join(line for i, line in enumerate(lines) if i not in removed), classes
 
 
 def _cleanup_body(body: str) -> tuple[str, list[str]]:
-    removed_noise_classes: list[str] = []
-    updated = body
-
-    updated, removed_transport = strip_transport_headers(updated)
+    updated, removed_transport = strip_transport_headers(body)
+    updated, removed_noise_classes = _strip_capture_noise(updated)
     if removed_transport:
-        removed_noise_classes.append("transport_header")
-
-    updated, removed_cookie = _strip_cookie_block(updated)
-    if removed_cookie:
-        removed_noise_classes.append("cookie_banner")
-
-    updated, removed_blob = _strip_blob_localhost(updated)
-    if removed_blob:
-        removed_noise_classes.append("blob_localhost")
+        removed_noise_classes.insert(0, "transport_header")
 
     updated = updated.strip("\n")
     if updated:

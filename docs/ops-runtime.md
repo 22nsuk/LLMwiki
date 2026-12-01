@@ -413,8 +413,10 @@ the new checks. Capture review does not change route/absorption authority.
 Normalization removes a cookie banner only when standalone consent controls lead
 to its closing action row. It preserves quoted notices, unfinished banners,
 intervening article prose and code examples. Checkbox-only lists can occur
-between the opening and closing controls. Transport headers and local blob
-images are removed from eligible paragraphs. Metadata repairs retain structured
+between the opening and closing controls. The closing action row may be
+immediately followed by article text in the same paragraph. Blob cleanup
+preserves lines inside multiline code spans and link destinations, even when
+the same paragraph contains a removable blob URL. Metadata repairs retain structured
 YAML values and explicit timestamp types. JSON reports show dates in ISO format.
 Body-only cleanup preserves the original frontmatter.
 

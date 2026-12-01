@@ -13,7 +13,7 @@ from typing import NamedTuple
 from markdown_it import MarkdownIt
 from markdown_it.common.html_blocks import block_names
 from markdown_it.rules_block import StateBlock
-from markdown_it.rules_inline import StateInline, html_inline
+from markdown_it.rules_inline import StateInline, escape, html_inline, newline
 from markdown_it.token import Token
 from markdown_it.utils import EnvType
 
@@ -373,6 +373,66 @@ def _project_inline(children: list[Token]) -> _InlineText | None:
 
 def _inline_tokens(content: str, env: EnvType, parser: MarkdownIt = MARKDOWN) -> list[Token]:
     return parser.parseInline(content, env)[0].children or []
+
+
+def _record_row_break(state: StateInline, silent: bool) -> bool:
+    """Attach the physical newline offset only when CommonMark emits a break."""
+    offset = state.pos
+    if state.src[offset] == "\n":
+        matched = newline(state, silent)
+    elif state.src.startswith("\\\n", offset):
+        matched = escape(state, silent)
+        offset += 1
+    else:
+        return False
+    if matched and not silent:
+        state.tokens[-1].meta["newline_offset"] = offset
+    return matched
+
+
+_ROW_MARKDOWN = MarkdownIt("commonmark")
+_ROW_MARKDOWN.inline.ruler.before("newline", "capture_row_break", _record_row_break)
+
+
+def independent_paragraph_rows(body: str, lines: list[str]) -> tuple[set[int], set[int]]:
+    """Locate complete inline rows in top-level paragraphs and direct bullet items."""
+    blocks, env = markdown_blocks(body)
+    paragraphs: set[int] = set()
+    bullet_items: set[int] = set()
+    top = ""
+    for index, block in enumerate(blocks):
+        if block.level == 0:
+            top = block.type
+        if block.type != "inline" or block.map is None or blocks[index - 1].type != "paragraph_open":
+            continue
+        if top == "paragraph_open":
+            rows = paragraphs
+        elif top == "bullet_list_open" and block.level == 3:
+            rows = bullet_items
+        else:
+            continue
+        first, end = block.map
+        # markdown-it trims whitespace around inline content. Its block map
+        # still includes leading/trailing whitespace-only lines such as NBSP.
+        while first < end and not lines[first].strip():
+            first += 1
+        while first < end and not lines[end - 1].strip():
+            end -= 1
+        if end == first + 1:
+            rows.add(first)
+            continue
+        offsets = [m.start() for m in re.finditer("\n", block.content)]
+        if len(offsets) != end - first - 1:
+            continue  # Whitespace trimming changed the block's source span.
+        breaks = {
+            token.meta["newline_offset"] for token in _inline_tokens(block.content, env, _ROW_MARKDOWN)
+            if token.level == 0 and "newline_offset" in token.meta
+        }
+        # A row is independent only if neither boundary falls inside Markdown
+        # syntax (a link destination, code span, nested emphasis, etc.).
+        boundaries = [True, *(offset in breaks for offset in offsets), True]
+        rows.update(first + i for i in range(end - first) if boundaries[i] and boundaries[i + 1])
+    return paragraphs, bullet_items
 
 
 class LeadLine(NamedTuple):

@@ -201,6 +201,54 @@ Body text.
             self.assertEqual(rendered["results"][0]["metadata"]["history"], ["2025-12-03", "2025-12-04"])
             self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
 
+    def test_banner_closes_before_article_within_paragraph(self) -> None:
+        opening = "This website uses cookies"
+        closing = "Allow all Customize Allow selection Deny"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for controls in ("", "- [x]\n- [x]\n"):
+                with self.subTest(controls=controls):
+                    source = f"\u00a0\n\n\u00a0\nIntro.\n{opening}\n{controls}{closing}\nArticle.\n"
+                    path.write_text(source, encoding="utf-8")
+                    result = apply_raw_markdown_normalization(vault, path)
+                    self.assertEqual(result.removed_noise_classes, ["cookie_banner"])
+                    self.assertEqual(split_frontmatter(path.read_text())[2], "\n\u00a0\n\n\u00a0\nIntro.\nArticle.\n")
+                    self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
+    def test_blob_cleanup_respects_multiline_inline_syntax(self) -> None:
+        url = "blob:http://localhost/123"
+        image = f"![Photo]({url})"
+        examples = f"`Example:\n{image}\nend`\n\n[Download](\n{url}\n)\n\n[Label\n{image}\nend](target)"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            path.write_text(f"{examples}\nFirst.\n{image}\n{url}\nLast.\n", encoding="utf-8")
+            result = apply_raw_markdown_normalization(vault, path)
+            self.assertEqual(result.removed_noise_classes, ["blob_localhost"])
+            self.assertEqual(split_frontmatter(path.read_text())[2], f"\n{examples}\nFirst.\nLast.\n")
+            self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
+    def test_date_repair_retains_the_other_fields_explicit_timestamp(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            path = vault / "article.md"
+            for field, value, expected in (
+                ("published", "2020-03-05", dt.date(2020, 3, 5)),
+                ("created", "2020-03-05T08:10:00+02:00", dt.datetime.fromisoformat("2020-03-05T08:10:00+02:00")),
+            ):
+                with self.subTest(field=field):
+                    path.write_text(f"---\ntitle: Article\nsource: example\n{field}: !!timestamp {value}\n---\nBody.\n")
+                    report = build_report(vault, path, write=True, context=fixed_context())
+                    metadata = split_frontmatter(path.read_text())[1]
+                    self.assertEqual(metadata[field], expected)
+                    self.assertEqual(metadata["created" if field == "published" else "published"], "unknown")
+                    self.assertEqual(json.loads(json.dumps(report))["results"][0]["metadata"][field], value)
+                    self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
     def test_normalizer_leaves_compliant_file_unchanged(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir)
