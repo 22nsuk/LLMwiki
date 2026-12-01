@@ -8,7 +8,7 @@ import shlex
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from ops.scripts.core.command_runtime import TimedProcessResult, run_with_timeout
 from ops.scripts.core.output_runtime import sanitize_report_text
@@ -81,7 +81,7 @@ PYTEST_BOOLEAN_FLAGS = {
     "--strict", "--strict-config", "--strict-markers", "--showlocals", "--no-showlocals",
     "--full-trace", "--continue-on-collection-errors", "--noconftest", "--pyargs",
     "--keep-duplicates", "--ff", "--failed-first", "--nf", "--new-first",
-    "--collect-only", "--co", *PYTEST_COLLECTION_FILTER_FLAGS,
+    "--collect-only", "--co", "--disable-plugin-autoload", *PYTEST_COLLECTION_FILTER_FLAGS,
 } - PYTEST_OPTION_VALUE_FLAGS
 PYTEST_PLUGIN_AUTOLOAD_ENV = "PYTEST_DISABLE_PLUGIN_AUTOLOAD"
 
@@ -208,34 +208,72 @@ def pytest_launcher(command: list[str]) -> list[str]:
     return command[:start]
 
 
-def _pytest_runtime(vault: Path, launcher: list[str]) -> tuple[str, str, int | None]:
-    """Observe the versions and optimization level inside the selected launcher."""
-    unknown = ("unavailable", "unavailable", None)
+# This plugin runs in the selected launcher's interpreter. Let pytest resolve
+# config files, addopts and overrides, then exit before conftests or collection.
+_RUNTIME_PROBE = """\
+import hashlib
+import json
+import os
+import platform
+import sys
+from pathlib import Path
+import pytest
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_load_initial_conftests(early_config):
+    options = early_config.known_args_namespace
+    option = getattr(options, "disable_plugin_autoload", False)
+    disabled = bool(os.environ.get("PYTEST_DISABLE_PLUGIN_AUTOLOAD") or option)
+    # Keep potentially sensitive environment/config arguments out of reports.
+    settings = [os.getenv("PYTEST_ADDOPTS", ""), os.getenv("PYTEST_PLUGINS", ""), early_config.getini("addopts")]
+    digest = hashlib.sha256(json.dumps(settings).encode()).hexdigest()
+    Path(__file__).with_suffix(".txt").write_text(
+        f"{platform.python_version()} {pytest.__version__} {sys.flags.optimize} {int(disabled)} {int(option)} {digest}",
+        encoding="utf-8",
+    )
+    raise SystemExit(0)
+"""
+
+
+class _PytestRuntime(NamedTuple):
+    python_version: str
+    pytest_version: str
+    optimize: int | None
+    autoload_disabled: bool
+    disable_autoload_option: bool
+    options_digest: str
+
+
+def _pytest_runtime(
+    vault: Path, launcher: list[str], args: list[str],
+) -> _PytestRuntime:
+    unknown = _PytestRuntime("unavailable", "unavailable", None, bool(os.getenv(PYTEST_PLUGIN_AUTOLOAD_ENV)), False, "")
     if not launcher:
         return unknown
-    probe = (
-        "import platform, pytest, sys\n"
-        "print('pytest-runtime', platform.python_version(), pytest.__version__, sys.flags.optimize)\n"
-    )
     try:
-        if launcher[-2:] == ["-m", "pytest"]:
-            result = run_with_timeout([*launcher[:-2], "-c", probe], cwd=vault, timeout_seconds=15)
-        else:
-            # A console script chooses its own Python. Load only the probe conftest
-            # and exit through pytest's verbose version path before collection.
-            with tempfile.TemporaryDirectory() as temp:
-                config = Path(temp) / "pytest.ini"
-                config.touch()
-                (config.parent / "conftest.py").write_text(probe, encoding="utf-8")
-                result = run_with_timeout(
-                    [*launcher, "-c", str(config), "--confcutdir", temp, "-s", "--version", "--version", temp],
-                    cwd=vault, timeout_seconds=15,
-                )
+        with tempfile.TemporaryDirectory() as temp:
+            plugin = Path(temp) / "_llmwiki_runtime_probe.py"
+            plugin.write_text(_RUNTIME_PROBE, encoding="utf-8")
+            env = os.environ.copy()
+            if launcher[-2:] == ["-m", "pytest"]:
+                # -I and -E ignore PYTHONPATH. Inject only the probe directory.
+                bootstrap = "import sys, pytest; sys.path.insert(0, sys.argv.pop(1)); sys.exit(pytest.main())"
+                probe = [*launcher[:-2], "-c", bootstrap, temp]
+            else:
+                probe = launcher
+                env["PYTHONPATH"] = os.pathsep.join(filter(None, (temp, env.get("PYTHONPATH"))))
+            result = run_with_timeout(
+                [*probe, "-p", plugin.stem, "--noconftest", "--version", "--version", *args],
+                cwd=vault, env=env, timeout_seconds=15,
+            )
+            if result.timed_out or result.returncode:
+                return unknown
+            observed = plugin.with_suffix(".txt").read_text(encoding="utf-8")
     except OSError:
         return unknown
-    observed = re.search(r"^pytest-runtime (\d+\.\d+\.\d+\S*) (\S+) (\d+)$", result.stdout, re.MULTILINE)
-    if result.returncode == 0 and not result.timed_out and observed:
-        return observed[1], observed[2], int(observed[3])
+    match = re.fullmatch(r"(\d+\.\d+\.\d+\S*) (\S+) (\d+) ([01]) ([01]) ([0-9a-f]{64})", observed)
+    if match:
+        return _PytestRuntime(match[1], match[2], int(match[3]), match[4] == "1", match[5] == "1", match[6])
     return unknown
 
 
@@ -281,22 +319,24 @@ def build_execution_environment(vault: Path, command: list[str]) -> dict[str, An
     env_value = os.environ.get(PYTEST_PLUGIN_AUTOLOAD_ENV, "")
     command_executable = str(command[0]) if command else ""
     launcher = pytest_launcher(command)
-    python_version, pytest_version, optimize = _pytest_runtime(vault, launcher)
+    runtime = _pytest_runtime(vault, launcher, pytest_args(command))
     options = launcher[1:-2]
     options_hash = hashlib.sha256(json.dumps(options).encode()).hexdigest()
     return {
-        "python_version": python_version,
+        "python_version": runtime.python_version,
         "python_options_sha256": options_hash,
-        "python_optimize": optimize,
-        "pytest_version": pytest_version,
+        "python_optimize": runtime.optimize,
+        "pytest_options_sha256": runtime.options_digest or None,
+        "pytest_version": runtime.pytest_version,
         "plugin_autoload_policy": {
             "env_var": PYTEST_PLUGIN_AUTOLOAD_ENV,
             "value": env_value,
-            "autoload_disabled": bool(env_value),
-            "policy": "disabled" if env_value else "not_set",
+            "autoload_disabled": runtime.autoload_disabled,
+            "disable_autoload_option": runtime.disable_autoload_option,
+            "policy": "disabled" if runtime.autoload_disabled else "not_set",
         },
         "interpreter_path_class": classify_interpreter_path(vault, command_executable),
-        "toolchain_contract": _toolchain_contract(python_version, pytest_version),
+        "toolchain_contract": _toolchain_contract(runtime.python_version, runtime.pytest_version),
     }
 
 
@@ -330,11 +370,12 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     autoload_disabled = bool(plugin_policy.get("autoload_disabled"))
     options_hash = execution_environment.get("python_options_sha256", "")
     optimize = execution_environment.get("python_optimize")
-    if (type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
+    pytest_options = execution_environment.get("pytest_options_sha256")
+    if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v3|optimize={optimize}|python={python_version}|pytest={pytest_version}"
-           f"|options={options_hash}|plugin_autoload_disabled={autoload_disabled}")
+    raw = (f"pytest-launcher-v4|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+           f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}")
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 

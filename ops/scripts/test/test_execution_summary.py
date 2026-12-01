@@ -426,11 +426,16 @@ def collect_pytest_nodeid_digest(
     launcher = pytest_launcher(command)
     if not launcher:
         raise ValueError("node ID collection requires a pytest console script or python [options] -m pytest")
-    collection_toolchain = _toolchain_fingerprint(build_execution_environment(vault, command))
+    environment = build_execution_environment(vault, command)
+    collection_toolchain = _toolchain_fingerprint(environment)
     if collection_toolchain == "unavailable":
         raise ValueError("cannot verify pytest launcher for collection")
+    # Clearing ini addopts for stable nodeid output must preserve the observed
+    # autoload setting without changing the environment visible to tests.
+    autoload_flag = environment["plugin_autoload_policy"]["disable_autoload_option"]
     collect_command = [
         *launcher,
+        *(["--disable-plugin-autoload"] if autoload_flag else []),
         "-o",
         "addopts=",
         "--collect-only",

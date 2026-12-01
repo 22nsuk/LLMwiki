@@ -306,6 +306,7 @@
           "minLength": 1
         },
         "python_optimize": { "type": ["integer", "null"], "minimum": 0 },
+        "pytest_options_sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
         "python_options_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "plugin_autoload_policy": {
           "type": "object",
@@ -324,6 +325,7 @@
             "value": {
               "type": "string"
             },
+            "disable_autoload_option": { "type": "boolean" },
             "autoload_disabled": {
               "type": "boolean"
             },

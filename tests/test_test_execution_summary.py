@@ -30,6 +30,7 @@ from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
 from ops.scripts.test.test_execution_aggregate_runtime import (
     reusable_aggregate_summary_diagnostics,
 )
+from ops.scripts.test.test_execution_command_runtime import _PytestRuntime
 from ops.scripts.test.test_execution_derivation_runtime import (
     build_collection_manifest,
     collection_manifest_reference_is_current,
@@ -437,6 +438,68 @@ def test_optimization_binds_reuse_collection_and_execution(
     ).hexdigest()
 
 
+@pytest.mark.skipif(pytest.version_tuple < (8, 4), reason="--disable-plugin-autoload was added in pytest 8.4")
+@pytest.mark.parametrize("source", ["env-addopts", "env-block-plugin", "ini", "command"])
+def test_effective_plugin_autoload_policy_controls_reuse_and_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str,
+) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    test = tmp_path / "test_plugins.py"
+    # Keep the node ID fixed. Collection parity alone cannot detect this stale pass.
+    test.write_text(
+        "def test_plugins(request): assert request.config.pluginmanager.hasplugin('xdist')\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tmp").mkdir(exist_ok=True)
+    (tmp_path / "conftest.py").write_text(
+        "from pathlib import Path\n"
+        "def pytest_collection_finish(session):\n"
+        "    if session.config.option.collectonly:\n"
+        "        loaded = session.config.pluginmanager.hasplugin('xdist')\n"
+        "        Path('tmp/collection-plugins').write_text(str(loaded))\n",
+        encoding="utf-8",
+    )
+    command = [sys.executable, "-m", "pytest", test.name]
+    args = ["--vault", str(tmp_path), "--collect-nodeids", "--out", "tmp/report.json"]
+    assert summary_main([*args, "--", *command]) == 0
+    path = tmp_path / "tmp/report.json"
+    passing = path.read_bytes()
+    if source == "env-addopts":
+        monkeypatch.setenv("PYTEST_ADDOPTS", "--disable-plugin-autoload")
+    elif source == "env-block-plugin":
+        monkeypatch.setenv("PYTEST_ADDOPTS", "-p no:xdist")
+    elif source == "ini":
+        (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --disable-plugin-autoload\n")
+    else:
+        command.insert(3, "--disable-plugin-autoload")
+    assert summary_main([*args, "--reuse-only", "--", *command]) == 1
+    assert path.read_bytes() == passing
+    assert summary_main([*args, "--", *command]) == 1
+    report = json.loads(path.read_bytes())
+    policy = report["execution_environment"]["plugin_autoload_policy"]
+    assert policy["autoload_disabled"] == (source != "env-block-plugin")
+    assert report["toolchain_fingerprint"] != json.loads(passing)["toolchain_fingerprint"]
+    assert report["pytest_collect_nodeid_digest"]["sha256"] == json.loads(passing)["pytest_collect_nodeid_digest"]["sha256"]
+    assert (tmp_path / "tmp/collection-plugins").read_text() == "False"
+    assert report["counts"]["failed"] == 1
+
+
+def test_console_probe_respects_noconftest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--noconftest")
+    (tmp_path / "conftest.py").write_text("raise RuntimeError('this conftest must not load')\n")
+    (tmp_path / "test_sample.py").write_text("def test_sample(): pass\n")
+    args = ["--vault", str(tmp_path), "--out", "tmp/report.json", "--collect-nodeids"]
+    command = ["--", "pytest", "test_sample.py"]
+    assert summary_main([*args, *command]) == 0
+    report = json.loads((tmp_path / "tmp/report.json").read_text())
+    assert report["counts"]["passed"] == 1
+    assert report["pytest_collect_nodeid_digest"]["nodeid_count"] == 1
+    assert summary_main([*args, "--reuse-only", *command]) == 0
+
+
 def test_manifest_reuse_requires_the_collecting_toolchain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seed_minimal_vault(tmp_path)
     test = tmp_path / "tests/test_env.py"
@@ -482,21 +545,25 @@ def test_collection_only_rejects_launcher_drift_before_writing_manifest(tmp_path
     assert target.read_bytes() == b"previous manifest"
 
 
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 3])
 def test_old_fingerprints_require_fresh_execution(tmp_path: Path, version: int) -> None:
     seed_minimal_vault(tmp_path)
     command = [sys.executable, "-m", "pytest"]
     report = build_report(tmp_path, command=command, suite="unit", duration_ms=1,
                           result=_result(returncode=0, stdout="1 passed"), context=_fixed_context())
     env = report["execution_environment"]
-    env.pop("python_optimize")
+    env.pop("pytest_options_sha256")
+    env["plugin_autoload_policy"].pop("disable_autoload_option")
+    if version < 3:
+        env.pop("python_optimize")
     versions = f"python={env['python_version']}|pytest={env['pytest_version']}"
     plugin = f"plugin_autoload_disabled={env['plugin_autoload_policy']['autoload_disabled']}"
     if version == 1:
         env.pop("python_options_sha256")
         legacy = f"{versions}|{plugin}"
     else:
-        legacy = f"pytest-launcher-v2|{versions}|options={env['python_options_sha256']}|{plugin}"
+        prefix = "pytest-launcher-v2" if version == 2 else f"pytest-launcher-v3|optimize={env['python_optimize']}"
+        legacy = f"{prefix}|{versions}|options={env['python_options_sha256']}|{plugin}"
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]
     diagnostics = reuse_currentness_diagnostics(
         report, vault=tmp_path, command=command, suite="unit",
@@ -1567,7 +1634,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
 
             with patch(
                 "ops.scripts.test.test_execution_command_runtime._pytest_runtime",
-                return_value=("3.10.99", "8.3.5", 0),
+                return_value=_PytestRuntime("3.10.99", "8.3.5", 0, False, False, "a" * 64),
             ):
                 report = build_report(
                     vault,
