@@ -29,6 +29,9 @@ from ops.scripts.core.source_revision_runtime import resolve_source_revision
 from ops.scripts.core.source_tree_fingerprint_runtime import (
     release_source_tree_fingerprint,
 )
+from ops.scripts.test.test_execution_command_runtime import (
+    recorded_toolchain_fingerprint,
+)
 from ops.scripts.test.test_execution_evidence_runtime import (
     junit_test_count_from_xml,
     nodeid_outcome_consistency,
@@ -90,6 +93,7 @@ def build_collection_manifest(
     *,
     suite: str,
     semantic_command: str,
+    toolchain_fingerprint: str,
     nodeids: Sequence[str],
     selection_kind: str,
     deselected_tests: list[dict[str, Any]],
@@ -136,6 +140,7 @@ def build_collection_manifest(
         "selection_kind": selection_kind,
         "semantic_command": semantic_command,
         "semantic_command_sha256": sha256_text(semantic_command),
+        "toolchain_fingerprint": toolchain_fingerprint,
         "nodeid_count": len(canonical),
         "nodeids_sha256": nodeids_sha256(canonical),
         "nodeids": canonical,
@@ -149,6 +154,7 @@ def _collection_manifest_identity(
 ) -> dict[str, str]:
     """Keep a collection's recorded dependencies with every portable reference."""
     return {
+        "toolchain_fingerprint": str(manifest["toolchain_fingerprint"]),
         "manifest_schema": COLLECTION_MANIFEST_SCHEMA_PATH,
         "manifest_nodeids_sha256": str(manifest["nodeids_sha256"]),
         "source_tree_fingerprint": str(manifest["source_tree_fingerprint"]),
@@ -162,6 +168,7 @@ def write_collection_manifest(
     manifest: dict[str, Any],
     out_path: str | Path,
 ) -> dict[str, Any]:
+    identity = _collection_manifest_identity(manifest, vault=vault)
     destination = write_schema_backed_report(
         SchemaBackedReportWriteRequest(
             vault=vault,
@@ -175,7 +182,7 @@ def write_collection_manifest(
     return {
         "manifest_path": report_path(vault, destination),
         "manifest_sha256": sha256_file(destination),
-        **_collection_manifest_identity(manifest, vault=vault),
+        **identity,
     }
 
 
@@ -256,6 +263,8 @@ def _validate_full_summary_collection_contract(
         raise ValueError("full summary must be passing full-suite evidence")
     if collection.get("selection_kind") != "full_suite":
         raise ValueError("full collection manifest must use selection_kind=full_suite")
+    if collection["toolchain_fingerprint"] != recorded_toolchain_fingerprint(summary):
+        raise ValueError("summary/collection toolchain_fingerprint mismatch")
     for field in ("source_revision", "source_tree_fingerprint"):
         if summary.get(field) != collection.get(field):
             raise ValueError(f"summary/collection {field} mismatch")
@@ -329,6 +338,8 @@ def validate_collection_manifest_payload(manifest: dict[str, Any]) -> list[str]:
         blockers.append("collection manifest nodeid_count does not match nodeids")
     if manifest.get("nodeids_sha256") != nodeids_sha256(nodeids):
         blockers.append("collection manifest nodeids_sha256 does not match nodeids")
+    if not manifest.get("toolchain_fingerprint"):
+        blockers.append("collection manifest missing pytest launcher fingerprint; regenerate the manifest")
     command = str(manifest.get("semantic_command", ""))
     if not command:
         blockers.append("collection manifest semantic_command is missing")
@@ -370,6 +381,7 @@ def _collection_manifest_reference(
         and manifest.get("source_tree_fingerprint")
         == digest.get("source_tree_fingerprint")
         and manifest.get("source_revision") == digest.get("source_revision")
+        and manifest.get("toolchain_fingerprint") == digest.get("toolchain_fingerprint")
         and manifest.get("nodeid_count") == digest.get("nodeid_count")
         and manifest.get("nodeids_sha256") == digest.get("sha256")
         and (
@@ -949,6 +961,7 @@ def derive_subset_summary(
             "semantic_command": semantic_command,
             "semantic_command_sha256": sha256_text(semantic_command),
             "selection_kind": "selector_subset",
+            "toolchain_fingerprint": full_summary["toolchain_fingerprint"],
             "source_tree_fingerprint": full_summary.get("source_tree_fingerprint"),
             "source_revision": full_summary.get("source_revision"),
             "deselected_tests": [],
@@ -984,6 +997,8 @@ def derive_subset_summary(
         ("full", collection_manifest),
         ("selected", selected_manifest),
     ):
+        if manifest["toolchain_fingerprint"] != recorded_toolchain_fingerprint(full_summary):
+            raise ValueError(f"{label} collection toolchain_fingerprint mismatch")
         if manifest.get("source_tree_fingerprint") != full_summary.get(
             "source_tree_fingerprint"
         ):

@@ -23,6 +23,10 @@ from ops.scripts.core.policy_runtime import (
 )
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
+from ops.scripts.test.test_execution_command_runtime import (
+    build_execution_environment,
+    toolchain_fingerprint,
+)
 from ops.scripts.test.test_execution_derivation_runtime import (
     JUNIT_SUBTESTS_PASSED_PROPERTY,
     build_collection_manifest,
@@ -271,6 +275,7 @@ def _derived_fixture(
         vault,
         suite="full-shard-1",
         semantic_command="-m pytest",
+        toolchain_fingerprint=toolchain_fingerprint(build_execution_environment(vault, [sys.executable, "-m", "pytest"])),
         nodeids=nodeids,
         selection_kind="full_suite",
         deselected_tests=[],
@@ -334,6 +339,7 @@ def _derived_fixture(
         vault,
         suite="report-contract-summary",
         semantic_command="-m pytest -m report_contract_core -p no:cacheprovider",
+        toolchain_fingerprint=full_summary["toolchain_fingerprint"],
         nodeids=[nodeids[0]],
         selection_kind="selector_subset",
         deselected_tests=[],
@@ -491,6 +497,7 @@ def test_collection_manifest_reference_rejects_input_digest_drift(
         vault,
         suite="full-shard-1",
         semantic_command="-m pytest",
+        toolchain_fingerprint="a" * 16,
         nodeids=["tests/test_sample.py::test_ok"],
         selection_kind="full_suite",
         deselected_tests=[],
@@ -581,6 +588,7 @@ def test_collection_manifest_paths_stay_inside_vault(tmp_path: Path) -> None:
         vault,
         suite="full-shard-1",
         semantic_command="-m pytest",
+        toolchain_fingerprint="a" * 16,
         nodeids=["tests/test_sample.py::test_ok"],
         selection_kind="full_suite",
         deselected_tests=[],
@@ -976,6 +984,7 @@ def test_derived_custom_summary_retains_default_selector_dependency(
     _, parent, full_manifest, custom_selection = _derived_fixture(tmp_path, policy_path=custom)
     selected = build_collection_manifest(
         tmp_path, suite=custom_selection["suite"],
+        toolchain_fingerprint=parent["toolchain_fingerprint"],
         semantic_command=custom_selection["semantic_command"], nodeids=custom_selection["nodeids"],
         selection_kind="selector_subset", deselected_tests=[],
         deselection_lifecycle=_lifecycle(), context=FIXED_CONTEXT,
@@ -1133,6 +1142,7 @@ def test_direct_parity_is_exact_for_status_counts_nodeids_and_deselection(
         vault,
         suite="report-contract-summary",
         semantic_command=selected_manifest["semantic_command"],
+        toolchain_fingerprint=direct["toolchain_fingerprint"],
         nodeids=selected_manifest["nodeids"],
         selection_kind="selector_subset",
         deselected_tests=direct["deselected_tests"],

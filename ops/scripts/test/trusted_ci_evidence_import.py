@@ -23,6 +23,9 @@ from ops.scripts.core.source_revision_runtime import resolve_source_revision
 from ops.scripts.core.source_tree_fingerprint_runtime import (
     release_source_tree_fingerprint,
 )
+from ops.scripts.test.test_execution_command_runtime import (
+    recorded_toolchain_fingerprint,
+)
 from ops.scripts.test.test_execution_derivation_runtime import (
     OUTCOME_LABELS,
     parse_junit_testcases,
@@ -365,7 +368,9 @@ def _contract_checks(
         == semantic_digest(manifest["semantic_command"])
     )
     environment_ok = (
-        manifest["toolchain_fingerprint"] == summary["toolchain_fingerprint"]
+        manifest["toolchain_fingerprint"]
+        == recorded_toolchain_fingerprint(summary)
+        == collection.get("toolchain_fingerprint")
         and manifest["execution_environment"] == summary["execution_environment"]
         and _environment_matches(
             summary["execution_environment"], contract["environment"]

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -92,8 +93,17 @@ class PytestArgument:
     tokens: tuple[str, ...]
 
 
+def _python_option_needs_value(token: str) -> bool:
+    # Python accepts short option groups, including a final -W or -X.
+    return token == "--check-hash-based-pycs" or re.fullmatch(r"-[^-cmWX]*[WX]", token) is not None
+
+
 def _pytest_args_start(command: list[str]) -> int | None:
-    for index, item in enumerate(command):
+    tokens = iter(enumerate(command))
+    for index, item in tokens:
+        if _python_option_needs_value(item):
+            next(tokens, None)
+            continue
         if item == "-m" and index + 1 < len(command) and command[index + 1] == "pytest":
             return index + 2
         if Path(item).name in {"pytest", "py.test", "pytest.exe", "py.test.exe"}:
@@ -167,17 +177,9 @@ def classify_interpreter_path(vault: Path, executable: str) -> str:
 
 
 def semantic_command(command: list[str]) -> list[str]:
-    if not command:
-        return []
-    idx = 0
-    while idx < len(command):
-        token = command[idx]
-        if token == "-m" and idx + 1 < len(command):
-            return command[idx:]
-        if "pytest" in Path(token).name:
-            return command[idx:]
-        idx += 1
-    return command[1:] if len(command) > 1 else command
+    if len(command) < 2 or _pytest_args_start(command) == 1:
+        return command
+    return command[1:]
 
 
 def collection_semantic_command(command: list[str]) -> list[str]:
@@ -188,22 +190,30 @@ def collection_semantic_command(command: list[str]) -> list[str]:
                        if arg.option not in PYTEST_JUNIT_OUTPUT_FLAGS for token in arg.tokens)]
 
 
-def _pytest_versions(vault: Path, command: list[str]) -> tuple[str, str]:
-    """Ask the selected pytest launcher for both versions without collecting tests."""
+def pytest_launcher(command: list[str]) -> list[str]:
+    """Return a console entry point or Python and its options through -m pytest."""
     start = _pytest_args_start(command)
+    if start == 1:
+        return command[:1]
+    if start is None or command[start - 2:start] != ["-m", "pytest"]:
+        return []
+    options = iter(command[1:start - 2])
+    for arg in options:
+        if _python_option_needs_value(arg):
+            if next(options, None) is None:
+                return []
+        # Before a -W/-X operand, -c and -m consume the rest as code or a module.
+        elif not arg.startswith("-") or arg in {"-", "--"} or re.match(r"^-[^-WX]*[cm]", arg):
+            return []
+    return command[:start]
+
+
+def _pytest_versions(vault: Path, launcher: list[str]) -> tuple[str, str]:
+    """Ask the selected pytest launcher for both versions without collecting tests."""
     unknown = ("unavailable", "unavailable")
-    if start is None:
+    if not launcher:
         return unknown
-    launcher = command[:start]
     if launcher[-2:] == ["-m", "pytest"]:
-        # Forward interpreter options, but never replay a shell or a script
-        # prefix as part of a reuse check.
-        options = launcher[1:-2]
-        for i, arg in enumerate(options):
-            if arg in {"-c", "-m", "--"}:
-                return unknown
-            if not arg.startswith("-") and (i == 0 or options[i - 1] not in {"-X", "-W"}):
-                return unknown
         probe = "import platform, pytest; print(platform.python_version(), pytest.__version__)"
         try:
             result = run_with_timeout([*launcher[:-2], "-c", probe], cwd=vault, timeout_seconds=15)
@@ -212,8 +222,6 @@ def _pytest_versions(vault: Path, command: list[str]) -> tuple[str, str]:
         versions = re.fullmatch(r"(\d+\.\d+\.\d+\S*) (\S+)", result.stdout.strip())
         if result.returncode == 0 and not result.timed_out and versions:
             return versions[1], versions[2]
-        return unknown
-    if start != 1:
         return unknown
     # Console scripts own their interpreter choice. Ask pytest for its trace header.
     # The repeated --version enters configuration even on pytest's fast version path.
@@ -278,15 +286,19 @@ def _toolchain_contract(python_version: str, pytest_version: str) -> dict[str, A
 def build_execution_environment(vault: Path, command: list[str]) -> dict[str, Any]:
     env_value = os.environ.get(PYTEST_PLUGIN_AUTOLOAD_ENV, "")
     command_executable = str(command[0]) if command else ""
-    python_version, pytest_version = _pytest_versions(vault, command)
+    launcher = pytest_launcher(command)
+    python_version, pytest_version = _pytest_versions(vault, launcher)
+    options = launcher[1:-2]
+    options_hash = hashlib.sha256(json.dumps(options).encode()).hexdigest()
     return {
         "python_version": python_version,
+        "python_options_sha256": options_hash,
         "pytest_version": pytest_version,
         "plugin_autoload_policy": {
             "env_var": PYTEST_PLUGIN_AUTOLOAD_ENV,
             "value": env_value,
-            "autoload_disabled": env_value == "1",
-            "policy": "disabled" if env_value == "1" else "not_set" if not env_value else "custom",
+            "autoload_disabled": bool(env_value),
+            "policy": "disabled" if env_value else "not_set",
         },
         "interpreter_path_class": classify_interpreter_path(vault, command_executable),
         "toolchain_contract": _toolchain_contract(python_version, pytest_version),
@@ -318,10 +330,15 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     python_version = str(execution_environment.get("python_version", "")).strip()
     pytest_version = str(execution_environment.get("pytest_version", "")).strip()
     plugin_policy = execution_environment.get("plugin_autoload_policy", {})
-    autoload_disabled = bool(plugin_policy.get("autoload_disabled"))
-    if "unavailable" in (python_version, pytest_version):
+    if not isinstance(plugin_policy, dict):
         return "unavailable"
-    raw = f"pytest-launcher-v1|python={python_version}|pytest={pytest_version}|plugin_autoload_disabled={autoload_disabled}"
+    autoload_disabled = bool(plugin_policy.get("autoload_disabled"))
+    options_hash = execution_environment.get("python_options_sha256", "")
+    if (not options_hash or python_version in {"", "unavailable"}
+            or pytest_version in {"", "unavailable"}):
+        return "unavailable"
+    raw = (f"pytest-launcher-v2|python={python_version}|pytest={pytest_version}"
+           f"|options={options_hash}|plugin_autoload_disabled={autoload_disabled}")
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 

@@ -8,10 +8,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from ops.scripts.core.artifact_io_runtime import (
-    read_json_object,
-    resolve_repo_artifact_path,
-)
+from ops.scripts.core.artifact_io_runtime import resolve_repo_artifact_path
 from ops.scripts.core.schema_runtime import (
     load_schema_with_vault_override,
     validate_or_raise,
@@ -25,6 +22,7 @@ from ops.scripts.test.trusted_ci_evidence_runtime import (
     JUNIT_MEMBER,
     PAYLOAD_MEMBERS,
     SUMMARY_MEMBER,
+    json_object,
     semantic_digest,
     sha256_bytes,
     write_deterministic_member,
@@ -59,8 +57,8 @@ def _load_bundle_inputs(
         JUNIT_MEMBER: _required_file(vault, junit_path, label="JUnit"),
     }
     payloads = {name: path.read_bytes() for name, path in inputs.items()}
-    summary = read_json_object(inputs[SUMMARY_MEMBER])
-    collection = read_json_object(inputs[COLLECTION_MEMBER])
+    summary = json_object(payloads[SUMMARY_MEMBER], label="full summary")
+    collection = json_object(payloads[COLLECTION_MEMBER], label="collection manifest")
     validate_or_raise(
         summary,
         load_schema_with_vault_override(vault, SUMMARY_SCHEMA),

@@ -55,6 +55,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         collection_semantic_command_text as _collection_semantic_command_text,
         display_command as _display_command,
         parse_pytest_counts,
+        pytest_launcher,
         recorded_toolchain_fingerprint,
         semantic_command,
         semantic_command_text as _semantic_command_text,
@@ -160,6 +161,7 @@ else:
         collection_semantic_command_text as _collection_semantic_command_text,
         display_command as _display_command,
         parse_pytest_counts,
+        pytest_launcher,
         recorded_toolchain_fingerprint,
         semantic_command,
         semantic_command_text as _semantic_command_text,
@@ -421,10 +423,14 @@ def collect_pytest_nodeid_digest(
     deselection_lifecycle: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     policy_inputs = _capture_test_policy_inputs(vault, policy_path)
+    launcher = pytest_launcher(command)
+    if not launcher:
+        raise ValueError("node ID collection requires a pytest console script or python [options] -m pytest")
+    collection_toolchain = _toolchain_fingerprint(build_execution_environment(vault, command))
+    if collection_toolchain == "unavailable":
+        raise ValueError("cannot verify pytest launcher for collection")
     collect_command = [
-        sys.executable,
-        "-m",
-        "pytest",
+        *launcher,
         "-o",
         "addopts=",
         "--collect-only",
@@ -459,6 +465,7 @@ def collect_pytest_nodeid_digest(
         digest_input = f"{digest_input}\n"
     digest = {
         "status": "collected",
+        "toolchain_fingerprint": collection_toolchain,
         "command": command_text,
         "nodeid_count": len(nodeids),
         "sha256": _sha256_text(digest_input),
@@ -467,10 +474,13 @@ def collect_pytest_nodeid_digest(
         "local_corpus_policy": policy_inputs["local_corpus_policy"],
     }
     if collection_manifest_out:
+        if collection_toolchain != _toolchain_fingerprint(build_execution_environment(vault, command)):
+            raise ValueError("pytest launcher changed during collection; regenerate the manifest")
         manifest = build_collection_manifest(
             vault,
             suite=suite,
             semantic_command=_collection_semantic_command_text(vault, command),
+            toolchain_fingerprint=collection_toolchain,
             nodeids=nodeids,
             selection_kind=(
                 "selector_subset"
@@ -1205,22 +1215,33 @@ def _run_aggregate_cli(vault: Path, args: argparse.Namespace) -> int:
 def _collect_nodeid_digest_for_args(vault: Path, args: argparse.Namespace) -> dict[str, Any] | None:
     if not args.collect_nodeids:
         return None
+    manifest_digest = None
+    if args.collection_manifest and not args.collection_only:
+        try:
+            manifest_digest = load_collection_manifest_digest(
+                vault, args.collection_manifest, expected_suite=args.suite,
+                expected_semantic_command=_collection_semantic_command_text(vault, args.command),
+            )
+        except (OSError, ValueError):
+            if args.reuse_only:
+                return None
+            raise
+        if not args.reuse_only:
+            return manifest_digest
     if args.reuse_only:
         try:
             existing = _load_summary(vault, args.reuse_from or args.out)
         except (OSError, json.JSONDecodeError, ValueError):
             return None
         existing_digest = existing.get("pytest_collect_nodeid_digest")
-        return dict(existing_digest) if isinstance(existing_digest, dict) else None
-    if args.collection_manifest and not args.collection_only:
-        return load_collection_manifest_digest(
-            vault,
-            args.collection_manifest,
-            expected_suite=args.suite,
-            expected_semantic_command=_collection_semantic_command_text(
-                vault, args.command
-            ),
-        )
+        if not isinstance(existing_digest, dict):
+            return None
+        # A no-write hit must leave the stored summary bound to the exact manifest.
+        # Normal reuse can record a refreshed manifest with the same node IDs.
+        if (manifest_digest and not args.refresh_revision_if_same_tree
+                and manifest_digest["manifest_sha256"] != existing_digest.get("manifest_sha256")):
+            return None
+        return manifest_digest or dict(existing_digest)
     policy, _ = load_policy(vault, args.policy)
     runtime_context = RuntimeContext.from_policy(policy)
     generated_at = runtime_context.isoformat_z()
@@ -1477,6 +1498,9 @@ def _executed_report_for_args(
 ) -> tuple[dict[str, Any], int]:
     policy_inputs = _capture_test_policy_inputs(vault, args.policy, collect_nodeid_digest)
     initial_environment = build_execution_environment(vault, args.command)
+    if (collect_nodeid_digest and collect_nodeid_digest.get("status") == "collected"
+            and collect_nodeid_digest.get("toolchain_fingerprint") != _toolchain_fingerprint(initial_environment)):
+        raise ValueError("collection pytest launcher fingerprint mismatch; regenerate the collection manifest")
     interrupted = False
     started_at = time.monotonic()
     try:

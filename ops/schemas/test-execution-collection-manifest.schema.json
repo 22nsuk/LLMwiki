@@ -39,6 +39,7 @@
     "selection_kind": { "type": "string", "enum": ["full_suite", "selector_subset"] },
     "semantic_command": { "type": "string", "minLength": 1 },
     "semantic_command_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "toolchain_fingerprint": { "type": "string", "pattern": "^[a-f0-9]{16}$" },
     "nodeid_count": { "type": "integer", "minimum": 0 },
     "nodeids_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "nodeids": {

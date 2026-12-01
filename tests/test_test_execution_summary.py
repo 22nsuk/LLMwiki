@@ -400,6 +400,78 @@ def test_stored_versions_match_the_process_that_ran_pytest(tmp_path: Path, conso
     )
 
 
+def test_optimization_binds_reuse_collection_and_execution(tmp_path: Path) -> None:
+    seed_minimal_vault(tmp_path)
+    test = tmp_path / "tests/test_mode.py"
+    test.parent.mkdir(exist_ok=True)
+    test.write_text(
+        "import pytest, sys\n"
+        "@pytest.mark.parametrize('level', [sys.flags.optimize])\n"
+        "def test_mode(level):\n"
+        "    if level: pytest.fail('optimized execution')\n",
+        encoding="utf-8",
+    )
+    args = ["--vault", str(tmp_path), "--collect-nodeids", "--out", "tmp/report.json"]
+    command = ["-m", "pytest", "tests/test_mode.py"]
+    assert summary_main([*args, "--", sys.executable, *command]) == 0
+    report = tmp_path / "tmp/report.json"
+    passing = report.read_bytes()
+    assert summary_main([*args, "--reuse-only", "--", sys.executable, "-O", *command]) == 1
+    assert report.read_bytes() == passing
+
+    assert summary_main([*args, "--", sys.executable, "-O", *command]) == 1
+    optimized = json.loads(report.read_bytes())
+    assert optimized["counts"]["failed"] == 1
+    assert optimized["pytest_collect_nodeid_digest"]["sha256"] == hashlib.sha256(
+        b"tests/test_mode.py::test_mode[1]\n"
+    ).hexdigest()
+
+
+def test_manifest_reuse_requires_the_collecting_toolchain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    test = tmp_path / "tests/test_env.py"
+    test.parent.mkdir(exist_ok=True)
+    test.write_text("def test_env(): pass\n", encoding="utf-8")
+    command = ["--", sys.executable, "-m", "pytest", "tests/test_env.py"]
+    args = ["--vault", str(tmp_path), "--collect-nodeids"]
+    manifest = "tmp/collection.json"
+    report = "tmp/report.json"
+    monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
+    assert summary_main([*args, "--out", report, *command]) == 0
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    assert summary_main([*args, "--collection-only", "--out", manifest, *command]) == 0
+    monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
+    use_manifest = [*args, "--collection-manifest", manifest, "--out", report]
+    original = (tmp_path / report).read_bytes()
+    assert summary_main([*use_manifest, "--reuse-only", *command]) == 1
+    with pytest.raises(ValueError, match="collection pytest launcher fingerprint mismatch"):
+        summary_main([*use_manifest, "--reuse-if-current", *command])
+    assert (tmp_path / report).read_bytes() == original
+
+    historical = json.loads((tmp_path / manifest).read_bytes())
+    historical.pop("toolchain_fingerprint")
+    (tmp_path / manifest).write_text(json.dumps(historical), encoding="utf-8")
+    with pytest.raises(ValueError, match="regenerate the manifest"):
+        summary_main([*use_manifest, *command])
+
+
+def test_collection_only_rejects_launcher_drift_before_writing_manifest(tmp_path: Path) -> None:
+    seed_minimal_vault(tmp_path)
+    target = tmp_path / "tmp/collection.json"
+    target.parent.mkdir(exist_ok=True)
+    target.write_bytes(b"previous manifest")
+    with (
+        patch("ops.scripts.test.test_execution_summary._toolchain_fingerprint",
+              side_effect=["a" * 16, "b" * 16]),
+        patch("ops.scripts.test.test_execution_summary.run_with_timeout",
+              return_value=_result(returncode=0, stdout="tests/test_one.py::test_ok")),
+        pytest.raises(ValueError, match="launcher changed during collection"),
+    ):
+        summary_main(["--vault", str(tmp_path), "--out", str(target), "--collection-only",
+                      "--collect-nodeids", "--", sys.executable, "-m", "pytest"])
+    assert target.read_bytes() == b"previous manifest"
+
+
 def test_reporter_based_fingerprint_requires_fresh_execution(tmp_path: Path) -> None:
     seed_minimal_vault(tmp_path)
     command = [sys.executable, "-m", "pytest"]
@@ -684,6 +756,7 @@ def test_composed_summary_preserves_shard_overlay_dependency(
     manifest = build_collection_manifest(
         tmp_path, suite="unit", semantic_command="-m pytest",
         nodeids=["tests/test_sample.py::test_ok"], selection_kind="selector_subset",
+        toolchain_fingerprint=shard["toolchain_fingerprint"],
         deselected_tests=[], deselection_lifecycle=shard["deselection_lifecycle"],
         policy_path=custom if collection_policy == "custom" or (collection_policy is None and custom_shard) else None,
         context=_fixed_context(),
@@ -969,6 +1042,7 @@ def test_legacy_custom_evidence_requires_known_composed_dependencies(
         manifest = build_collection_manifest(
             tmp_path, suite="unit", semantic_command="-m pytest",
             nodeids=["tests/test_sample.py::test_ok"], selection_kind="selector_subset",
+            toolchain_fingerprint=report["toolchain_fingerprint"],
             deselected_tests=[], deselection_lifecycle=report["deselection_lifecycle"],
             context=_fixed_context(),
         )
@@ -1084,6 +1158,7 @@ def test_inherited_policy_read_failure_after_execution_preserves_cached_report(
     manifest = build_collection_manifest(
         tmp_path, suite="unit", semantic_command="-m pytest",
         nodeids=["tests/test_sample.py::test_ok"], selection_kind="selector_subset",
+        toolchain_fingerprint=bootstrap["toolchain_fingerprint"],
         deselected_tests=[], deselection_lifecycle=bootstrap["deselection_lifecycle"], context=_fixed_context(),
     )
     manifest_path = "ops/reports/unreadable-collection.json"
@@ -1133,6 +1208,7 @@ def test_composition_rejects_conflicting_policy_snapshots(tmp_path: Path, initia
     manifest = build_collection_manifest(
         tmp_path, suite="unit", semantic_command="-m pytest",
         nodeids=["tests/test_sample.py::test_ok"], selection_kind="selector_subset",
+        toolchain_fingerprint=before["toolchain_fingerprint"],
         deselected_tests=[], deselection_lifecycle=before["deselection_lifecycle"], context=_fixed_context(),
     )
     path = "ops/reports/snapshot-collection.json"
@@ -1623,6 +1699,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
             manifest = build_collection_manifest(
                 vault, suite="unit", semantic_command="-m pytest", nodeids=["tests/test_sample.py::test_ok"],
                 selection_kind="selector_subset", deselected_tests=[],
+                toolchain_fingerprint=summary["toolchain_fingerprint"],
                 deselection_lifecycle=summary["deselection_lifecycle"], context=_fixed_context(),
             )
             collection_path = "tmp/local-policy-collection.json"
@@ -2929,6 +3006,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
                 nodeids=nodeids,
                 selection_kind="full_suite",
                 deselected_tests=[],
+                toolchain_fingerprint=bootstrap_shard["toolchain_fingerprint"],
                 deselection_lifecycle=bootstrap_shard["deselection_lifecycle"],
                 context=_fixed_context(),
             )

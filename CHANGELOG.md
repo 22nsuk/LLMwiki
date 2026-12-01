@@ -6,7 +6,7 @@
   value types and leading code indentation. Intake reports fingerprint the exact
   matrix bytes they evaluated.
 - Goal session selection honors later changes to promotion history. Pytest
-  evidence reuse checks the versions observed through the selected launcher.
+  collection and evidence reuse share the selected launcher and its runtime options.
 
 ## 2026-10 — Git-based distribution
 

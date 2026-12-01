@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import stat
 import subprocess
@@ -69,6 +70,7 @@ def _result(*, subtests_passed: int = 0) -> TimedProcessResult:
 def _ci_environment() -> dict[str, object]:
     return {
         "python_version": "3.12.10",
+        "python_options_sha256": hashlib.sha256(b"[]").hexdigest(),
         "pytest_version": "8.4.1",
         "plugin_autoload_policy": {
             "env_var": "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
@@ -147,6 +149,7 @@ def _seed_evidence(vault: Path, *, subtests_passed: int = 0) -> Path:
     collection = build_collection_manifest(
         vault,
         suite=contract["collection_suite"],
+        toolchain_fingerprint=toolchain_fingerprint(_ci_environment()),
         semantic_command=contract["collection_semantic_command"],
         nodeids=["tests/test_sample.py::test_sample"],
         selection_kind="full_suite",
@@ -506,6 +509,10 @@ def test_full_suite_sidecar_cli_fails_when_junit_is_missing(
             lambda values: values[SUMMARY_MEMBER]["execution_environment"].update(
                 python_version="3.13.0"
             ),
+        ),
+        (
+            "toolchain_environment",
+            lambda values: values[COLLECTION_MEMBER].update(toolchain_fingerprint="f" * 16),
         ),
         ("collection", lambda values: values[COLLECTION_MEMBER].update(nodeid_count=2)),
         (

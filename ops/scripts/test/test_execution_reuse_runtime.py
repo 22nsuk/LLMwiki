@@ -82,6 +82,8 @@ def _collect_nodeid_digest_matches(
         return False
     return (
         existing_digest.get("status") == "collected"
+        and ("toolchain_fingerprint" not in current
+             or current["toolchain_fingerprint"] == existing.get("toolchain_fingerprint"))
         and existing_digest.get("nodeid_count") == current.get("nodeid_count")
         and existing_digest.get("sha256") == current.get("sha256")
     )

@@ -10,6 +10,7 @@ from ops.scripts.test.test_execution_command_runtime import (
     classify_status,
     collection_semantic_command,
     parse_pytest_counts,
+    pytest_launcher,
     semantic_command,
 )
 
@@ -20,6 +21,14 @@ class TestExecutionCommandRuntimeTests(unittest.TestCase):
             semantic_command(["/tmp/venv/bin/python", "-m", "pytest", "-q", "tests"]),
             ["-m", "pytest", "-q", "tests"],
         )
+
+    def test_launcher_keeps_interpreter_option_values_and_stops_at_script_entrypoints(self) -> None:
+        options = ["-OW", "ignore", "-X", "pytest", "--check-hash-based-pycs", "always"]
+        command = ["python", *options, "-m", "pytest", "-q"]
+        self.assertEqual(pytest_launcher(command), command[:-1])
+        self.assertEqual(semantic_command(command), command[1:])
+        self.assertEqual(pytest_launcher(["python", "script.py", "-m", "pytest"]), [])
+        self.assertEqual(pytest_launcher(["python", "-m", "other", "-m", "pytest"]), [])
 
     def test_collection_semantic_command_ignores_only_junit_output_path(self) -> None:
         self.assertEqual(
