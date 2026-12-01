@@ -179,8 +179,8 @@ def test_reuse_rechecks_current_artifacts_before_skipping_execution(
     if mode == "rebind-only":
         flags.append("--refresh-revision-if-same-tree")
     out = tmp_path / "tmp/reused.json"
-    with patch("ops.scripts.test.test_execution_summary.run_with_timeout",
-               return_value=_result(returncode=0, stdout="2 passed")) as run:
+    with patch("ops.scripts.test.test_execution_summary.execute_test_command",
+               return_value=(_result(returncode=0, stdout="2 passed"), "")) as run:
         result = summary_main([
             "--vault", str(tmp_path), "--suite", "unit", "--reuse-from", str(cache),
             "--out", str(out), *flags, "--", *command,
@@ -843,6 +843,93 @@ def test_partial_aggregate_rechecks_selected_directory_contents(tmp_path: Path, 
     assert summary_main([*args, "--out", shard, *command]) == 1
 
 
+@pytest.mark.parametrize("pattern", ["test_examples.txt", "examples.rst"])
+def test_directory_doctest_changes_invalidate_reuse(tmp_path: Path, pattern: str) -> None:
+    seed_minimal_vault(tmp_path)
+    target = tmp_path / "tmp/cases" / pattern
+    target.parent.mkdir(parents=True)
+    target.write_text(">>> 6 * 7\n42\n")
+    command = ["--", sys.executable, "-m", "pytest", "tmp/cases"]
+    if pattern.endswith(".rst"):
+        command.append("--doctest-glob=*.rst")
+    args = ["--vault", str(tmp_path), "--suite", "fast"]
+    direct = [*args, "--out", "tmp/run.json"]
+    aggregate = [*args, "--out", "tmp/aggregate.json"]
+    assert summary_main([*direct, *command]) == 0
+    assert summary_main([*aggregate, "--aggregate-from", "tmp/run.json", *command]) == 0
+    assert summary_main([*aggregate, "--aggregate", "--reuse-only", *command]) == 0
+    target.write_text(">>> 6 * 7\n41\n")
+    assert summary_main([*direct, "--reuse-only", *command]) == 1
+    assert summary_main([*aggregate, "--aggregate", "--reuse-only", *command]) == 1
+    assert summary_main([*direct, *command]) == 1
+
+
+def test_aggregate_hash_binds_validated_shard_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ops.scripts.test import test_execution_aggregate_runtime as aggregate
+
+    seed_minimal_vault(tmp_path)
+    (tmp_path / "test_pass.py").write_text("def test_pass(): pass\n")
+    path = tmp_path / "tmp/shard.json"
+    args = ["--vault", str(tmp_path), "--suite", "unit"]
+    command = ["--", sys.executable, "-m", "pytest"]
+    assert summary_main([*args, "--out", str(path), *command]) == 0
+    passing = path.read_bytes()
+    failed = json.loads(passing)
+    failed.update(status="fail", returncode=1)
+    validate = aggregate.validate_or_raise
+
+    def replace_after_validation(*args: Any, **kwargs: Any) -> None:
+        validate(*args, **kwargs)
+        path.write_text(json.dumps(failed))
+
+    monkeypatch.setattr(aggregate, "validate_or_raise", replace_after_validation)
+    report = build_aggregate_report(tmp_path, shard_paths=["tmp/shard.json"], suite="unit")
+    assert report["status"] == "pass"
+    assert report["input_fingerprints"]["shard_1"] == hashlib.sha256(passing).hexdigest()
+    assert json.loads(path.read_bytes())["status"] == "fail"
+    out = tmp_path / "tmp/aggregate.json"
+    out.write_text(json.dumps(report))
+    assert summary_main([*args, "--out", str(out), "--aggregate", "--reuse-only", *command]) == 1
+
+
+@pytest.mark.parametrize("distributed", [False, True])
+def test_collected_module_plugins_bind_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, distributed: bool) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    seed_minimal_vault(vault)
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    fixture = plugins / "late_fixture.py"
+    fixture.write_text("import pytest\n@pytest.fixture\ndef value(): return 42\n")
+    monkeypatch.setenv("PYTHONPATH", str(plugins))
+    declaration = "pytest_plugins = ['late_fixture']"
+    if not distributed:
+        declaration = f"import sys\nif '--collect-only' not in sys.argv:\n    {declaration}"
+    (vault / "test_value.py").write_text(f"{declaration}\ndef test_value(value): assert value == 42\n")
+    args = ["--vault", str(vault), "--suite", "full"]
+    direct = [*args, "--out", "tmp/run.json"]
+    aggregate = [*args, "--out", "tmp/aggregate.json"]
+    command = ["--", sys.executable, "-m", "pytest"]
+    if distributed:
+        command.extend(["-p", "xdist.plugin", "-n", "2"])
+        manifest = "tmp/collection.json"
+        assert summary_main([*args, "--collect-nodeids", "--collection-only", "--out", manifest, *command]) == 0
+        direct.extend(["--collect-nodeids", "--collection-manifest", manifest])
+    assert summary_main([*direct, *command]) == 0
+    assert summary_main([*aggregate, "--aggregate-from", "tmp/run.json", *command]) == 0
+    assert summary_main([*direct, "--reuse-only", *command]) == 0
+    assert summary_main([*aggregate, "--aggregate", "--reuse-only", *command]) == 0
+    fixture.write_text("import pytest\n@pytest.fixture\ndef value(): return -1_000\n")
+    assert summary_main([*direct, "--reuse-only", *command]) == 1
+    assert summary_main([*aggregate, "--aggregate", "--reuse-only", *command]) == 1
+    if distributed:
+        with pytest.raises(ValueError, match="launcher fingerprint mismatch"):
+            summary_main([*direct, *command])
+    assert summary_main([*args, "--out", "tmp/fresh.json", *command]) == 1
+    assert json.loads((vault / "tmp/fresh.json").read_bytes())["counts"]["failed"] == 1
+
+
 def test_namespace_plugin_sibling_invalidates_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -1165,7 +1252,7 @@ def test_collection_only_rejects_launcher_drift_before_writing_manifest(tmp_path
         patch("ops.scripts.test.test_execution_summary._toolchain_fingerprint",
               side_effect=["a" * 16, "b" * 16]),
         patch("ops.scripts.test.test_execution_summary.collect_pytest_ids",
-              return_value=(_result(returncode=0), ["tests/test_one.py::test_ok"])),
+              return_value=(_result(returncode=0), ["tests/test_one.py::test_ok"], "")),
         pytest.raises(ValueError, match="launcher changed during collection"),
     ):
         summary_main(["--vault", str(tmp_path), "--out", str(target), "--collection-only",
@@ -1173,7 +1260,7 @@ def test_collection_only_rejects_launcher_drift_before_writing_manifest(tmp_path
     assert target.read_bytes() == b"previous manifest"
 
 
-@pytest.mark.parametrize("version", range(1, 12))
+@pytest.mark.parametrize("version", range(1, 13))
 def test_old_fingerprints_require_fresh_execution(tmp_path: Path, version: int) -> None:
     seed_minimal_vault(tmp_path)
     command = [sys.executable, "-m", "pytest"]
@@ -1654,9 +1741,9 @@ def test_collection_preserves_its_original_policy_snapshot(tmp_path: Path, write
     local = tmp_path / "ops/policies/wiki-maintainer-policy.local.yaml"
     command = [sys.executable, "-m", "pytest"]
 
-    def collect_with_policy_change(*args: Any, **kwargs: Any) -> tuple[TimedProcessResult, list[str]]:
+    def collect_with_policy_change(*args: Any, **kwargs: Any) -> tuple[TimedProcessResult, list[str], str]:
         local.write_text("schema_version: 1\noverrides: {}\n", encoding="utf-8")
-        return _result(returncode=0), ["tests/test_sample.py::test_ok"]
+        return _result(returncode=0), ["tests/test_sample.py::test_ok"], ""
 
     output = "ops/reports/changing-collection.json"
     with patch("ops.scripts.test.test_execution_summary.collect_pytest_ids", side_effect=collect_with_policy_change):
@@ -1813,7 +1900,7 @@ def test_execution_policy_guard_covers_every_completion_path(
     original = json.dumps(prior).encode()
     output.write_bytes(original)
 
-    def complete(*args: Any, **kwargs: Any) -> TimedProcessResult:
+    def complete(*args: Any, **kwargs: Any) -> tuple[TimedProcessResult, str]:
         if change != "unchanged":
             changed_path = {"overlay": local, "base": base, "custom": tmp_path / custom}[change]
             changed_path.write_bytes(changed_path.read_bytes() + b"\n# changed during execution\n")
@@ -1824,12 +1911,12 @@ def test_execution_policy_guard_covers_every_completion_path(
             stdout="1 passed in 0.01s" if outcome == "pass" else "1 failed in 0.01s",
             timed_out=outcome == "timeout",
             termination_reason="timeout" if outcome == "timeout" else "completed",
-        )
+        ), ""
 
     args = ["--vault", str(tmp_path), "--suite", "unit", "--out", str(output)]
     if policy_path:
         args += ["--policy", policy_path]
-    with patch("ops.scripts.test.test_execution_summary.run_with_timeout", side_effect=complete):
+    with patch("ops.scripts.test.test_execution_summary.execute_test_command", side_effect=complete):
         if change != "unchanged":
             with pytest.raises(ValueError, match="policy changed during test execution"):
                 summary_main([*args, "--", *command])
@@ -1847,11 +1934,11 @@ def test_changed_collection_policy_blocks_command_start(tmp_path: Path) -> None:
     seed_minimal_vault(tmp_path)
     output = tmp_path / "ops/reports/blocked-summary.json"
 
-    def collect_with_changed_policy(*args: Any, **kwargs: Any) -> tuple[TimedProcessResult, list[str]]:
+    def collect_with_changed_policy(*args: Any, **kwargs: Any) -> tuple[TimedProcessResult, list[str], str]:
         (tmp_path / "ops/policies/wiki-maintainer-policy.local.yaml").write_text(
             "schema_version: 1\noverrides: {}\n", encoding="utf-8",
         )
-        return _result(returncode=0), ["tests/test_sample.py::test_ok"]
+        return _result(returncode=0), ["tests/test_sample.py::test_ok"], ""
 
     with patch("ops.scripts.test.test_execution_summary.collect_pytest_ids", side_effect=collect_with_changed_policy) as run:
         with pytest.raises(ValueError, match="local corpus policy drift"):
@@ -1895,15 +1982,15 @@ def test_inherited_policy_read_failure_after_execution_preserves_cached_report(
             raise PermissionError("synthetic inaccessible overlay")
         return original_read(path)
 
-    def complete(*args: Any, **kwargs: Any) -> TimedProcessResult:
+    def complete(*args: Any, **kwargs: Any) -> tuple[TimedProcessResult, str]:
         if unreadable == "directory":
             local.mkdir()
         else:
             monkeypatch.setattr(Path, "read_bytes", deny_local)
-        return _result(returncode=0, stdout="1 passed in 0.01s")
+        return _result(returncode=0, stdout="1 passed in 0.01s"), ""
 
     with (
-        patch("ops.scripts.test.test_execution_summary.run_with_timeout", side_effect=complete),
+        patch("ops.scripts.test.test_execution_summary.execute_test_command", side_effect=complete),
         pytest.raises(ValueError, match="policy changed during test execution"),
     ):
         summary_main([
@@ -1983,8 +2070,8 @@ def test_unavailable_cached_policy_falls_back_without_bypassing_reuse_only(
         flags.append("--refresh-revision-if-same-tree")
     out_path = tmp_path / "ops/reports/refreshed-summary.json"
     with patch(
-        "ops.scripts.test.test_execution_summary.run_with_timeout",
-        return_value=_result(returncode=0, stdout="2 passed in 0.01s"),
+        "ops.scripts.test.test_execution_summary.execute_test_command",
+        return_value=(_result(returncode=0, stdout="2 passed in 0.01s"), ""),
     ) as run:
         result = summary_main([
             "--vault", str(tmp_path), "--out", str(out_path), "--suite", "unit",
@@ -2078,7 +2165,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
             vault.mkdir()
             seed_minimal_vault(vault)
 
-            def fake_run_with_timeout(request: object, **_kwargs: object) -> TimedProcessResult:
+            def fake_run_with_timeout(request: object, **_kwargs: object) -> tuple[TimedProcessResult, str]:
                 heartbeat_callback = cast(
                     Callable[[CommandHeartbeat], None] | None,
                     _kwargs.get("heartbeat_callback"),
@@ -2098,13 +2185,13 @@ class TestExecutionSummaryTest(unittest.TestCase):
                     returncode=0,
                     stdout="= 1 passed in 0.01s =",
                     termination_reason="completed",
-                )
+                ), ""
 
             stderr = io.StringIO()
             stdout = io.StringIO()
             with (
                 patch(
-                    "ops.scripts.test.test_execution_summary.run_with_timeout",
+                    "ops.scripts.test.test_execution_summary.execute_test_command",
                     side_effect=fake_run_with_timeout,
                 ),
                 redirect_stderr(stderr),
@@ -2631,7 +2718,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
 
             with patch(
                 "ops.scripts.test.test_execution_summary.collect_pytest_ids",
-                return_value=(_result(returncode=0), ["tests/test_collect_sample.py::test_one", "tests/test_collect_sample.py::test_two"]),
+                return_value=(_result(returncode=0), ["tests/test_collect_sample.py::test_one", "tests/test_collect_sample.py::test_two"], ""),
             ) as run, patch(
                 "ops.scripts.test.test_execution_summary.time.monotonic",
                 side_effect=[10.0, 10.25],
@@ -2656,7 +2743,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
 
             with patch(
                 "ops.scripts.test.test_execution_summary.collect_pytest_ids",
-                return_value=(_result(returncode=0), ["tests/test_alpha.py::test_one", "tests/test_beta.py::test_two"]),
+                return_value=(_result(returncode=0), ["tests/test_alpha.py::test_one", "tests/test_beta.py::test_two"], ""),
             ) as run:
                 digest = collect_pytest_nodeid_digest(
                     vault,
@@ -2755,7 +2842,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
 
             with patch(
                 "ops.scripts.test.test_execution_summary.collect_pytest_ids",
-                return_value=(_result(returncode=0), ["tests/test_collect_sample.py::test_one"]),
+                return_value=(_result(returncode=0), ["tests/test_collect_sample.py::test_one"], ""),
             ) as run:
                 digest = collect_pytest_nodeid_digest(
                     vault,
@@ -2939,6 +3026,9 @@ class TestExecutionSummaryTest(unittest.TestCase):
             seed_minimal_vault(vault)
             shard_dir = vault / "ops" / "reports" / "test-execution-summary-shards"
             shard_dir.mkdir(parents=True)
+            (vault / "tests").mkdir(exist_ok=True)
+            for name in ("alpha", "beta"):
+                (vault / f"tests/test_{name}.py").write_text("def test_sample(): pass\n")
             first = build_report(
                 vault,
                 command=["python", "-m", "pytest", "tests/test_alpha.py"],
@@ -3185,8 +3275,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
             out_path = vault / "ops" / "reports" / "test-execution-summary.json"
 
             with patch(
-                "ops.scripts.test.test_execution_summary.run_with_timeout",
-                return_value=_result(returncode=0, stdout="= 1 passed in 0.01s ="),
+                "ops.scripts.test.test_execution_summary.execute_test_command",
+                return_value=(_result(returncode=0, stdout="= 1 passed in 0.01s ="), ""),
             ) as run:
                 returncode = summary_main(
                     [
@@ -3217,7 +3307,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
             seed_minimal_vault(vault)
 
             with (
-                patch("ops.scripts.test.test_execution_summary.run_with_timeout") as run,
+                patch("ops.scripts.test.test_execution_summary.execute_test_command") as run,
                 redirect_stderr(io.StringIO()) as stderr,
                 self.assertRaises(SystemExit) as raised,
             ):
@@ -3258,8 +3348,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
             out_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
 
             with patch(
-                "ops.scripts.test.test_execution_summary.run_with_timeout",
-                return_value=_result(returncode=1, stdout="= 1 failed in 0.01s ="),
+                "ops.scripts.test.test_execution_summary.execute_test_command",
+                return_value=(_result(returncode=1, stdout="= 1 failed in 0.01s ="), ""),
             ) as run:
                 returncode = summary_main(
                     [
@@ -3305,8 +3395,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
             test_file.write_text("def test_ok():\n    assert True\n\ndef test_new():\n    assert True\n", encoding="utf-8")
 
             with patch(
-                "ops.scripts.test.test_execution_summary.run_with_timeout",
-                return_value=_result(returncode=0, stdout="= 3 passed in 0.01s ="),
+                "ops.scripts.test.test_execution_summary.execute_test_command",
+                return_value=(_result(returncode=0, stdout="= 3 passed in 0.01s ="), ""),
             ) as run:
                 returncode = summary_main(
                     [
@@ -3352,8 +3442,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
 
             with (
                 patch(
-                    "ops.scripts.test.test_execution_summary.run_with_timeout",
-                    return_value=_result(returncode=0, stdout="= 3 passed in 0.01s ="),
+                    "ops.scripts.test.test_execution_summary.execute_test_command",
+                    return_value=(_result(returncode=0, stdout="= 3 passed in 0.01s ="), ""),
                 ) as run,
                 patch(
                     "ops.scripts.test.test_execution_summary.collect_pytest_nodeid_digest"
@@ -3414,7 +3504,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
             check_out = vault / "tmp/test-execution-summary-check.json"
 
             with (
-                patch("ops.scripts.test.test_execution_summary.run_with_timeout") as run,
+                patch("ops.scripts.test.test_execution_summary.execute_test_command") as run,
                 patch(
                     "ops.scripts.test.test_execution_summary.collect_pytest_nodeid_digest"
                 ) as collect,
@@ -3470,8 +3560,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
             out_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
 
             with patch(
-                "ops.scripts.test.test_execution_summary.run_with_timeout",
-                return_value=_result(returncode=0, stdout="= 3 passed in 0.01s ="),
+                "ops.scripts.test.test_execution_summary.execute_test_command",
+                return_value=(_result(returncode=0, stdout="= 3 passed in 0.01s ="), ""),
             ) as run:
                 stdout = io.StringIO()
                 with redirect_stdout(stdout):
@@ -3531,8 +3621,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
 
             with (
                 patch(
-                    "ops.scripts.test.test_execution_summary.run_with_timeout",
-                    return_value=_result(returncode=1, stdout="= 1 failed in 0.01s ="),
+                    "ops.scripts.test.test_execution_summary.execute_test_command",
+                    return_value=(_result(returncode=1, stdout="= 1 failed in 0.01s ="), ""),
                 ) as run,
                 patch(
                     "ops.scripts.test.test_execution_summary.collect_pytest_nodeid_digest"
@@ -3945,8 +4035,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
             with (
                 patch("ops.scripts.test.test_execution_summary.RuntimeContext.from_policy", return_value=_fixed_context()),
                 patch(
-                    "ops.scripts.test.test_execution_summary.run_with_timeout",
-                    return_value=_result(returncode=0, stdout="= 1 passed, 1 deselected in 0.01s ="),
+                    "ops.scripts.test.test_execution_summary.execute_test_command",
+                    return_value=(_result(returncode=0, stdout="= 1 passed, 1 deselected in 0.01s ="), ""),
                 ),
             ):
                 returncode = summary_main(
@@ -3984,12 +4074,12 @@ class TestExecutionSummaryTest(unittest.TestCase):
             log_path = vault / "tmp" / "pytest.log"
             out_path = vault / "ops" / "reports" / "test-execution-summary.json"
 
-            def fake_run(command: list[str], *, cwd: Path, timeout_seconds: int) -> TimedProcessResult:
+            def fake_run(command: list[str], *, cwd: Path, timeout_seconds: int) -> tuple[TimedProcessResult, str]:
                 junit_path.parent.mkdir(parents=True, exist_ok=True)
                 junit_path.write_text("<testsuite tests='3'></testsuite>\n", encoding="utf-8")
-                return _result(returncode=0, stdout="= 1 passed, 2 subtests passed in 0.01s =")
+                return _result(returncode=0, stdout="= 1 passed, 2 subtests passed in 0.01s ="), ""
 
-            with patch("ops.scripts.test.test_execution_summary.run_with_timeout", side_effect=fake_run):
+            with patch("ops.scripts.test.test_execution_summary.execute_test_command", side_effect=fake_run):
                 returncode = summary_main(
                     [
                         "--vault",
@@ -4032,12 +4122,12 @@ class TestExecutionSummaryTest(unittest.TestCase):
             junit_path = vault / "tmp" / "pytest.xml"
             out_path = vault / "ops" / "reports" / "test-execution-summary.json"
 
-            def fake_run(command: list[str], *, cwd: Path, timeout_seconds: int) -> TimedProcessResult:
+            def fake_run(command: list[str], *, cwd: Path, timeout_seconds: int) -> tuple[TimedProcessResult, str]:
                 junit_path.parent.mkdir(parents=True, exist_ok=True)
                 junit_path.write_text("<testsuite tests='1'></testsuite>\n", encoding="utf-8")
-                return _result(returncode=0, stdout="= 2 passed, 1 subtest passed in 0.01s =")
+                return _result(returncode=0, stdout="= 2 passed, 1 subtest passed in 0.01s ="), ""
 
-            with patch("ops.scripts.test.test_execution_summary.run_with_timeout", side_effect=fake_run):
+            with patch("ops.scripts.test.test_execution_summary.execute_test_command", side_effect=fake_run):
                 returncode = summary_main(
                     [
                         "--vault",
@@ -4076,15 +4166,15 @@ class TestExecutionSummaryTest(unittest.TestCase):
             out_path = vault / "ops" / "reports" / "test-execution-summary.json"
 
             with patch(
-                "ops.scripts.test.test_execution_summary.run_with_timeout",
-                return_value=_result(
+                "ops.scripts.test.test_execution_summary.execute_test_command",
+                return_value=(_result(
                     returncode=1,
                     stdout=(
                         "FAILED tests/test_sample.py::test_one - AssertionError: boom\n"
                         "ERROR tests/test_sample.py::test_two - RuntimeError: nope\n"
                         "= 1 failed, 1 error in 0.01s =\n"
                     ),
-                ),
+                ), ""),
             ):
                 returncode = summary_main(
                     [

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import hashlib
 import json
 import shlex
 import sys
@@ -46,7 +47,6 @@ from ops.scripts.test.test_execution_evidence_runtime import (
     evidence_artifact_consistency as _evidence_artifact_consistency,
     execution_evidence_failures,
     nodeid_outcome_consistency as _nodeid_outcome_consistency,
-    sha256_file,
     sha256_text as _sha256_text,
 )
 from ops.scripts.test.test_execution_selection_runtime import (
@@ -62,18 +62,21 @@ from ops.scripts.test.test_execution_summary import (
 )
 
 
-def load_test_execution_summary(vault: Path, path_value: str | Path) -> dict[str, Any]:
-    path = Path(path_value)
-    if not path.is_absolute():
-        path = vault / path
-    payload = json.loads(path.read_text(encoding="utf-8"))
+def _read_summary_snapshot(vault: Path, path_value: str | Path) -> tuple[dict[str, Any], str]:
+    path = vault / path_value
+    raw = path.read_bytes()
+    payload = json.loads(raw.decode("utf-8"))
     schema = load_schema_with_vault_override(vault, TEST_EXECUTION_SUMMARY_SCHEMA_PATH)
     validate_or_raise(
         payload,
         schema,
         context=f"test execution summary shard validation failed for {report_path(vault, path)}",
     )
-    return payload
+    return payload, hashlib.sha256(raw).hexdigest()
+
+
+def load_test_execution_summary(vault: Path, path_value: str | Path) -> dict[str, Any]:
+    return _read_summary_snapshot(vault, path_value)[0]
 
 
 @dataclass(frozen=True)
@@ -94,9 +97,10 @@ class AggregateRequest:
 
 def requested_aggregate_inputs(
     vault: Path, command: list[str], suite: str, *, timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
+    discover_plugins: bool = True,
 ) -> AggregateRequest:
     command = command or [sys.executable, "-m", "pytest"]
-    environment, paths = execution_environment_and_targets(vault, command, timeout_seconds=timeout_seconds)
+    environment, paths = execution_environment_and_targets(vault, command, timeout_seconds=timeout_seconds, discover_plugins=discover_plugins)
     limited_full_suite = suite.strip().lower().replace("_", "-") in FULL_SUITE_SCOPES and (
         environment["configured_selection"] or not _suite_coverage(suite=suite, command=command)["represents_full_suite"]
     )
@@ -114,6 +118,7 @@ def reusable_aggregate_summary_diagnostics(
     expected_toolchain: str | None = None,
     request: AggregateRequest | None = None,
     command: list[str] | None = None,
+    timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     path = Path(path_value)
     if not path.is_absolute():
@@ -145,7 +150,8 @@ def reusable_aggregate_summary_diagnostics(
         and collection_manifest_reference_is_rebindable(vault, digest)
     )
     if request is None:
-        request = requested_aggregate_inputs(vault, command or [], suite)
+        request = requested_aggregate_inputs(vault, command or [], suite, timeout_seconds=timeout_seconds,
+                                             discover_plugins=bool(existing["execution_environment"].get("collection_plugins_digest")))
     checks = {
         "artifact_kind": existing.get("artifact_kind") == "test_execution_summary",
         "status": existing.get("status") == "pass",
@@ -448,21 +454,20 @@ def aggregate_evidence_artifact_consistency(
     checks: list[dict[str, Any]] = []
     blockers: list[dict[str, Any]] = []
     for shard in shards:
-        if not shard.get("evidence_artifacts"):
-            continue
         if shard.get("shards"):
             for index, reference in enumerate(shard["shards"], start=1):
                 path = (vault / reference["path"]).resolve()
                 if path in ancestors:
                     raise ValueError("cyclic test execution summary shard reference")
-                if sha256_file(path) != shard.get("input_fingerprints", {}).get(f"shard_{index}"):
+                leaf, digest = _read_summary_snapshot(vault, path)
+                if digest != shard.get("input_fingerprints", {}).get(f"shard_{index}"):
                     raise ValueError("test execution summary shard changed since aggregation")
                 result = aggregate_evidence_artifact_consistency(
-                    vault, [load_test_execution_summary(vault, path)], ancestors=ancestors | {path},
+                    vault, [leaf], ancestors=ancestors | {path},
                 )
                 checks.extend(result["checks"])
                 blockers.extend(result["blockers"])
-        else:
+        elif shard.get("evidence_artifacts"):
             result = _evidence_artifact_consistency(
                 vault, counts=shard.get("counts", {}), evidence_artifacts=shard["evidence_artifacts"],
             )
@@ -494,7 +499,8 @@ def build_aggregate_report(
     policy, resolved_policy_path = load_policy(vault, policy_path)
     runtime_context = context or RuntimeContext.from_policy(policy)
     generated_at = runtime_context.isoformat_z()
-    shards = [load_test_execution_summary(vault, path) for path in shard_paths]
+    snapshots = [_read_summary_snapshot(vault, path) for path in shard_paths]
+    shards = [shard for shard, _ in snapshots]
     statuses = [str(shard.get("status", "fail")) for shard in shards]
     status = aggregate_status(statuses) if shards else "fail"
     if aggregate_shard_source_tree_status(vault, shards) != "pass":
@@ -548,7 +554,6 @@ def build_aggregate_report(
             "ops/scripts/test/test_execution_summary.py",
             "ops/scripts/core/command_runtime.py",
         ],
-        file_inputs={f"shard_{index}": path for index, path in enumerate(shard_paths, start=1)},
         text_inputs={
             "summary_mode": "aggregate",
             "suite": suite,
@@ -566,6 +571,9 @@ def build_aggregate_report(
             ),
         },
     )
+    envelope["input_fingerprints"].update({
+        f"shard_{index}": digest for index, (_, digest) in enumerate(snapshots, start=1)
+    })
     selections = {shard["input_fingerprints"].get("pytest_selection") for shard in shards}
     if len(selections) == 1 and (selection := selections.pop()):
         envelope["input_fingerprints"]["pytest_selection"] = selection

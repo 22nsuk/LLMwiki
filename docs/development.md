@@ -256,7 +256,11 @@ uses the execution's selectors and plugins and records pytest's final item IDs
 directly. Plugin fingerprints cover the registered module and package code,
 including fixture helpers in editable installations and namespace packages. They
 also hash installed code listed by the owning distribution, including sibling
-modules imported by single-file plugins.
+modules imported by single-file plugins. The execution also records module
+plugins registered during collection, including fixtures loaded by a test
+module's `pytest_plugins` declaration. When a run records these plugins, reuse
+repeats collection in the requested launcher to verify their code and distribution
+versions. Distributed workers must agree on that fingerprint.
 Launcher checks use the collection timeout and bind startup-hook arguments
 after parsing and the repository's `LLMWIKI_HYPOTHESIS_MAX_EXAMPLES` setting.
 For distributed runs the launcher starts the configured xdist workers, reads
@@ -265,9 +269,10 @@ items. The reported Python version and optimization level describe the workers.
 Reuse requires a complete, consistent set of worker observations from the local
 checkout. Worker configurations that require a proxy or synchronization into
 another checkout cannot certify reusable evidence. Direct and
-aggregate reuse also check explicit test files and directory targets using the
-launcher's effective `python_files` patterns after pytest expands nested
-`@argument-files`.
+aggregate reuse check directory targets against the launcher's Python test and
+doctest patterns, including `--doctest-glob` and `--doctest-modules`, after
+pytest expands nested `@argument-files`. Aggregation validates each shard and
+hashes the same bytes. Reuse verifies those hashes through nested aggregates.
 The fingerprint binds source-tree conftests by
 path and contents. Conftests registering hooks also retain their startup
 identity because their registration time can affect execution. Collection uses

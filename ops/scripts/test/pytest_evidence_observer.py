@@ -27,6 +27,9 @@ if TYPE_CHECKING:
     from xdist.workermanage import WorkerController
 
 
+_MODE = os.environ.get("LLMWIKI_PYTEST_OBSERVATION")
+
+
 def _write_observation(**fields: object) -> None:
     Path(__file__).with_suffix(".json").write_text(json.dumps(fields), encoding="utf-8")
 
@@ -95,7 +98,7 @@ def _plugin_code_digest(plugin: object, distributions: Sequence[metadata.Distrib
 
 
 def _plugin_inputs(
-    manager: pytest.PytestPluginManager, invocation_dir: Path,
+    manager: pytest.PytestPluginManager, invocation_dir: Path, *, exclude: set[object] | None = None,
 ) -> tuple[list[tuple], dict[str, str]]:
     # Pluggy records distribution metadata only for entry-point loading. The
     # same installed plugin may instead be imported by module name with -p.
@@ -104,6 +107,8 @@ def _plugin_inputs(
     inputs: list[tuple] = []
     scoped_conftests: dict[str, str] = {}
     for name, plugin in manager.list_name_plugin():
+        if exclude is not None and (plugin in exclude or plugin in manager._conftest_plugins):
+            continue
         if isinstance(plugin, ModuleType) and plugin in manager._conftest_plugins:
             path = Path(name)
             identity = _path_identity(path, invocation_dir)
@@ -134,19 +139,11 @@ _effective_args = pytest.StashKey[list[str]]()
 _debug_redirect = f"--debug={os.devnull}"
 
 
-@pytest.hookimpl(wrapper=True, tryfirst=True)
-def pytest_load_initial_conftests(early_config: pytest.Config, args: list[str]) -> Iterator[None]:
-    # Keep the live list until parsing finishes, including changes made by
-    # other wrappers as they unwind. Redirect pytest's parse-time debug writer.
-    early_config.stash[_effective_args] = args
-    yield
-    if early_config._parser.parse_known_args(args).debug:
-        position = args.index("--") if "--" in args else len(args)
-        args.insert(position, _debug_redirect)
-
-
 def _target_files(config: pytest.Config) -> list[str]:
-    patterns = config.getini("python_files")
+    python_patterns = config.getini("python_files")
+    doctest_patterns = (config.getoption("doctestglob") or ["test*.txt"]) if config.pluginmanager.hasplugin("doctest") else []
+    if getattr(config.option, "doctestmodules", False):
+        python_patterns = ["*.py"]
     paths: set[Path] = set()
     for selector in config.option.file_or_dir:
         filename = selector.split("::", 1)[0]
@@ -156,8 +153,10 @@ def _target_files(config: pytest.Config) -> list[str]:
         if path.is_file():
             paths.add(path)
         elif path.is_dir():
-            paths.update(candidate for candidate in path.rglob("*.py")
-                         if path_matches_patterns(candidate, patterns) and candidate.is_file())
+            for candidate in path.rglob("*"):
+                patterns = python_patterns if candidate.suffix == ".py" else doctest_patterns
+                if path_matches_patterns(candidate, patterns) and candidate.is_file():
+                    paths.add(candidate)
     return sorted(str(path) for path in paths)
 
 
@@ -245,19 +244,18 @@ def _isolate_outputs(config: pytest.Config) -> None:
         config._inicache["cache_dir"] = str(snapshot)
 
 
+_collection_digest = pytest.StashKey[str]()
+_collected_ids = pytest.StashKey[list[str]]()
+_startup_plugins = pytest.StashKey[set[object]]()
 _worker_inputs = pytest.StashKey[dict[str, dict[str, Any]]]()
-
-
-@pytest.hookimpl(optionalhook=True, wrapper=True)
-def pytest_xdist_setupnodes(config: pytest.Config, specs: Sequence[XSpec]) -> Iterator[None]:
-    yield
-    if _worker_inputs in config.stash and any(not spec.popen or spec.chdir or spec.via for spec in specs):
-        # xdist may rsync into another checkout when starting these transports.
-        raise pytest.UsageError("runtime verification requires workers in the local checkout")
 
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_testnodedown(node: WorkerController, error: object) -> None:
+    if _MODE != "runtime" and not error:
+        digest = node.workeroutput["collection_plugins_digest"]
+        if digest != node.config.stash.setdefault(_collection_digest, digest):
+            raise pytest.UsageError("workers registered different plugins during collection")
     if _worker_inputs in node.config.stash:
         if error or node.workeroutput.get("exitstatus") != 0:
             raise pytest.UsageError("xdist worker did not complete its runtime observation")
@@ -265,83 +263,150 @@ def pytest_testnodedown(node: WorkerController, error: object) -> None:
 
 
 def _worker_lifecycle(config: pytest.Config, session: pytest.Session) -> int:
-    # xdist owns startup, transport and shutdown. Skip collection entirely.
+    # xdist owns startup, transport and shutdown; the runtime probe assigns no items.
     config.hook.pytest_runtestloop(session=session)
     return 0
 
 
-def pytest_cmdline_main(config: pytest.Config) -> int | None:
-    if os.environ["LLMWIKI_PYTEST_OBSERVATION"] == "collection":
-        if not config.option.collectonly:
-            raise pytest.UsageError("the evidence observer requires --collect-only")
-        _isolate_outputs(config)
-        return None
-
-    runtime = _runtime_inputs(config)
-    distributed = getattr(config.option, "dist", "no") != "no" and config.option.tx
-    if hasattr(config, "workerinput"):
-        config.workeroutput["evidence_runtime"] = runtime
-        _isolate_outputs(config)
-        return wrap_session(config, _worker_lifecycle)
-    if distributed:
-        from xdist.workermanage import parse_tx_spec_config
-
-        if config.option.px:
-            raise pytest.UsageError("runtime verification cannot start proxy gateways")
-        expected = len(parse_tx_spec_config(config))
-        config.stash[_worker_inputs] = {}
-        _isolate_outputs(config)
-        status = wrap_session(config, _worker_lifecycle)
-        workers = config.stash[_worker_inputs]
-        if status or len(workers) != expected:
-            raise pytest.UsageError("incomplete xdist worker environment observations")
-        runtime["workers"] = workers
-    _write_observation(**runtime)
-    return 0
-
-
 @pytest.hookimpl(tryfirst=True)
-def pytest_configure(config: pytest.Config) -> None:
-    # xdist normally disables its distributed session during --collect-only.
-    # Bootstrap the requested workers, with a scheduler that sends no tests.
-    distributed = getattr(config.option, "dist", "no") != "no" and config.option.tx
-    if distributed or hasattr(config, "workerinput"):
-        config.option.collectonly = False
+def pytest_cmdline_main(config: pytest.Config) -> None:
+    if _MODE != "runtime":
+        config.stash[_startup_plugins] = config.pluginmanager.get_plugins()
 
 
-@pytest.hookimpl(optionalhook=True, tryfirst=True)
-def pytest_xdist_make_scheduler(config: pytest.Config) -> LoadScheduling:
-    from xdist.scheduler import LoadScheduling
-
-    if os.environ["LLMWIKI_PYTEST_OBSERVATION"] == "runtime":
-        class RuntimeScheduler(LoadScheduling):
-            @property
-            def tests_finished(self) -> bool:
-                # Shut down each worker as it becomes ready, without assigning items.
-                return True
-
-        return RuntimeScheduler(config)
-
-    class CollectionScheduler(LoadScheduling):
-        def schedule(self) -> None:
-            collections = iter(self.node2collection.values())
-            nodeids = next(collections)
-            if any(other != nodeids for other in collections):
-                raise pytest.UsageError("pytest workers collected different node IDs")
-            _write_observation(nodeids=sorted(nodeids))
-            # No pending items: xdist will shut down the workers normally.
-
-    return CollectionScheduler(config)
-
-
-@pytest.hookimpl(tryfirst=True)
-def pytest_runtest_protocol() -> None:
-    raise pytest.UsageError("the collection observer cannot run tests")
+def _collection_plugins_digest(config: pytest.Config) -> str:
+    plugins, _ = _plugin_inputs(config.pluginmanager, config.invocation_params.dir, exclude=config.stash[_startup_plugins])
+    return hashlib.sha256(json.dumps(plugins).encode()).hexdigest() if plugins else ""
 
 
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_collection_finish(session: pytest.Session) -> Iterator[None]:
     # Observe the selected items after the other collection hooks finish.
     yield
-    if not hasattr(session.config, "workerinput"):
-        _write_observation(nodeids=sorted(item.nodeid for item in session.items))
+    config = session.config
+    if _startup_plugins in config.stash:
+        digest = _collection_plugins_digest(config)
+        if hasattr(config, "workerinput"):
+            config.stash[_collection_digest] = digest
+            config.workeroutput["collection_plugins_digest"] = digest
+        elif not config.pluginmanager.hasplugin("dsession"):
+            config.stash[_collection_digest] = digest
+            if _MODE == "collection":
+                config.stash[_collected_ids] = sorted(item.nodeid for item in session.items)
+
+
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    config = session.config
+    if _collection_digest not in config.stash:
+        return
+    digest = config.stash[_collection_digest]
+    if (_MODE == "execution" and digest and not config.pluginmanager.hasplugin("dsession")
+            and _collection_plugins_digest(config) != digest):
+        raise pytest.UsageError("registered pytest plugins changed during execution")
+    if hasattr(config, "workerinput"):
+        return
+    if _MODE in {"execution", "plugins"}:
+        _write_observation(collection_plugins_digest=digest)
+    elif _MODE == "collection" and _collected_ids in config.stash:
+        _write_observation(nodeids=config.stash[_collected_ids], collection_plugins_digest=digest)
+
+
+def pytest_addhooks(pluginmanager: pytest.PytestPluginManager) -> None:
+    # The real run records collection inputs and keeps pytest's command,
+    # scheduler, output files and test protocol under their usual owners.
+    if _MODE != "execution":
+        pluginmanager.register(_ProbeHooks())
+
+
+class _ProbeHooks:
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_load_initial_conftests(self, early_config: pytest.Config, args: list[str]) -> Iterator[None]:
+        # Keep the live list until parsing finishes, including changes made by
+        # other wrappers as they unwind. Redirect pytest's parse-time debug writer.
+        early_config.stash[_effective_args] = args
+        yield
+        if early_config._parser.parse_known_args(args).debug:
+            position = args.index("--") if "--" in args else len(args)
+            args.insert(position, _debug_redirect)
+
+    @pytest.hookimpl(optionalhook=True, wrapper=True)
+    def pytest_xdist_setupnodes(self, config: pytest.Config, specs: Sequence[XSpec]) -> Iterator[None]:
+        yield
+        if _worker_inputs in config.stash and any(not spec.popen or spec.chdir or spec.via for spec in specs):
+            # xdist may rsync into another checkout when starting these transports.
+            raise pytest.UsageError("runtime verification requires workers in the local checkout")
+
+    def pytest_cmdline_main(self, config: pytest.Config) -> int | None:
+        if _MODE in {"collection", "plugins"}:
+            if _MODE == "collection" and not config.option.collectonly:
+                raise pytest.UsageError("the evidence observer requires --collect-only")
+            _isolate_outputs(config)
+            return None
+
+        runtime = _runtime_inputs(config)
+        distributed = getattr(config.option, "dist", "no") != "no" and config.option.tx
+        if hasattr(config, "workerinput"):
+            config.workeroutput["evidence_runtime"] = runtime
+            _isolate_outputs(config)
+            return wrap_session(config, _worker_lifecycle)
+        if distributed:
+            from xdist.workermanage import parse_tx_spec_config
+
+            if config.option.px:
+                raise pytest.UsageError("runtime verification cannot start proxy gateways")
+            expected = len(parse_tx_spec_config(config))
+            config.stash[_worker_inputs] = {}
+            _isolate_outputs(config)
+            status = wrap_session(config, _worker_lifecycle)
+            workers = config.stash[_worker_inputs]
+            if status or len(workers) != expected:
+                raise pytest.UsageError("incomplete xdist worker environment observations")
+            runtime["workers"] = workers
+        _write_observation(**runtime)
+        return 0
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_configure(self, config: pytest.Config) -> None:
+        # xdist normally disables its distributed session during --collect-only.
+        # Bootstrap the requested workers, with a scheduler that sends no tests.
+        distributed = getattr(config.option, "dist", "no") != "no" and config.option.tx
+        if distributed or hasattr(config, "workerinput"):
+            config.option.collectonly = False
+
+    @pytest.hookimpl(optionalhook=True, tryfirst=True)
+    def pytest_xdist_make_scheduler(self, config: pytest.Config) -> LoadScheduling:
+        from xdist.scheduler import LoadScheduling
+
+        if _MODE == "runtime":
+            class RuntimeScheduler(LoadScheduling):
+                @property
+                def tests_finished(self) -> bool:
+                    # Shut down each worker as it becomes ready, without assigning items.
+                    return True
+
+            return RuntimeScheduler(config)
+
+        class CollectionScheduler(LoadScheduling):
+            def schedule(self) -> None:
+                collections = iter(self.node2collection.values())
+                nodeids = next(collections)
+                if any(other != nodeids for other in collections):
+                    raise pytest.UsageError("pytest workers collected different node IDs")
+                config.stash[_collected_ids] = sorted(nodeids)
+                # No pending items: xdist will shut down the workers normally.
+
+        return CollectionScheduler(config)
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtestloop(self, session: pytest.Session) -> bool | None:
+        # Preserve execution-time collection semantics while verifying late plugins.
+        # In distributed mode the scheduler handles shutdown without assigning tests.
+        config = session.config
+        if (_MODE == "plugins" and not hasattr(config, "workerinput")
+                and not config.pluginmanager.hasplugin("dsession")):
+            return True
+        return None
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtest_protocol(self) -> None:
+        raise pytest.UsageError("the collection observer cannot run tests")

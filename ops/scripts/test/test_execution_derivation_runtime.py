@@ -157,6 +157,7 @@ def _collection_manifest_identity(
     """Keep a collection's recorded dependencies with every portable reference."""
     return {
         "toolchain_fingerprint": str(manifest["toolchain_fingerprint"]),
+        **({"collection_plugins_digest": digest} if (digest := manifest["input_fingerprints"].get("collection_plugins")) else {}),
         "manifest_schema": COLLECTION_MANIFEST_SCHEMA_PATH,
         "manifest_nodeids_sha256": str(manifest["nodeids_sha256"]),
         "source_tree_fingerprint": str(manifest["source_tree_fingerprint"]),

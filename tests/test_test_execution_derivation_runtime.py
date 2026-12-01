@@ -923,9 +923,8 @@ def test_native_derived_evidence_reuse_and_aggregation_lifecycle(
     assert stored.read_bytes() == original
     assert stored.stat().st_mtime_ns == original_mtime
     assert summary_main([*refresh_args, "--", *selected_command]) == (0 if independent else 1)
-    if not independent:
-        assert stored.read_bytes() == original
-        assert stored.stat().st_mtime_ns == original_mtime
+    assert stored.read_bytes() == original
+    assert stored.stat().st_mtime_ns == original_mtime
     for path in aggregate_paths:
         aggregate = tmp_path / path
         before = aggregate.read_bytes()

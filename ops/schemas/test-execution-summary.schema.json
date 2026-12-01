@@ -306,6 +306,7 @@
           "minLength": 1
         },
         "python_optimize": { "type": ["integer", "null"], "minimum": 0 },
+        "collection_plugins_digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "cache_dependent_selection": { "type": "boolean", "description": "The effective pytest selection depends on mutable last-failed or stepwise cache state." },
         "junit_legacy_bracket_paths": { "type": "boolean", "description": "The selected pytest JUnit writer treats the first bracket anywhere in a node ID as the parameter boundary." },
         "junit_prefix": { "type": "string", "description": "Effective pytest JUnit classname prefix for matching XML cases to collected node IDs." },
@@ -481,6 +482,7 @@
         "toolchain_fingerprint": { "type": "string", "pattern": "^[a-f0-9]{16}$" },
         "manifest_path": { "type": "string", "minLength": 1 },
         "manifest_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "collection_plugins_digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "manifest_schema": { "const": "ops/schemas/test-execution-collection-manifest.schema.json" },
         "manifest_nodeids_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "source_tree_fingerprint": { "type": "string", "minLength": 1 },

@@ -227,7 +227,7 @@ class _PytestRuntime(NamedTuple):
 
 
 def _observe_pytest(
-    vault: Path, launcher: list[str], args: list[str], mode: str, timeout_seconds: int,
+    vault: Path, launcher: list[str], args: list[str], mode: str, timeout_seconds: int, **run_options: Any,
 ) -> tuple[TimedProcessResult, dict[str, Any]]:
     with tempfile.TemporaryDirectory() as temp:
         plugin = Path(temp) / "_llmwiki_evidence_observer.py"
@@ -236,24 +236,39 @@ def _observe_pytest(
         if launcher[-2:] == ["-m", "pytest"]:
             # -I and -E ignore PYTHONPATH. Inject only the probe directory.
             bootstrap = "import sys, pytest; sys.path.insert(0, sys.argv.pop(1)); sys.exit(pytest.main())"
+            if mode == "execution":
+                bootstrap = ("import sys,runpy; sys.path.insert(0,sys.argv.pop(1)); "
+                             "runpy.run_module('pytest',run_name='__main__',alter_sys=True)")
             probe = [*launcher[:-2], "-c", bootstrap, temp]
         else:
             probe = launcher
             env["PYTHONPATH"] = os.pathsep.join(filter(None, (temp, env.get("PYTHONPATH"))))
         result = run_with_timeout([*probe, "-p", plugin.stem, *args], cwd=vault, env=env,
-                                  timeout_seconds=timeout_seconds)
+                                  timeout_seconds=timeout_seconds, **run_options)
         observation = plugin.with_suffix(".json")
-        if result.timed_out or result.returncode or not observation.exists():
+        if result.timed_out or not observation.exists():
             return result, {}
         return result, json.loads(observation.read_text(encoding="utf-8"))
 
 
+def execute_test_command(
+    command: list[str], *, cwd: Path, timeout_seconds: int, **run_options: Any,
+) -> tuple[TimedProcessResult, str]:
+    launcher = pytest_launcher(command)
+    if not launcher:
+        return run_with_timeout(command, cwd=cwd, timeout_seconds=timeout_seconds, **run_options), ""
+    result, observation = _observe_pytest(cwd, launcher, pytest_args(command), "execution", timeout_seconds, **run_options)
+    if result.returncode == 0 and "collection_plugins_digest" not in observation:
+        raise ValueError("pytest completed without a collection plugin observation")
+    return result, observation.get("collection_plugins_digest", "")
+
+
 def collect_pytest_ids(
     vault: Path, command: list[str], *, timeout_seconds: int,
-) -> tuple[TimedProcessResult, list[str] | None]:
+) -> tuple[TimedProcessResult, list[str] | None, str]:
     result, observation = _observe_pytest(vault, pytest_launcher(command), pytest_args(command),
                                           "collection", timeout_seconds)
-    return result, observation.get("nodeids")
+    return result, observation.get("nodeids"), observation.get("collection_plugins_digest", "")
 
 
 def _observed_runtime(vault: Path, observation: dict[str, Any]) -> _PytestRuntime:
@@ -291,8 +306,8 @@ def _observed_runtime(vault: Path, observation: dict[str, Any]) -> _PytestRuntim
 def _pytest_runtime(vault: Path, launcher: list[str], args: list[str], timeout_seconds: int) -> _PytestRuntime:
     if launcher:
         try:
-            _, observation = _observe_pytest(vault, launcher, args, "runtime", timeout_seconds)
-            if observation:
+            result, observation = _observe_pytest(vault, launcher, args, "runtime", timeout_seconds)
+            if not result.returncode and observation:
                 return _observed_runtime(vault, observation)
         except (OSError, ValueError):
             pass  # Unavailable launchers cannot authenticate past evidence.
@@ -395,11 +410,20 @@ def _toolchain_contract(python_version: str, pytest_version: str) -> dict[str, A
 
 def observe_execution_inputs(
     vault: Path, command: list[str], *, timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
+    discover_plugins: bool = False,
 ) -> tuple[dict[str, Any], tuple[str, ...] | None]:
     env_value = os.environ.get(PYTEST_PLUGIN_AUTOLOAD_ENV, "")
     command_executable = str(command[0]) if command else ""
     launcher = pytest_launcher(command)
     runtime = _pytest_runtime(vault, launcher, pytest_args(command), timeout_seconds)
+    plugin_digest = ""
+    if discover_plugins and runtime.options_digest:
+        check, observation = _observe_pytest(vault, launcher, pytest_args(command), "plugins", timeout_seconds)
+        # Exit 5 is a completed collection with zero selected items.
+        if check.returncode not in (0, 5) or "collection_plugins_digest" not in observation:
+            runtime = runtime._replace(options_digest="")
+        else:
+            plugin_digest = observation["collection_plugins_digest"]
     options = launcher[1:-2]
     options_hash = hashlib.sha256(json.dumps(options).encode()).hexdigest()
     outcome_settings = [runtime.options_digest, _outcome_options(command)]
@@ -408,6 +432,7 @@ def observe_execution_inputs(
         "python_options_sha256": options_hash,
         "python_optimize": runtime.optimize,
         "pytest_options_sha256": hashlib.sha256(json.dumps(outcome_settings).encode()).hexdigest() if runtime.options_digest else None,
+        **({"collection_plugins_digest": plugin_digest} if plugin_digest else {}),
         "cache_dependent_selection": runtime.cache_dependent_selection,
         "junit_prefix": runtime.junit_prefix,
         "junit_legacy_bracket_paths": runtime.junit_legacy_bracket_paths,
@@ -466,10 +491,12 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v12|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v13|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}"
            f"|legacy_bracket_paths={execution_environment.get('junit_legacy_bracket_paths')}"
            f"|junit_prefix={execution_environment.get('junit_prefix', '')}")
+    if digest := execution_environment.get("collection_plugins_digest"):
+        raw += f"|collection_plugins={digest}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
