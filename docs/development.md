@@ -246,10 +246,15 @@ The wrapped execution keeps the requested JUnit output; collect-only omits it.
 Collection and execution use the selected pytest launcher, including Python
 interpreter options such as `-O`. Summaries and collection manifests bind the
 Python and pytest versions, interpreter options, effective Python optimization
-level (including `PYTHONOPTIMIZE`), and effective plugin autoload setting.
-The launcher reads pytest configuration before loading conftests. It hashes
-configured `addopts`, `PYTEST_ADDOPTS`, and `PYTEST_PLUGINS` for evidence reuse.
-Collection retains the execution's autoload setting when overriding output options.
+level, Python warning options (including `PYTHONWARNINGS`), and the plugin
+autoload setting. The launcher fingerprints the discovered pytest config,
+configured `addopts`, `PYTEST_ADDOPTS`, and `PYTEST_PLUGINS`. Collection runs
+with the execution's selectors and plugins and records pytest's final item IDs
+directly. JUnit and log output files are reserved for execution.
+
+Subset derivation permits differences in positional test targets, marker and
+keyword expressions, deselection, and supported output options. Plugin,
+warning, and other execution options must agree with the parent run.
 Equivalent Python paths can reuse the same evidence. Regenerate collection
 manifests and summaries produced before this binding to use them for reuse,
 subset derivation, or trusted CI evidence.

@@ -260,6 +260,34 @@ def test_junit_authority_fails_closed_for_missing_duplicate_unmatched_or_malform
         )
 
 
+def test_derived_cli_rejects_outcome_changing_plugin_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
+    (tmp_path / "test_mode.py").write_text(
+        "def test_plugin(request): assert request.config.pluginmanager.hasplugin('xdist')\n"
+        "def test_other(): pass\n"
+    )
+    common = ["--vault", str(tmp_path), "--collect-nodeids"]
+    command = ["--", sys.executable, "-m", "pytest"]
+    full = "tmp/full.json"
+    manifest = "tmp/full.collection.json"
+    selected = "tmp/selected.json"
+    junit = "tmp/full.xml"
+    assert summary_main([*common, "--collection-only", "--out", manifest, *command]) == 0
+    assert summary_main([*common, "--collection-manifest", manifest, "--out", full, "--junit-xml-path", junit,
+                         *command, "--junitxml", junit]) == 0
+    subset = [*command, "-k", "test_plugin", "-p", "no:xdist"]
+    assert summary_main([*common, "--out", "tmp/direct.json", *subset]) == 1
+    assert summary_main([*common, "--collection-only", "--out", selected, *subset]) == 0
+    assert summary_main(["--vault", str(tmp_path), "--derive-subset-from-full", "--out", "tmp/derived.json",
+                      "--full-summary", full, "--full-collection-manifest", manifest,
+                      "--selection-manifest", selected, "--junit-xml-path", junit]) == 1
+    assert "selected collection toolchain_fingerprint mismatch" in capsys.readouterr().err
+    assert not (tmp_path / "tmp/derived.json").exists()
+
+
 def _derived_fixture(
     vault: Path,
     *,
@@ -338,7 +366,7 @@ def _derived_fixture(
     selected_manifest = build_collection_manifest(
         vault,
         suite="report-contract-summary",
-        semantic_command="-m pytest -m report_contract_core -p no:cacheprovider",
+        semantic_command="-m pytest -m report_contract_core",
         toolchain_fingerprint=full_summary["toolchain_fingerprint"],
         nodeids=[nodeids[0]],
         selection_kind="selector_subset",
@@ -856,7 +884,7 @@ def test_unbound_derived_collection_digest_requires_regeneration(
             "--vault", str(tmp_path), "--policy", policy_path, "--out", relative_path,
             "--suite", "report-contract-summary", "--collect-nodeids", "--reuse-only",
             "--refresh-revision-if-same-tree", "--",
-            sys.executable, "-m", "pytest", "-m", "report_contract_core", "-p", "no:cacheprovider",
+            sys.executable, "-m", "pytest", "-m", "report_contract_core",
         ])
     assert stored.read_bytes() == original
     assert stored.stat().st_mtime_ns == original_mtime
@@ -1111,8 +1139,6 @@ def test_direct_parity_is_exact_for_status_counts_nodeids_and_deselection(
         "pytest",
         "-m",
         "report_contract_core",
-        "-p",
-        "no:cacheprovider",
     ]
     direct = build_report(
         vault,

@@ -500,6 +500,67 @@ def test_console_probe_respects_noconftest(tmp_path: Path, monkeypatch: pytest.M
     assert summary_main([*args, "--reuse-only", *command]) == 0
 
 
+def test_warning_environment_invalidates_passing_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.delenv("PYTHONWARNINGS", raising=False)
+    (tmp_path / "test_warning.py").write_text(
+        "import warnings\ndef test_warning(): warnings.warn('review regression', UserWarning)\n"
+    )
+    args = ["--vault", str(tmp_path), "--collect-nodeids", "--out", "tmp/run.json"]
+    command = ["--", sys.executable, "-m", "pytest", "test_warning.py"]
+    assert summary_main([*args, *command]) == 0
+    out = tmp_path / "tmp/run.json"
+    passing = out.read_bytes()
+    monkeypatch.setenv("PYTHONWARNINGS", "error")
+    assert summary_main([*args, "--reuse-only", *command]) == 1
+    assert out.read_bytes() == passing
+    assert summary_main([*args, *command]) == 1
+    assert json.loads(out.read_bytes())["counts"]["failed"] == 1
+
+
+@pytest.mark.parametrize("source", ["ini", "environment", "override"])
+def test_manifest_selects_the_executed_nodeids_with_configured_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str,
+) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
+    (tmp_path / "test_mode.py").write_text(
+        "def pytest_generate_tests(metafunc):\n"
+        "    if 'mode' in metafunc.fixturenames:\n"
+        "        metafunc.parametrize('mode', [metafunc.config.pluginmanager.hasplugin('xdist')])\n"
+        "def test_first(mode): assert not mode\ndef test_second(): pass\n"
+    )
+    common = ["--vault", str(tmp_path), "--collect-nodeids"]
+    command = ["--", sys.executable, "-m", "pytest"]
+    options = "-p no:xdist -k first --junitxml=result.xml --log-file=run.log --debug=debug.log -vv"
+    if source == "ini":
+        (tmp_path / "pytest.ini").write_text(f"[pytest]\naddopts = {options}\n")
+    elif source == "environment":
+        monkeypatch.setenv("PYTEST_ADDOPTS", options)
+    else:
+        command.extend(["-o", f"addopts={options}"])
+    xml = tmp_path / "result.xml"
+    xml.write_bytes(b"previous evidence")
+    for log in ("run.log", "debug.log"):
+        (tmp_path / log).write_bytes(b"previous log")
+    cache_entry = tmp_path / ".pytest_cache/v/example"
+    cache_entry.parent.mkdir(parents=True)
+    cache_entry.write_bytes(b"previous cache")
+    command.append("--cache-clear")
+    manifest = "tmp/collection.json"
+    assert summary_main([*common, "--collection-only", "--out", manifest, *command]) == 0
+    collected = json.loads((tmp_path / manifest).read_bytes())
+    assert collected["nodeids"] == ["test_mode.py::test_first[False]"]
+    assert collected["selection_kind"] == "selector_subset"
+    assert xml.read_bytes() == b"previous evidence"
+    for log in ("run.log", "debug.log"):
+        assert (tmp_path / log).read_bytes() == b"previous log"
+    assert cache_entry.read_bytes() == b"previous cache"
+    assert summary_main([*common, "--collection-manifest", manifest, "--out", "tmp/run.json", *command]) == 0
+    assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["passed"] == 1
+    assert b'name="test_first[False]"' in xml.read_bytes()
+
+
 def test_manifest_reuse_requires_the_collecting_toolchain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seed_minimal_vault(tmp_path)
     test = tmp_path / "tests/test_env.py"
@@ -536,8 +597,8 @@ def test_collection_only_rejects_launcher_drift_before_writing_manifest(tmp_path
     with (
         patch("ops.scripts.test.test_execution_summary._toolchain_fingerprint",
               side_effect=["a" * 16, "b" * 16]),
-        patch("ops.scripts.test.test_execution_summary.run_with_timeout",
-              return_value=_result(returncode=0, stdout="tests/test_one.py::test_ok")),
+        patch("ops.scripts.test.test_execution_summary.collect_pytest_ids",
+              return_value=(_result(returncode=0), ["tests/test_one.py::test_ok"])),
         pytest.raises(ValueError, match="launcher changed during collection"),
     ):
         summary_main(["--vault", str(tmp_path), "--out", str(target), "--collection-only",
@@ -545,15 +606,17 @@ def test_collection_only_rejects_launcher_drift_before_writing_manifest(tmp_path
     assert target.read_bytes() == b"previous manifest"
 
 
-@pytest.mark.parametrize("version", [1, 2, 3])
+@pytest.mark.parametrize("version", [1, 2, 3, 4])
 def test_old_fingerprints_require_fresh_execution(tmp_path: Path, version: int) -> None:
     seed_minimal_vault(tmp_path)
     command = [sys.executable, "-m", "pytest"]
     report = build_report(tmp_path, command=command, suite="unit", duration_ms=1,
                           result=_result(returncode=0, stdout="1 passed"), context=_fixed_context())
     env = report["execution_environment"]
-    env.pop("pytest_options_sha256")
-    env["plugin_autoload_policy"].pop("disable_autoload_option")
+    env.pop("configured_selection")
+    if version < 4:
+        env.pop("pytest_options_sha256")
+        env["plugin_autoload_policy"].pop("disable_autoload_option")
     if version < 3:
         env.pop("python_optimize")
     versions = f"python={env['python_version']}|pytest={env['pytest_version']}"
@@ -561,6 +624,9 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, version: int) 
     if version == 1:
         env.pop("python_options_sha256")
         legacy = f"{versions}|{plugin}"
+    elif version == 4:
+        legacy = (f"pytest-launcher-v4|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
+                  f"|pytest_options={env['pytest_options_sha256']}|{plugin}")
     else:
         prefix = "pytest-launcher-v2" if version == 2 else f"pytest-launcher-v3|optimize={env['python_optimize']}"
         legacy = f"{prefix}|{versions}|options={env['python_options_sha256']}|{plugin}"
@@ -1017,12 +1083,12 @@ def test_collection_preserves_its_original_policy_snapshot(tmp_path: Path, write
     local = tmp_path / "ops/policies/wiki-maintainer-policy.local.yaml"
     command = [sys.executable, "-m", "pytest"]
 
-    def collect_with_policy_change(*args: Any, **kwargs: Any) -> TimedProcessResult:
+    def collect_with_policy_change(*args: Any, **kwargs: Any) -> tuple[TimedProcessResult, list[str]]:
         local.write_text("schema_version: 1\noverrides: {}\n", encoding="utf-8")
-        return _result(returncode=0, stdout="tests/test_sample.py::test_ok\n")
+        return _result(returncode=0), ["tests/test_sample.py::test_ok"]
 
     output = "ops/reports/changing-collection.json"
-    with patch("ops.scripts.test.test_execution_summary.run_with_timeout", side_effect=collect_with_policy_change):
+    with patch("ops.scripts.test.test_execution_summary.collect_pytest_ids", side_effect=collect_with_policy_change):
         if write_manifest:
             with pytest.raises(ValueError, match="policy changed during collection"):
                 collect_pytest_nodeid_digest(
@@ -1210,20 +1276,20 @@ def test_changed_collection_policy_blocks_command_start(tmp_path: Path) -> None:
     seed_minimal_vault(tmp_path)
     output = tmp_path / "ops/reports/blocked-summary.json"
 
-    def collect_with_changed_policy(*args: Any, **kwargs: Any) -> TimedProcessResult:
+    def collect_with_changed_policy(*args: Any, **kwargs: Any) -> tuple[TimedProcessResult, list[str]]:
         (tmp_path / "ops/policies/wiki-maintainer-policy.local.yaml").write_text(
             "schema_version: 1\noverrides: {}\n", encoding="utf-8",
         )
-        return _result(returncode=0, stdout="tests/test_sample.py::test_ok\n")
+        return _result(returncode=0), ["tests/test_sample.py::test_ok"]
 
-    with patch("ops.scripts.test.test_execution_summary.run_with_timeout", side_effect=collect_with_changed_policy) as run:
+    with patch("ops.scripts.test.test_execution_summary.collect_pytest_ids", side_effect=collect_with_changed_policy) as run:
         with pytest.raises(ValueError, match="local corpus policy drift"):
             summary_main([
                 "--vault", str(tmp_path), "--suite", "unit", "--collect-nodeids",
                 "--out", str(output), "--", sys.executable, "-m", "pytest",
             ])
         assert run.call_count == 1  # Collection ran; the test command never started.
-        assert "--collect-only" in run.call_args.args[0]
+        assert "--collect-only" in run.call_args.args[1]
     assert not output.exists()
 
 
@@ -1993,14 +2059,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
             )
 
             with patch(
-                "ops.scripts.test.test_execution_summary.run_with_timeout",
-                return_value=_result(
-                    returncode=0,
-                    stdout=(
-                        "tests/test_collect_sample.py::test_one\n"
-                        "tests/test_collect_sample.py::test_two\n"
-                    ),
-                ),
+                "ops.scripts.test.test_execution_summary.collect_pytest_ids",
+                return_value=(_result(returncode=0), ["tests/test_collect_sample.py::test_one", "tests/test_collect_sample.py::test_two"]),
             ) as run, patch(
                 "ops.scripts.test.test_execution_summary.time.monotonic",
                 side_effect=[10.0, 10.25],
@@ -2024,14 +2084,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
             vault.mkdir()
 
             with patch(
-                "ops.scripts.test.test_execution_summary.run_with_timeout",
-                return_value=_result(
-                    returncode=0,
-                    stdout=(
-                        "tests/test_alpha.py::test_one\n"
-                        "tests/test_beta.py::test_two\n"
-                    ),
-                ),
+                "ops.scripts.test.test_execution_summary.collect_pytest_ids",
+                return_value=(_result(returncode=0), ["tests/test_alpha.py::test_one", "tests/test_beta.py::test_two"]),
             ) as run:
                 digest = collect_pytest_nodeid_digest(
                     vault,
@@ -2129,11 +2183,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
             )
 
             with patch(
-                "ops.scripts.test.test_execution_summary.run_with_timeout",
-                return_value=_result(
-                    returncode=0,
-                    stdout="tests/test_collect_sample.py::test_one\n",
-                ),
+                "ops.scripts.test.test_execution_summary.collect_pytest_ids",
+                return_value=(_result(returncode=0), ["tests/test_collect_sample.py::test_one"]),
             ) as run:
                 digest = collect_pytest_nodeid_digest(
                     vault,

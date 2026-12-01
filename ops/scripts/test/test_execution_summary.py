@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shlex
 import sys
 import time
@@ -52,6 +51,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         build_execution_environment,
         classify_interpreter_path,
         classify_status,
+        collect_pytest_ids,
         collection_semantic_command_text as _collection_semantic_command_text,
         display_command as _display_command,
         parse_pytest_counts,
@@ -112,11 +112,9 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         apply_toolchain_contract_to_coverage as _apply_toolchain_contract_to_coverage,
         pytest_args as _pytest_args,
         pytest_collect_modifiers as _pytest_collect_modifiers,
-        pytest_collection_args,
         pytest_collection_filter_args as _pytest_collection_filter_args,
         pytest_deselected_nodeids as _pytest_deselected_nodeids,
         pytest_selector_args as _pytest_selector_args,
-        pytest_uses_selection_cache,
         suite_coverage as _suite_coverage,
         suite_scope_for_key as _suite_scope_for_key,
         without_full_suite_coverage,
@@ -158,6 +156,7 @@ else:
         build_execution_environment,
         classify_interpreter_path,
         classify_status,
+        collect_pytest_ids,
         collection_semantic_command_text as _collection_semantic_command_text,
         display_command as _display_command,
         parse_pytest_counts,
@@ -218,11 +217,9 @@ else:
         apply_toolchain_contract_to_coverage as _apply_toolchain_contract_to_coverage,
         pytest_args as _pytest_args,
         pytest_collect_modifiers as _pytest_collect_modifiers,
-        pytest_collection_args,
         pytest_collection_filter_args as _pytest_collection_filter_args,
         pytest_deselected_nodeids as _pytest_deselected_nodeids,
         pytest_selector_args as _pytest_selector_args,
-        pytest_uses_selection_cache,
         suite_coverage as _suite_coverage,
         suite_scope_for_key as _suite_scope_for_key,
         without_full_suite_coverage,
@@ -355,14 +352,6 @@ def build_test_target_fingerprints(vault: Path, target_paths: list[str]) -> list
     return fingerprints
 
 
-def _collect_nodeids(stdout: str) -> list[str]:
-    return sorted(
-        line.strip()
-        for line in stdout.splitlines()
-        if line.strip() and ".py::" in line and not line.lstrip().startswith("=")
-    )
-
-
 def _test_policy_dependency(
     vault: Path, fingerprints: dict[str, str], digest: dict[str, Any] | None,
 ) -> str:
@@ -430,41 +419,20 @@ def collect_pytest_nodeid_digest(
     collection_toolchain = _toolchain_fingerprint(environment)
     if collection_toolchain == "unavailable":
         raise ValueError("cannot verify pytest launcher for collection")
-    # Clearing ini addopts for stable nodeid output must preserve the observed
-    # autoload setting without changing the environment visible to tests.
-    autoload_flag = environment["plugin_autoload_policy"]["disable_autoload_option"]
-    collect_command = [
-        *launcher,
-        *(["--disable-plugin-autoload"] if autoload_flag else []),
-        "-o",
-        "addopts=",
-        "--collect-only",
-        "-q",
-        *([] if pytest_uses_selection_cache(command) else ["-p", "no:cacheprovider"]),
-        "--capture=no",
-        *pytest_collection_args(command),
-    ]
-    collect_env = dict(os.environ)
-    collect_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    collect_command = [*launcher, "--collect-only", *command[len(launcher):]]
     started_at = time.monotonic()
-    result = run_with_timeout(
-        collect_command,
-        cwd=vault,
-        timeout_seconds=timeout_seconds,
-        env=collect_env,
-    )
+    result, nodeids = collect_pytest_ids(vault, collect_command, timeout_seconds=timeout_seconds)
     elapsed_ms = max(0, round((time.monotonic() - started_at) * 1000))
     command_text = _display_command(vault, collect_command)
-    if result.returncode != 0 or result.timed_out:
+    if result.returncode != 0 or result.timed_out or nodeids is None:
         return {
             "status": "failed",
             "command": command_text,
             "nodeid_count": 0,
             "sha256": "",
-            "reason": result.termination_reason,
+            "reason": result.termination_reason if result.returncode or result.timed_out else "missing collection observation",
             "duration_ms": elapsed_ms,
         }
-    nodeids = _collect_nodeids(result.stdout)
     digest_input = "\n".join(nodeids)
     if digest_input:
         digest_input = f"{digest_input}\n"
@@ -489,7 +457,7 @@ def collect_pytest_nodeid_digest(
             nodeids=nodeids,
             selection_kind=(
                 "selector_subset"
-                if not _suite_coverage(suite="full", command=command)["represents_full_suite"]
+                if environment["configured_selection"] or not _suite_coverage(suite="full", command=command)["represents_full_suite"]
                 else "full_suite"
             ),
             policy_path=policy_path,
@@ -635,6 +603,8 @@ def _test_execution_observations(
         _suite_coverage(suite=request.suite, command=request.command),
         execution_environment,
     )
+    if coverage["represents_full_suite"] and execution_environment.get("configured_selection"):
+        coverage = without_full_suite_coverage(coverage, "configured pytest options limit full-suite evidence")
     failures = execution_evidence_failures(collect_nodeid_digest, nodeid_outcome_consistency, evidence_artifact_consistency)
     status = classify_status(request.result, counts)
     if failures or (pytest_marker_deselected_count and coverage["represents_full_suite"]):

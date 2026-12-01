@@ -306,6 +306,7 @@
           "minLength": 1
         },
         "python_optimize": { "type": ["integer", "null"], "minimum": 0 },
+        "configured_selection": { "type": "boolean", "description": "Configured or environment addopts limit collection or prevent full-suite proof." },
         "pytest_options_sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
         "python_options_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "plugin_autoload_policy": {
