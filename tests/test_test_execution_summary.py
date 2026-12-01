@@ -803,15 +803,22 @@ def test_startup_hook_selection_binds_full_suite_and_reuse(tmp_path: Path, monke
     assert json.loads((tmp_path / shard).read_bytes())["counts"]["failed"] == 1
 
 
-def test_partial_aggregate_rechecks_selected_directory_contents(tmp_path: Path) -> None:
+@pytest.mark.parametrize("argfile", [False, True])
+def test_partial_aggregate_rechecks_selected_directory_contents(tmp_path: Path, argfile: bool) -> None:
     seed_minimal_vault(tmp_path)
     target = tmp_path / "tmp/cases/test_local.py"
     target.parent.mkdir(parents=True)
     target.write_text("def test_local(): pass\n")
-    command = ["--", sys.executable, "-m", "pytest", "tmp/cases"]
+    selector = "tmp/cases"
+    if argfile:
+        (tmp_path / "inner.args").write_text("-q\ntmp/cases\n")
+        (tmp_path / "outer.args").write_text("@inner.args\n")
+        selector = "@outer.args"
+    command = ["--", sys.executable, "-m", "pytest", selector]
     args = ["--vault", str(tmp_path), "--suite", "fast"]
     shard, aggregate = "tmp/shard.json", "tmp/aggregate.json"
     assert summary_main([*args, "--out", shard, *command]) == 0
+    assert [item["path"] for item in json.loads((tmp_path / shard).read_bytes())["test_target_fingerprints"]] == ["tmp/cases/test_local.py"]
     build = [*args, "--aggregate-from", shard, "--out", aggregate]
     assert summary_main([*build, *command]) == 0
     reuse = [*args, "--aggregate", "--reuse-only", "--out", aggregate, *command]
@@ -822,8 +829,10 @@ def test_partial_aggregate_rechecks_selected_directory_contents(tmp_path: Path) 
     new_file.unlink()
     target.write_text("def test_local(): assert False\n")
     assert summary_main(reuse) == 1
+    assert summary_main([*args, "--out", shard, "--reuse-only", *command]) == 1
     assert summary_main([*build, *command]) == 1
     assert summary_main(build) == 1
+    assert summary_main([*args, "--out", shard, *command]) == 1
 
 
 def test_namespace_plugin_sibling_invalidates_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -846,6 +855,101 @@ def test_namespace_plugin_sibling_invalidates_reuse(tmp_path: Path, monkeypatch:
     helper.write_text("flag = False\n")
     assert summary_main([*args, "--reuse-only", *command]) == 1
     assert summary_main([*args, *command]) == 1
+
+
+def test_hypothesis_budget_invalidates_passing_summary_and_aggregate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTHONPATH", str(REPO_ROOT))
+    monkeypatch.setenv("LLMWIKI_MAKE_PYTEST_ENTRYPOINT", "1")
+    monkeypatch.setenv("LLMWIKI_HYPOTHESIS_MAX_EXAMPLES", "1")
+    (tmp_path / "conftest.py").write_text("from tests.conftest import pytest_configure\n")
+    (tmp_path / "test_budget.py").write_text(
+        "from hypothesis import given, strategies as st\n"
+        "@given(st.booleans())\ndef test_budget(flag): assert not flag\n"
+    )
+    args = ["--vault", str(tmp_path), "--suite", "full", "--collect-nodeids"]
+    shard, aggregate = "tmp/shard.json", "tmp/aggregate.json"
+    command = ["--", sys.executable, "-m", "pytest"]
+    assert summary_main([*args, "--out", shard, *command]) == 0
+    assert summary_main([*args, "--out", aggregate, "--aggregate-from", shard, *command]) == 0
+    reuse = [*args, "--out", shard, "--reuse-only", *command]
+    assert summary_main(reuse) == 0
+    monkeypatch.setenv("LLMWIKI_HYPOTHESIS_MAX_EXAMPLES", "100")
+    assert summary_main(reuse) == 1
+    assert summary_main([*args, "--out", aggregate, "--aggregate", "--reuse-only", *command]) == 1
+    assert summary_main([*args, "--out", shard, *command]) == 1
+    assert json.loads((tmp_path / shard).read_bytes())["counts"]["failed"] == 1
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_disabled_conftest_cannot_certify_full_suite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, configured: bool) -> None:
+    seed_minimal_vault(tmp_path)
+    (tmp_path / "conftest.py").write_text(
+        "def pytest_generate_tests(metafunc): metafunc.parametrize('value', [0, 1], indirect=True)\n"
+    )
+    (tmp_path / "test_value.py").write_text(
+        "import pytest\n@pytest.fixture\ndef value(request): return getattr(request, 'param', 0)\n"
+        "def test_value(value): assert value == 0\n"
+    )
+    args = ["--vault", str(tmp_path), "--suite", "full", "--collect-nodeids"]
+    command = ["--", sys.executable, "-m", "pytest"]
+    manifest, shard, junit = "tmp/manifest.json", "tmp/shard.json", "tmp/run.xml"
+    assert summary_main([*args, "--out", shard, *command]) == 1
+    assert json.loads((tmp_path / shard).read_bytes())["counts"]["failed"] == 1
+    if configured:
+        monkeypatch.setenv("PYTEST_ADDOPTS", "--noconftest")
+    else:
+        command.append("--noconftest")
+    assert summary_main([*args, "--collection-only", "--out", manifest, *command]) == 0
+    assert json.loads((tmp_path / manifest).read_bytes())["selection_kind"] == "selector_subset"
+    assert summary_main([*args, "--out", shard, "--collection-manifest", manifest,
+                         "--junit-xml-path", junit, *command, "--junitxml", junit]) == 0
+    assert not json.loads((tmp_path / shard).read_bytes())["represents_full_suite"]
+    assert summary_main(["--vault", str(tmp_path), "--validate-full-suite-sidecars", "--full-summary", shard,
+                         "--full-collection-manifest", manifest, "--junit-xml-path", junit]) == 1
+
+
+def test_xdist_reports_worker_optimization(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.delenv("PYTHONOPTIMIZE", raising=False)
+    (tmp_path / "tmp").mkdir(exist_ok=True)
+    (tmp_path / "test_flags.py").write_text(
+        "import sys\nfrom pathlib import Path\nwith Path('tmp/imports').open('a') as f: f.write('imported\\n')\ndef test_flags(): Path('tmp/opt').write_text(str(sys.flags.optimize))\n"
+    )
+    args = ["--vault", str(tmp_path), "--suite", "full", "--collect-nodeids", "--out", "tmp/shard.json"]
+    command = ["--", sys.executable, "-O", "-m", "pytest", "-p", "xdist.plugin", "-n", "1"]
+    assert summary_main([*args, *command]) == 0
+    assert (tmp_path / "tmp/opt").read_text() == "0"
+    report = json.loads((tmp_path / "tmp/shard.json").read_bytes())
+    assert report["represents_full_suite"] and report["execution_environment"]["python_optimize"] == 0
+    imported = (tmp_path / "tmp/imports").read_bytes()
+    (tmp_path / "tmp/opt").unlink()
+    assert summary_main([*args, "--reuse-only", *command]) == 0
+    assert (tmp_path / "tmp/imports").read_bytes() == imported
+    assert not (tmp_path / "tmp/opt").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses a POSIX worker interpreter wrapper")
+def test_xdist_worker_launcher_change_invalidates_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.setenv("TEST_PYTHON", sys.executable)
+    monkeypatch.delenv("PYTHONOPTIMIZE", raising=False)
+    (tmp_path / "test_flags.py").write_text("import sys\ndef test_flags(): assert sys.flags.optimize == 0\n")
+    wrapper = tmp_path / "tmp/worker-python"
+    wrapper.parent.mkdir(exist_ok=True)
+    wrapper.write_text('#!/bin/sh\nexec "$TEST_PYTHON" "$@"\n')
+    wrapper.chmod(0o755)
+    args = ["--vault", str(tmp_path), "--out", "tmp/shard.json"]
+    command = ["--", sys.executable, "-m", "pytest", "-p", "xdist.plugin", "--dist=load", "--tx=popen//python=tmp/worker-python"]
+    assert summary_main([*args, *command]) == 0
+    assert summary_main([*args, "--reuse-only", *command]) == 0
+    wrapper.write_text('#!/bin/sh\nexec "$TEST_PYTHON" -O "$@"\n')
+    assert summary_main([*args, "--reuse-only", *command]) == 1
+    assert summary_main([*args, *command]) == 1
+    report = json.loads((tmp_path / "tmp/shard.json").read_bytes())
+    assert report["counts"]["failed"] == 1 and report["execution_environment"]["python_optimize"] == 1
 
 
 def test_xdist_resolved_worker_count_binds_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1041,7 +1145,7 @@ def test_collection_only_rejects_launcher_drift_before_writing_manifest(tmp_path
     assert target.read_bytes() == b"previous manifest"
 
 
-@pytest.mark.parametrize("version", range(1, 10))
+@pytest.mark.parametrize("version", range(1, 11))
 def test_old_fingerprints_require_fresh_execution(tmp_path: Path, version: int) -> None:
     seed_minimal_vault(tmp_path)
     command = [sys.executable, "-m", "pytest"]
@@ -1065,6 +1169,8 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, version: int) 
     else:
         prefix = "pytest-launcher-v2" if version == 2 else f"pytest-launcher-v3|optimize={env['python_optimize']}"
         legacy = f"{prefix}|{versions}|options={env['python_options_sha256']}|{plugin}"
+    if version == 10:
+        legacy += f"|legacy_bracket_paths={env['junit_legacy_bracket_paths']}"
     if version >= 8:
         legacy += f"|junit_prefix={env['junit_prefix']}"
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]

@@ -10,17 +10,20 @@ import pkgutil
 import platform
 import shutil
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from _pytest.junitxml import mangle_test_address
+from _pytest.main import wrap_session
 
 if TYPE_CHECKING:
+    from execnet import XSpec
     from xdist.scheduler import LoadScheduling
+    from xdist.workermanage import WorkerController
 
 
 def _write_observation(**fields: object) -> None:
@@ -134,7 +137,7 @@ def pytest_load_initial_conftests(early_config: pytest.Config, args: list[str]) 
         args.insert(position, _debug_redirect)
 
 
-def _record_runtime(config: pytest.Config) -> None:
+def _runtime_inputs(config: pytest.Config) -> dict[str, Any]:
     options = config.option
     args = [arg for arg in config.stash[_effective_args] if arg is not _debug_redirect]
     invocation = config.invocation_params.args
@@ -154,21 +157,29 @@ def _record_runtime(config: pytest.Config) -> None:
     config_digest = hashlib.sha256(config_file.read_bytes()).hexdigest() if config_file else None
     invocation_dir = config.invocation_params.dir
     plugins, scoped_conftests = _plugin_inputs(config.pluginmanager, invocation_dir)
-    settings = [sys.warnoptions, configured_before, configured_after, os.getenv("PYTEST_ADDOPTS", ""), os.getenv("PYTEST_PLUGINS", ""),
+    # execnet starts a separate Python command. Bind the worker's actual
+    # interpreter options, including flags supplied by an executable wrapper.
+    worker_argv = sys.orig_argv[1:] if hasattr(config, "workerinput") else []
+    settings = [tuple(sys.flags), sys._xoptions, worker_argv, sys.warnoptions, configured_before, configured_after, os.getenv("PYTEST_ADDOPTS", ""), os.getenv("PYTEST_PLUGINS", ""),
                 config_digest, _path_identity(config_file, invocation_dir) if config_file else None,
                 _path_identity(config.rootpath, invocation_dir), options.plugins,
                 plugins, _argument_file_inputs(args), getattr(options, "numprocesses", None),
-                getattr(options, "tx", None)]
-    _write_observation(
-        python_version=platform.python_version(), pytest_version=pytest.__version__,
-        optimize=sys.flags.optimize, autoload_disabled=disabled, disable_autoload_option=option,
-        options_digest=hashlib.sha256(json.dumps(settings).encode()).hexdigest(),
-        cache_dependent_selection=any(getattr(options, key, False)
+                getattr(options, "tx", None), os.getenv("LLMWIKI_HYPOTHESIS_MAX_EXAMPLES")]
+    return {
+        "python_version": platform.python_version(),
+        "pytest_version": pytest.__version__,
+        "optimize": sys.flags.optimize,
+        "autoload_disabled": disabled,
+        "disable_autoload_option": option,
+        "options_digest": hashlib.sha256(json.dumps(settings).encode()).hexdigest(),
+        "cache_dependent_selection": any(getattr(options, key, False)
                                       for key in ("lf", "stepwise", "stepwise_skip", "stepwise_reset")),
-        scoped_conftests=scoped_conftests, configured_args=configured_before + configured_after,
-        junit_prefix=getattr(options, "junitprefix", None) or "",
-        junit_legacy_bracket_paths=len(mangle_test_address("[dir]/test_a.py::test_a")) == 1,
-    )
+        "selectors": options.file_or_dir,
+        "scoped_conftests": scoped_conftests,
+        "configured_args": configured_before + configured_after,
+        "junit_prefix": getattr(options, "junitprefix", None) or "",
+        "junit_legacy_bracket_paths": len(mangle_test_address("[dir]/test_a.py::test_a")) == 1,
+    }
 
 
 def _snapshot_cache(cache: Path, snapshot: Path) -> None:
@@ -194,16 +205,7 @@ def _snapshot_cache(cache: Path, snapshot: Path) -> None:
             shutil.copytree(cache / prefix, snapshot / prefix, copy_function=copy_file)
 
 
-def pytest_cmdline_main(config: pytest.Config) -> int | None:
-    # xdist's tryfirst hook has resolved auto/logical worker counts and tx.
-    # Return before the default implementation configures writers or runs tests.
-    if os.environ["LLMWIKI_PYTEST_OBSERVATION"] == "runtime":
-        _record_runtime(config)
-        return 0
-    # Configuration and plugin discovery are complete. Suppress the output
-    # writers before pytest_configure opens them, including paths from addopts.
-    if not config.option.collectonly:
-        raise pytest.UsageError("the evidence observer requires --collect-only")
+def _isolate_outputs(config: pytest.Config) -> None:
     config.option.xmlpath = None
     config.option.log_file = os.devnull
     private = Path(__file__).parent / str(os.getpid())
@@ -215,7 +217,61 @@ def pytest_cmdline_main(config: pytest.Config) -> int | None:
         if not config.option.cacheclear:
             _snapshot_cache(cache.resolve(), snapshot)
         config._inicache["cache_dir"] = str(snapshot)
-    return None
+
+
+_worker_inputs = pytest.StashKey[dict[str, dict[str, Any]]]()
+
+
+@pytest.hookimpl(optionalhook=True, wrapper=True)
+def pytest_xdist_setupnodes(config: pytest.Config, specs: Sequence[XSpec]) -> Iterator[None]:
+    yield
+    if _worker_inputs in config.stash and any(not spec.popen or spec.chdir or spec.via for spec in specs):
+        # xdist may rsync into another checkout when starting these transports.
+        raise pytest.UsageError("runtime verification requires workers in the local checkout")
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node: WorkerController, error: object) -> None:
+    if _worker_inputs in node.config.stash:
+        if error or node.workeroutput.get("exitstatus") != 0:
+            raise pytest.UsageError("xdist worker did not complete its runtime observation")
+        node.config.stash[_worker_inputs][node.gateway.id] = node.workeroutput["evidence_runtime"]
+
+
+def _worker_lifecycle(config: pytest.Config, session: pytest.Session) -> int:
+    # xdist owns startup, transport and shutdown. Skip collection entirely.
+    config.hook.pytest_runtestloop(session=session)
+    return 0
+
+
+def pytest_cmdline_main(config: pytest.Config) -> int | None:
+    if os.environ["LLMWIKI_PYTEST_OBSERVATION"] == "collection":
+        if not config.option.collectonly:
+            raise pytest.UsageError("the evidence observer requires --collect-only")
+        _isolate_outputs(config)
+        return None
+
+    runtime = _runtime_inputs(config)
+    distributed = getattr(config.option, "dist", "no") != "no" and config.option.tx
+    if hasattr(config, "workerinput"):
+        config.workeroutput["evidence_runtime"] = runtime
+        _isolate_outputs(config)
+        return wrap_session(config, _worker_lifecycle)
+    if distributed:
+        from xdist.workermanage import parse_tx_spec_config
+
+        if config.option.px:
+            raise pytest.UsageError("runtime verification cannot start proxy gateways")
+        expected = len(parse_tx_spec_config(config))
+        config.stash[_worker_inputs] = {}
+        _isolate_outputs(config)
+        status = wrap_session(config, _worker_lifecycle)
+        workers = config.stash[_worker_inputs]
+        if status or len(workers) != expected:
+            raise pytest.UsageError("incomplete xdist worker environment observations")
+        runtime["workers"] = workers
+    _write_observation(**runtime)
+    return 0
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -230,6 +286,15 @@ def pytest_configure(config: pytest.Config) -> None:
 @pytest.hookimpl(optionalhook=True, tryfirst=True)
 def pytest_xdist_make_scheduler(config: pytest.Config) -> LoadScheduling:
     from xdist.scheduler import LoadScheduling
+
+    if os.environ["LLMWIKI_PYTEST_OBSERVATION"] == "runtime":
+        class RuntimeScheduler(LoadScheduling):
+            @property
+            def tests_finished(self) -> bool:
+                # Shut down each worker as it becomes ready, without assigning items.
+                return True
+
+        return RuntimeScheduler(config)
 
     class CollectionScheduler(LoadScheduling):
         def schedule(self) -> None:

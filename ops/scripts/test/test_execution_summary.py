@@ -9,9 +9,12 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
+
+if TYPE_CHECKING:
+    from ops.scripts.test.test_execution_aggregate_runtime import AggregateRequest
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -55,6 +58,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         collect_pytest_ids,
         collection_semantic_command_text as _collection_semantic_command_text,
         display_command as _display_command,
+        observe_execution_inputs,
         parse_pytest_counts,
         pytest_launcher,
         pytest_selection_identity,
@@ -163,6 +167,7 @@ else:
         collect_pytest_ids,
         collection_semantic_command_text as _collection_semantic_command_text,
         display_command as _display_command,
+        observe_execution_inputs,
         parse_pytest_counts,
         pytest_launcher,
         pytest_selection_identity,
@@ -332,10 +337,10 @@ def _pytest_file_candidates(path: Path) -> list[Path]:
     return sorted({candidate.resolve() for candidate in candidates if candidate.is_file()})
 
 
-def resolve_pytest_target_paths(vault: Path, command: list[str]) -> list[str]:
+def _paths_for_selectors(vault: Path, selectors: tuple[str, ...] | list[str]) -> list[str]:
     target_paths: list[str] = []
     seen: set[str] = set()
-    for selector in _pytest_selector_args(command):
+    for selector in selectors:
         path_selector = selector.split("::", 1)[0]
         if not path_selector:
             continue
@@ -348,6 +353,21 @@ def resolve_pytest_target_paths(vault: Path, command: list[str]) -> list[str]:
                 seen.add(rel_path)
                 target_paths.append(rel_path)
     return sorted(target_paths)
+
+
+def execution_environment_and_targets(
+    vault: Path, command: list[str], *, timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
+) -> tuple[dict[str, Any], list[str]]:
+    environment, selectors = observe_execution_inputs(vault, command, timeout_seconds=timeout_seconds)
+    # Even an unavailable launcher can produce diagnostics for literal targets.
+    effective = _pytest_selector_args(command) if selectors is None else selectors
+    return environment, _paths_for_selectors(vault, effective)
+
+
+def resolve_pytest_target_paths(vault: Path, command: list[str]) -> list[str]:
+    if any(arg.startswith("@") for arg in _pytest_args(command)):
+        return execution_environment_and_targets(vault, command)[1]
+    return _paths_for_selectors(vault, _pytest_selector_args(command))
 
 
 def build_test_target_fingerprints(vault: Path, target_paths: list[str]) -> list[dict[str, str]]:
@@ -582,7 +602,9 @@ def _test_execution_observations(
         dict(request.recorded_counts) if request.recorded_counts is not None
         else parse_pytest_counts(request.result.stdout, request.result.stderr)
     )
-    target_paths = resolve_pytest_target_paths(vault, request.command)
+    execution_environment, target_paths = execution_environment_and_targets(
+        vault, request.command, timeout_seconds=request.collect_timeout_seconds,
+    )
     test_target_fingerprints = build_test_target_fingerprints(vault, target_paths)
     deselected_tests = structured_deselected_tests(
         request.command,
@@ -608,9 +630,6 @@ def _test_execution_observations(
         vault,
         counts=counts,
         evidence_artifacts=evidence_artifacts,
-    )
-    execution_environment = build_execution_environment(
-        vault, request.command, timeout_seconds=request.collect_timeout_seconds,
     )
     coverage = _apply_toolchain_contract_to_coverage(
         _suite_coverage(suite=request.suite, command=request.command),
@@ -891,8 +910,6 @@ def reuse_currentness_diagnostics(
     deselection_policy_path: str | None = None,
     collect_timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
-    target_paths = resolve_pytest_target_paths(vault, command)
-    current_target_fingerprints = build_test_target_fingerprints(vault, target_paths)
     current_deselected_tests = structured_deselected_tests(
         command,
         vault=vault,
@@ -914,7 +931,10 @@ def reuse_currentness_diagnostics(
         generated_at=generated_at,
         policy_payload=_load_deselection_policy_payload(vault, deselection_policy_path),
     )
-    current_execution_environment = build_execution_environment(vault, command, timeout_seconds=collect_timeout_seconds)
+    current_execution_environment, target_paths = execution_environment_and_targets(
+        vault, command, timeout_seconds=collect_timeout_seconds,
+    )
+    current_target_fingerprints = build_test_target_fingerprints(vault, target_paths)
     return reuse_currentness_diagnostics_from_state(
         ReuseCurrentnessRequest(
             existing=existing,
@@ -1034,6 +1054,8 @@ def build_reused_report(
         raise ValueError("pytest cache-dependent selection requires fresh execution")
     if recorded_toolchain_fingerprint(existing) != report["toolchain_fingerprint"]:
         raise ValueError("reused summary pytest launcher fingerprint mismatch")
+    if report["test_target_fingerprints"] != existing["test_target_fingerprints"]:
+        raise ValueError("reused summary pytest target fingerprint mismatch")
     dependency = merge_local_corpus_policy_dependencies(vault, [report, existing])
     if dependency == UNKNOWN_LOCAL_CORPUS_POLICY:
         raise ValueError("reused summary local corpus policy drift or missing binding")
@@ -1060,13 +1082,14 @@ def reusable_aggregate_summary_diagnostics(
     *,
     suite: str,
     expected_toolchain: str | None = None,
+    request: AggregateRequest | None = None,
     command: list[str] | None = None,
 ) -> dict[str, Any]:
     from ops.scripts.test.test_execution_aggregate_runtime import (
         reusable_aggregate_summary_diagnostics as _diagnostics,
     )
 
-    return _diagnostics(vault, path_value, suite=suite, expected_toolchain=expected_toolchain, command=command)
+    return _diagnostics(vault, path_value, suite=suite, expected_toolchain=expected_toolchain, request=request, command=command)
 
 
 def _summary_shard_paths(vault: Path, aggregate_from: list[str], aggregate_dir: str) -> list[str]:
@@ -1199,7 +1222,7 @@ def _write_and_print_report(vault: Path, report: dict[str, Any], out_path: str |
     print(f"\nwritten_to={display_path(vault, destination)}")
 
 
-def _run_aggregate_cli(vault: Path, args: argparse.Namespace, expected_toolchain: str | None) -> int:
+def _run_aggregate_cli(vault: Path, args: argparse.Namespace, request: AggregateRequest | None) -> int:
     shard_paths = _summary_shard_paths(vault, list(args.aggregate_from), args.aggregate_dir)
     if not shard_paths:
         print(f"no test execution summary shards found under {args.aggregate_dir}", file=sys.stderr)
@@ -1210,12 +1233,8 @@ def _run_aggregate_cli(vault: Path, args: argparse.Namespace, expected_toolchain
         suite=args.suite,
         policy_path=args.policy,
     )
-    if expected_toolchain is not None:
-        from ops.scripts.test.test_execution_aggregate_runtime import (
-            aggregate_request_checks,
-        )
-
-        checks = aggregate_request_checks(vault, report, expected_toolchain, args.command)
+    if request is not None:
+        checks = request.checks(report)
         if not all(checks.values()):
             print("aggregate shard request mismatch:", ", ".join(k for k in checks if not checks[k]), file=sys.stderr)
             return 1
@@ -1523,7 +1542,10 @@ def _executed_report_for_args(
     collect_nodeid_digest: dict[str, Any] | None,
 ) -> tuple[dict[str, Any], int]:
     policy_inputs = _capture_test_policy_inputs(vault, args.policy, collect_nodeid_digest)
-    initial_environment = build_execution_environment(vault, args.command, timeout_seconds=args.collect_timeout_seconds)
+    initial_environment, target_paths = execution_environment_and_targets(
+        vault, args.command, timeout_seconds=args.collect_timeout_seconds,
+    )
+    initial_targets = build_test_target_fingerprints(vault, target_paths)
     if (collect_nodeid_digest and collect_nodeid_digest.get("status") == "collected"
             and collect_nodeid_digest.get("toolchain_fingerprint") != _toolchain_fingerprint(initial_environment)):
         raise ValueError("collection pytest launcher fingerprint mismatch; regenerate the collection manifest")
@@ -1576,6 +1598,8 @@ def _executed_report_for_args(
         collect_timeout_seconds=args.collect_timeout_seconds,
         deselection_policy_path=args.deselection_policy,
     )
+    if report["test_target_fingerprints"] != initial_targets:
+        raise ValueError("selected pytest targets changed during the test command")
     if report["execution_environment"] != initial_environment:
         raise ValueError("pytest execution environment changed during the test command")
     _validate_test_policy_inputs(
@@ -1597,11 +1621,11 @@ def main(argv: list[str] | None = None) -> int:
         return _run_collection_only_cli(vault, args)
     if args.aggregate or args.aggregate_from:
         from ops.scripts.test.test_execution_aggregate_runtime import (
-            requested_aggregate_toolchain,
+            requested_aggregate_inputs,
         )
 
-        expected_toolchain = (
-            requested_aggregate_toolchain(vault, args.command, args.suite, timeout_seconds=args.collect_timeout_seconds)
+        request = (
+            requested_aggregate_inputs(vault, args.command, args.suite, timeout_seconds=args.collect_timeout_seconds)
             if args.reuse_if_current or args.command else None
         )
         if args.reuse_if_current:
@@ -1609,7 +1633,7 @@ def main(argv: list[str] | None = None) -> int:
                 vault,
                 args.reuse_from or args.out,
                 suite=args.suite,
-                expected_toolchain=expected_toolchain,
+                request=request,
                 command=args.command,
             )
             if (
@@ -1617,7 +1641,7 @@ def main(argv: list[str] | None = None) -> int:
                 and not diagnostics.get("reusable")
                 and diagnostics.get("result_reusable")
             ):
-                return _run_aggregate_cli(vault, args, expected_toolchain)
+                return _run_aggregate_cli(vault, args, request)
             if diagnostics["reusable"]:
                 print(json.dumps({"summary_mode": "reused", **diagnostics}, ensure_ascii=False, indent=2))
                 return 0
@@ -1630,7 +1654,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             if args.reuse_only:
                 return 1
-        return _run_aggregate_cli(vault, args, expected_toolchain)
+        return _run_aggregate_cli(vault, args, request)
 
     collect_nodeid_digest = _collect_nodeid_digest_for_args(vault, args)
     exact_reuse = _exact_reuse_only_diagnostics(

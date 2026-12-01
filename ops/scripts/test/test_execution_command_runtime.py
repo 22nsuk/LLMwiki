@@ -223,6 +223,7 @@ class _PytestRuntime(NamedTuple):
     cache_dependent_selection: bool = False
     junit_prefix: str = ""
     junit_legacy_bracket_paths: bool = False
+    selectors: tuple[str, ...] | None = None
 
 
 def _observe_pytest(
@@ -256,22 +257,44 @@ def collect_pytest_ids(
     return result, observation.get("nodeids")
 
 
+def _observed_runtime(vault: Path, observation: dict[str, Any]) -> _PytestRuntime:
+    # Directory-scoped fixtures apply by node ancestry, independent
+    # of whether the selector made pytest import them at startup.
+    # Keep external/excluded conftests bound to the actual invocation.
+    tree = release_source_file_digests(vault, "conftest.py")
+    workers = observation.pop("workers", {})
+    for process in [observation, *workers.values()]:
+        scoped = process.pop("scoped_conftests")
+        outside = {path: digest for path, digest in scoped.items() if tree.get(path) != digest}
+        inputs = [process["options_digest"], tree, outside]
+        process["options_digest"] = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+    if workers:
+        # The summary describes one execution environment. Refuse
+        # heterogeneous workers or divergent selections we cannot represent.
+        worker = next(iter(workers.values()))
+        if any(other != worker for other in workers.values()) or any(
+            observation[key] != worker[key] for key in ("selectors", "configured_args", "cache_dependent_selection")
+        ):
+            raise ValueError("xdist workers have incompatible execution environments")
+        controller = [observation[key] for key in ("options_digest", "python_version", "pytest_version", "optimize")]
+        # Explicit targets are checked separately so verified subsets can
+        # still be derived from a full-suite run under the same toolchain.
+        binding = [controller, {key: value for key, value in worker.items() if key != "selectors"}]
+        observation["options_digest"] = hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
+        for key in ("python_version", "pytest_version", "optimize"):
+            observation[key] = worker[key]
+    observation["configured_args"] = tuple(observation["configured_args"])
+    observation["selectors"] = tuple(observation["selectors"])
+    return _PytestRuntime(**observation)
+
+
 def _pytest_runtime(vault: Path, launcher: list[str], args: list[str], timeout_seconds: int) -> _PytestRuntime:
     if launcher:
         try:
             _, observation = _observe_pytest(vault, launcher, args, "runtime", timeout_seconds)
             if observation:
-                # Directory-scoped fixtures apply by node ancestry, independent
-                # of whether the selector made pytest import them at startup.
-                # Keep external/excluded conftests bound to the actual invocation.
-                tree = release_source_file_digests(vault, "conftest.py")
-                scoped = observation.pop("scoped_conftests")
-                outside = {path: digest for path, digest in scoped.items() if tree.get(path) != digest}
-                inputs = [observation["options_digest"], tree, outside]
-                observation["options_digest"] = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
-                observation["configured_args"] = tuple(observation["configured_args"])
-                return _PytestRuntime(**observation)
-        except OSError:
+                return _observed_runtime(vault, observation)
+        except (OSError, ValueError):
             pass  # Unavailable launchers cannot authenticate past evidence.
     return _PytestRuntime("unavailable", "unavailable", None, bool(os.getenv(PYTEST_PLUGIN_AUTOLOAD_ENV)), False, "")
 
@@ -284,7 +307,7 @@ def pytest_limits_collection(command: list[str]) -> bool:
             return True
         if arg.option == "--":
             continue
-        if arg.option in {"--collect-only", "--co", "-c", "--config-file"}:
+        if arg.option in {"--collect-only", "--co", "-c", "--config-file", "--noconftest", "--confcutdir"}:
             return True
         if arg.option not in PYTEST_OPTION_VALUE_FLAGS | PYTEST_BOOLEAN_FLAGS:
             return True
@@ -366,9 +389,9 @@ def _toolchain_contract(python_version: str, pytest_version: str) -> dict[str, A
     }
 
 
-def build_execution_environment(
+def observe_execution_inputs(
     vault: Path, command: list[str], *, timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], tuple[str, ...] | None]:
     env_value = os.environ.get(PYTEST_PLUGIN_AUTOLOAD_ENV, "")
     command_executable = str(command[0]) if command else ""
     launcher = pytest_launcher(command)
@@ -395,7 +418,14 @@ def build_execution_environment(
         },
         "interpreter_path_class": classify_interpreter_path(vault, command_executable),
         "toolchain_contract": _toolchain_contract(runtime.python_version, runtime.pytest_version),
-    }
+    }, runtime.selectors
+
+
+def build_execution_environment(
+    vault: Path, command: list[str], *, timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    environment, _ = observe_execution_inputs(vault, command, timeout_seconds=timeout_seconds)
+    return environment
 
 
 def tail_text(text: str, max_lines: int = TAIL_LINE_COUNT) -> str:
@@ -432,7 +462,7 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v10|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v11|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}"
            f"|legacy_bracket_paths={execution_environment.get('junit_legacy_bracket_paths')}"
            f"|junit_prefix={execution_environment.get('junit_prefix', '')}")

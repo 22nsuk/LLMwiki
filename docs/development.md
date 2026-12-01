@@ -256,7 +256,15 @@ uses the execution's selectors and plugins and records pytest's final item IDs
 directly. Plugin fingerprints cover the registered module and package code,
 including fixture helpers in editable installations and namespace packages.
 Launcher checks use the collection timeout and bind startup-hook arguments
-after parsing along with the resolved xdist worker configuration.
+after parsing and the repository's `LLMWIKI_HYPOTHESIS_MAX_EXAMPLES` setting.
+For distributed runs the launcher starts the configured xdist workers, reads
+their runtime inputs, and shuts them down without collecting or executing test
+items. The reported Python version and optimization level describe the workers.
+Reuse requires a complete, consistent set of worker observations from the local
+checkout. Worker configurations that require a proxy or synchronization into
+another checkout cannot certify reusable evidence. Direct and
+aggregate reuse also check the test files selected after pytest expands nested
+`@argument-files`.
 The fingerprint binds source-tree conftests by
 path and contents. Conftests registering hooks also retain their startup
 identity because their registration time can affect execution. Collection uses
@@ -265,7 +273,8 @@ record the effective JUnit classname prefix and how the selected writer encodes
 brackets in file paths so later readers can match each XML case to its node ID.
 
 Discovery overrides such as `-o python_files=...` produce subset evidence,
-including when supplied through `addopts`. An explicitly selected config file
+including when supplied through `addopts`. Disabling or limiting conftest loading
+(`--noconftest` or `--confcutdir`) also limits the scope of the evidence. An explicitly selected config file
 (`-c` or `--config-file`) also produces subset evidence. Unrecognized ini overrides produce
 subset evidence because plugins can use them to narrow discovery. Last-failed and stepwise selections
 depend on mutable pytest cache entries. These commands require fresh execution

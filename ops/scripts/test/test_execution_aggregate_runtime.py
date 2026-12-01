@@ -5,6 +5,7 @@ import json
 import shlex
 import sys
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +34,6 @@ from ops.scripts.core.source_tree_fingerprint_runtime import (
 )
 from ops.scripts.test.test_execution_command_runtime import (
     DEFAULT_COLLECT_TIMEOUT_SECONDS,
-    build_execution_environment,
     pytest_selection_identity,
     recorded_toolchain_fingerprint,
     toolchain_fingerprint as _toolchain_fingerprint,
@@ -58,7 +58,7 @@ from ops.scripts.test.test_execution_selection_runtime import (
 from ops.scripts.test.test_execution_summary import (
     PRODUCER,
     build_test_target_fingerprints,
-    resolve_pytest_target_paths,
+    execution_environment_and_targets,
 )
 
 
@@ -76,32 +76,34 @@ def load_test_execution_summary(vault: Path, path_value: str | Path) -> dict[str
     return payload
 
 
-def requested_aggregate_toolchain(
+@dataclass(frozen=True)
+class AggregateRequest:
+    toolchain: str
+    selection: str
+    targets: frozenset[tuple[str, str]]
+
+    def checks(self, report: dict[str, Any]) -> dict[str, bool]:
+        # Overlapping shards can legitimately record the same target more than once.
+        recorded = {(item["path"], item["sha256"]) for item in report["test_target_fingerprints"]}
+        return {
+            "test_target_fingerprints": recorded == self.targets,
+            "toolchain_fingerprint": recorded_toolchain_fingerprint(report) == self.toolchain,
+            "pytest_selection": report["input_fingerprints"].get("pytest_selection") == self.selection,
+        }
+
+
+def requested_aggregate_inputs(
     vault: Path, command: list[str], suite: str, *, timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
-) -> str:
+) -> AggregateRequest:
     command = command or [sys.executable, "-m", "pytest"]
-    environment = build_execution_environment(vault, command, timeout_seconds=timeout_seconds)
-    if suite.strip().lower().replace("_", "-") in FULL_SUITE_SCOPES and (
+    environment, paths = execution_environment_and_targets(vault, command, timeout_seconds=timeout_seconds)
+    limited_full_suite = suite.strip().lower().replace("_", "-") in FULL_SUITE_SCOPES and (
         environment["configured_selection"] or not _suite_coverage(suite=suite, command=command)["represents_full_suite"]
-    ):
-        return "unavailable"
-    if environment["cache_dependent_selection"]:
-        return "unavailable"
-    return _toolchain_fingerprint(environment)
-
-
-def aggregate_request_checks(
-    vault: Path, report: dict[str, Any], toolchain: str, command: list[str],
-) -> dict[str, bool]:
-    current_targets = build_test_target_fingerprints(vault, resolve_pytest_target_paths(vault, command))
-    # Overlapping shards can legitimately record the same target more than once.
-    recorded = {(item["path"], item["sha256"]) for item in report["test_target_fingerprints"]}
-    return {
-        "test_target_fingerprints": recorded == {(item["path"], item["sha256"]) for item in current_targets},
-        "toolchain_fingerprint": recorded_toolchain_fingerprint(report) == toolchain,
-        "pytest_selection": report["input_fingerprints"].get("pytest_selection")
-        == _sha256_text(pytest_selection_identity(command)),
-    }
+    )
+    toolchain = "unavailable" if limited_full_suite or environment["cache_dependent_selection"] else _toolchain_fingerprint(environment)
+    targets = build_test_target_fingerprints(vault, paths)
+    return AggregateRequest(toolchain, _sha256_text(pytest_selection_identity(command)),
+                            frozenset((item["path"], item["sha256"]) for item in targets))
 
 
 def reusable_aggregate_summary_diagnostics(
@@ -110,6 +112,7 @@ def reusable_aggregate_summary_diagnostics(
     *,
     suite: str,
     expected_toolchain: str | None = None,
+    request: AggregateRequest | None = None,
     command: list[str] | None = None,
 ) -> dict[str, Any]:
     path = Path(path_value)
@@ -141,12 +144,12 @@ def reusable_aggregate_summary_diagnostics(
         has_collection_manifest
         and collection_manifest_reference_is_rebindable(vault, digest)
     )
-    if expected_toolchain is None:
-        expected_toolchain = requested_aggregate_toolchain(vault, command or [], suite)
+    if request is None:
+        request = requested_aggregate_inputs(vault, command or [], suite)
     checks = {
         "artifact_kind": existing.get("artifact_kind") == "test_execution_summary",
         "status": existing.get("status") == "pass",
-        **aggregate_request_checks(vault, existing, expected_toolchain, command or []),
+        **request.checks(existing),
         "execution_evidence": current_artifact_consistency["status"] != "fail" and not execution_evidence_failures(
             existing.get("pytest_collect_nodeid_digest", {}),
             existing.get("nodeid_outcome_consistency", {}),
@@ -165,6 +168,8 @@ def reusable_aggregate_summary_diagnostics(
             or collection_manifest_current
         ),
     }
+    if expected_toolchain is not None and request.toolchain != expected_toolchain:
+        checks["toolchain_fingerprint"] = False
     if not local_corpus_policy_is_current(vault, existing):
         checks["local_corpus_policy"] = False
     failed = [name for name, passed in checks.items() if not passed]
