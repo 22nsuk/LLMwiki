@@ -223,7 +223,7 @@ class _PytestRuntime(NamedTuple):
     cache_dependent_selection: bool = False
     junit_prefix: str = ""
     junit_legacy_bracket_paths: bool = False
-    selectors: tuple[str, ...] | None = None
+    target_files: tuple[str, ...] | None = None
 
 
 def _observe_pytest(
@@ -233,7 +233,6 @@ def _observe_pytest(
         plugin = Path(temp) / "_llmwiki_evidence_observer.py"
         shutil.copyfile(Path(__file__).with_name("pytest_evidence_observer.py"), plugin)
         env = {**os.environ, "LLMWIKI_PYTEST_OBSERVATION": mode}
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
         if launcher[-2:] == ["-m", "pytest"]:
             # -I and -E ignore PYTHONPATH. Inject only the probe directory.
             bootstrap = "import sys, pytest; sys.path.insert(0, sys.argv.pop(1)); sys.exit(pytest.main())"
@@ -273,18 +272,19 @@ def _observed_runtime(vault: Path, observation: dict[str, Any]) -> _PytestRuntim
         # heterogeneous workers or divergent selections we cannot represent.
         worker = next(iter(workers.values()))
         if any(other != worker for other in workers.values()) or any(
-            observation[key] != worker[key] for key in ("selectors", "configured_args", "cache_dependent_selection")
+            observation[key] != worker[key] for key in ("selectors", "target_files", "configured_args", "cache_dependent_selection")
         ):
             raise ValueError("xdist workers have incompatible execution environments")
         controller = [observation[key] for key in ("options_digest", "python_version", "pytest_version", "optimize")]
         # Explicit targets are checked separately so verified subsets can
         # still be derived from a full-suite run under the same toolchain.
-        binding = [controller, {key: value for key, value in worker.items() if key != "selectors"}]
+        binding = [controller, {key: value for key, value in worker.items() if key not in {"selectors", "target_files"}}]
         observation["options_digest"] = hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
         for key in ("python_version", "pytest_version", "optimize"):
             observation[key] = worker[key]
     observation["configured_args"] = tuple(observation["configured_args"])
-    observation["selectors"] = tuple(observation["selectors"])
+    del observation["selectors"]
+    observation["target_files"] = tuple(observation["target_files"])
     return _PytestRuntime(**observation)
 
 
@@ -310,6 +310,10 @@ def pytest_limits_collection(command: list[str]) -> bool:
         if arg.option in {"--collect-only", "--co", "-c", "--config-file", "--noconftest", "--confcutdir"}:
             return True
         if arg.option not in PYTEST_OPTION_VALUE_FLAGS | PYTEST_BOOLEAN_FLAGS:
+            return True
+        # The repository's cache isolation flag preserves default discovery.
+        # Other blocked plugins may own collectors, including unittest cases.
+        if arg.option == "-p" and str(arg.value).startswith("no:") and arg.value != "no:cacheprovider":
             return True
         if arg.option in {"-o", "--override-ini"}:
             key, _, value = str(arg.value).partition("=")
@@ -418,7 +422,7 @@ def observe_execution_inputs(
         },
         "interpreter_path_class": classify_interpreter_path(vault, command_executable),
         "toolchain_contract": _toolchain_contract(runtime.python_version, runtime.pytest_version),
-    }, runtime.selectors
+    }, runtime.target_files
 
 
 def build_execution_environment(
@@ -462,7 +466,7 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v11|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v12|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}"
            f"|legacy_bracket_paths={execution_environment.get('junit_legacy_bracket_paths')}"
            f"|junit_prefix={execution_environment.get('junit_prefix', '')}")

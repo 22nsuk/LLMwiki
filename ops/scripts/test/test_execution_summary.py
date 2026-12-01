@@ -328,46 +328,19 @@ class TestExecutionRenderInputs:
     observations: TestExecutionObservations
 
 
-def _pytest_file_candidates(path: Path) -> list[Path]:
-    if path.is_file():
-        return [path]
-    if not path.is_dir():
-        return []
-    candidates = [*path.rglob("test_*.py"), *path.rglob("*_test.py")]
-    return sorted({candidate.resolve() for candidate in candidates if candidate.is_file()})
-
-
-def _paths_for_selectors(vault: Path, selectors: tuple[str, ...] | list[str]) -> list[str]:
-    target_paths: list[str] = []
-    seen: set[str] = set()
-    for selector in selectors:
-        path_selector = selector.split("::", 1)[0]
-        if not path_selector:
-            continue
-        candidate = Path(path_selector)
-        if not candidate.is_absolute():
-            candidate = vault / candidate
-        for path in _pytest_file_candidates(candidate.resolve()):
-            rel_path = report_path(vault, path)
-            if rel_path not in seen:
-                seen.add(rel_path)
-                target_paths.append(rel_path)
-    return sorted(target_paths)
-
-
 def execution_environment_and_targets(
     vault: Path, command: list[str], *, timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
 ) -> tuple[dict[str, Any], list[str]]:
-    environment, selectors = observe_execution_inputs(vault, command, timeout_seconds=timeout_seconds)
-    # Even an unavailable launcher can produce diagnostics for literal targets.
-    effective = _pytest_selector_args(command) if selectors is None else selectors
-    return environment, _paths_for_selectors(vault, effective)
+    environment, files = observe_execution_inputs(vault, command, timeout_seconds=timeout_seconds)
+    if files is None:
+        # Without a launcher we can still identify literal files for diagnostics.
+        paths = (vault / selector.split("::", 1)[0] for selector in _pytest_selector_args(command))
+        files = tuple(str(path) for path in paths if path.is_file())
+    return environment, sorted({report_path(vault, Path(path)) for path in files})
 
 
 def resolve_pytest_target_paths(vault: Path, command: list[str]) -> list[str]:
-    if any(arg.startswith("@") for arg in _pytest_args(command)):
-        return execution_environment_and_targets(vault, command)[1]
-    return _paths_for_selectors(vault, _pytest_selector_args(command))
+    return execution_environment_and_targets(vault, command)[1]
 
 
 def build_test_target_fingerprints(vault: Path, target_paths: list[str]) -> list[dict[str, str]]:

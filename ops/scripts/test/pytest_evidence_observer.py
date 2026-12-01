@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from _pytest.junitxml import mangle_test_address
 from _pytest.main import wrap_session
+from _pytest.python import path_matches_patterns
 
 if TYPE_CHECKING:
     from execnet import XSpec
@@ -45,7 +46,7 @@ def _path_identity(path: Path, invocation_dir: Path) -> str:
     return path.relative_to(invocation_dir).as_posix() if path.is_relative_to(invocation_dir) else path.as_posix()
 
 
-def _plugin_code_digest(plugin: object) -> str:
+def _plugin_code_digest(plugin: object, distributions: Sequence[metadata.Distribution]) -> str:
     if isinstance(plugin, ModuleType):
         module = plugin
     else:
@@ -80,6 +81,12 @@ def _plugin_code_digest(plugin: object) -> str:
                 continue
             if path.is_file():
                 hashes[f"{index}/{relative.as_posix()}"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    # A distribution can install several top-level modules/packages. RECORD
+    # establishes ownership; hash the installed bytes, including local edits.
+    for dist in distributions:
+        for member in dist.files or ():
+            if "__pycache__" not in member.parts and member.name.endswith(code_suffixes):
+                hashes[f"{dist.name}:{member}"] = hashlib.sha256(member.read_binary()).hexdigest()
     entry_file = getattr(module.__loader__, "archive", None) or module.__file__
     if entry_file:
         with Path(entry_file).open("rb") as stream:
@@ -109,7 +116,7 @@ def _plugin_inputs(
         elif plugin in entry_points:
             dist = entry_points[plugin]
             inputs.append((name, getattr(plugin, "__name__", None), dist.project_name, dist.version,
-                           _plugin_code_digest(plugin)))
+                           _plugin_code_digest(plugin, [dist])))
         elif isinstance(plugin, ModuleType):
             module = plugin.__name__
             if module == __name__ or module.partition(".")[0] == "_pytest":
@@ -117,8 +124,9 @@ def _plugin_inputs(
             if owners is None:
                 owners = metadata.packages_distributions()
             packages = sorted(owners.get(module.partition(".")[0], []))
-            versions = [(package, metadata.version(package)) for package in packages]
-            inputs.append((name, module, versions, _plugin_code_digest(plugin)))
+            distributions = [metadata.distribution(package) for package in packages]
+            versions = [(dist.name, dist.version) for dist in distributions]
+            inputs.append((name, module, versions, _plugin_code_digest(plugin, distributions)))
     return inputs, scoped_conftests
 
 
@@ -135,6 +143,22 @@ def pytest_load_initial_conftests(early_config: pytest.Config, args: list[str]) 
     if early_config._parser.parse_known_args(args).debug:
         position = args.index("--") if "--" in args else len(args)
         args.insert(position, _debug_redirect)
+
+
+def _target_files(config: pytest.Config) -> list[str]:
+    patterns = config.getini("python_files")
+    paths: set[Path] = set()
+    for selector in config.option.file_or_dir:
+        filename = selector.split("::", 1)[0]
+        if not filename:
+            continue
+        path = config.invocation_params.dir / filename
+        if path.is_file():
+            paths.add(path)
+        elif path.is_dir():
+            paths.update(candidate for candidate in path.rglob("*.py")
+                         if path_matches_patterns(candidate, patterns) and candidate.is_file())
+    return sorted(str(path) for path in paths)
 
 
 def _runtime_inputs(config: pytest.Config) -> dict[str, Any]:
@@ -160,7 +184,8 @@ def _runtime_inputs(config: pytest.Config) -> dict[str, Any]:
     # execnet starts a separate Python command. Bind the worker's actual
     # interpreter options, including flags supplied by an executable wrapper.
     worker_argv = sys.orig_argv[1:] if hasattr(config, "workerinput") else []
-    settings = [tuple(sys.flags), sys._xoptions, worker_argv, sys.warnoptions, configured_before, configured_after, os.getenv("PYTEST_ADDOPTS", ""), os.getenv("PYTEST_PLUGINS", ""),
+    settings = [tuple(sys.flags), sys.dont_write_bytecode, sys._xoptions, worker_argv, sys.warnoptions,
+                configured_before, configured_after, os.getenv("PYTEST_ADDOPTS", ""), os.getenv("PYTEST_PLUGINS", ""),
                 config_digest, _path_identity(config_file, invocation_dir) if config_file else None,
                 _path_identity(config.rootpath, invocation_dir), options.plugins,
                 plugins, _argument_file_inputs(args), getattr(options, "numprocesses", None),
@@ -175,6 +200,7 @@ def _runtime_inputs(config: pytest.Config) -> dict[str, Any]:
         "cache_dependent_selection": any(getattr(options, key, False)
                                       for key in ("lf", "stepwise", "stepwise_skip", "stepwise_reset")),
         "selectors": options.file_or_dir,
+        "target_files": _target_files(config),
         "scoped_conftests": scoped_conftests,
         "configured_args": configured_before + configured_after,
         "junit_prefix": getattr(options, "junitprefix", None) or "",

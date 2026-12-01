@@ -246,15 +246,17 @@ The wrapped execution keeps the requested JUnit output; collect-only omits it.
 Collection and execution use the selected pytest launcher, including Python
 interpreter options such as `-O`. Summaries and collection manifests bind the
 Python and pytest versions, interpreter options, effective Python optimization
-level, Python warning options (including `PYTHONWARNINGS`), and the plugin
-autoload setting. The launcher binds node IDs to pytest's root relative to the
-vault. It fingerprints the config location and contents, configured `addopts`,
+level, effective bytecode-writing setting, Python warning options (including
+`PYTHONWARNINGS`), and the plugin autoload setting. The launcher binds node IDs to
+pytest's root relative to the vault. It fingerprints the config location and contents, configured `addopts`,
 `PYTEST_ADDOPTS`, `PYTEST_PLUGINS`, expanded `@argument-files`, and the
 plugins loaded through entry points, `-p`, and initial conftests (including
 `pytest_plugins`), together with their distribution versions. Collection
 uses the execution's selectors and plugins and records pytest's final item IDs
 directly. Plugin fingerprints cover the registered module and package code,
-including fixture helpers in editable installations and namespace packages.
+including fixture helpers in editable installations and namespace packages. They
+also hash installed code listed by the owning distribution, including sibling
+modules imported by single-file plugins.
 Launcher checks use the collection timeout and bind startup-hook arguments
 after parsing and the repository's `LLMWIKI_HYPOTHESIS_MAX_EXAMPLES` setting.
 For distributed runs the launcher starts the configured xdist workers, reads
@@ -263,7 +265,8 @@ items. The reported Python version and optimization level describe the workers.
 Reuse requires a complete, consistent set of worker observations from the local
 checkout. Worker configurations that require a proxy or synchronization into
 another checkout cannot certify reusable evidence. Direct and
-aggregate reuse also check the test files selected after pytest expands nested
+aggregate reuse also check explicit test files and directory targets using the
+launcher's effective `python_files` patterns after pytest expands nested
 `@argument-files`.
 The fingerprint binds source-tree conftests by
 path and contents. Conftests registering hooks also retain their startup
@@ -274,7 +277,10 @@ brackets in file paths so later readers can match each XML case to its node ID.
 
 Discovery overrides such as `-o python_files=...` produce subset evidence,
 including when supplied through `addopts`. Disabling or limiting conftest loading
-(`--noconftest` or `--confcutdir`) also limits the scope of the evidence. An explicitly selected config file
+(`--noconftest` or `--confcutdir`) also limits the scope of the evidence. Blocking a plugin
+with `-p no:NAME` can remove collectors and produces subset evidence. The
+repository's cache isolation option `-p no:cacheprovider` preserves full-suite
+scope. An explicitly selected config file
 (`-c` or `--config-file`) also produces subset evidence. Unrecognized ini overrides produce
 subset evidence because plugins can use them to narrow discovery. Last-failed and stepwise selections
 depend on mutable pytest cache entries. These commands require fresh execution

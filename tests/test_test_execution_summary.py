@@ -704,7 +704,7 @@ def test_disagreeing_workers_cannot_issue_collection_manifest(tmp_path: Path, mo
     assert not (tmp_path / "tmp/executed").exists()
 
 
-@pytest.mark.parametrize("change", ["unregister", "implementation"])
+@pytest.mark.parametrize("change", ["unregister", "implementation", "flat_module"])
 def test_changed_pytest11_registration_invalidates_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str,
 ) -> None:
@@ -715,10 +715,15 @@ def test_changed_pytest11_registration_invalidates_pass(
     metadata = plugins / "fixture_plugin-1.dist-info"
     metadata.mkdir(parents=True)
     (metadata / "METADATA").write_text("Metadata-Version: 2.1\nName: fixture-plugin\nVersion: 1\n")
-    package = plugins / "fixture_plugin"
-    package.mkdir()
-    (package / "__init__.py").write_text("from .fixtures import enabled\n")
-    fixture = package / "fixtures.py"
+    if change == "flat_module":
+        (plugins / "fixture_plugin.py").write_text("from fixture_helper import enabled\n")
+        fixture = plugins / "fixture_helper.py"
+        (metadata / "RECORD").write_text("fixture_plugin.py,,\nfixture_helper.py,,\n")
+    else:
+        package = plugins / "fixture_plugin"
+        package.mkdir()
+        (package / "__init__.py").write_text("from .fixtures import enabled\n")
+        fixture = package / "fixtures.py"
     fixture.write_text("import pytest\n@pytest.fixture\ndef enabled(): return True\n")
     entry = metadata / "entry_points.txt"
     entry.write_text("[pytest11]\nfixture-plugin = fixture_plugin\n")
@@ -803,27 +808,30 @@ def test_startup_hook_selection_binds_full_suite_and_reuse(tmp_path: Path, monke
     assert json.loads((tmp_path / shard).read_bytes())["counts"]["failed"] == 1
 
 
-@pytest.mark.parametrize("argfile", [False, True])
-def test_partial_aggregate_rechecks_selected_directory_contents(tmp_path: Path, argfile: bool) -> None:
+@pytest.mark.parametrize(("selector", "file_pattern"), [
+    ("tmp/cases", "test_*.py"), ("@outer.args", "test_*.py"), ("tmp/cases", "check_*.py"),
+])
+def test_partial_aggregate_rechecks_selected_directory_contents(tmp_path: Path, selector: str, file_pattern: str) -> None:
     seed_minimal_vault(tmp_path)
-    target = tmp_path / "tmp/cases/test_local.py"
+    target = tmp_path / "tmp/cases" / file_pattern.replace("*", "local")
     target.parent.mkdir(parents=True)
     target.write_text("def test_local(): pass\n")
-    selector = "tmp/cases"
-    if argfile:
+    if selector.startswith("@"):
         (tmp_path / "inner.args").write_text("-q\ntmp/cases\n")
         (tmp_path / "outer.args").write_text("@inner.args\n")
-        selector = "@outer.args"
     command = ["--", sys.executable, "-m", "pytest", selector]
+    if file_pattern.startswith("check"):
+        command.extend(["-o", f"python_files={file_pattern}"])
     args = ["--vault", str(tmp_path), "--suite", "fast"]
     shard, aggregate = "tmp/shard.json", "tmp/aggregate.json"
     assert summary_main([*args, "--out", shard, *command]) == 0
-    assert [item["path"] for item in json.loads((tmp_path / shard).read_bytes())["test_target_fingerprints"]] == ["tmp/cases/test_local.py"]
+    fingerprints = json.loads((tmp_path / shard).read_bytes())["test_target_fingerprints"]
+    assert [item["path"] for item in fingerprints] == [target.relative_to(tmp_path).as_posix()]
     build = [*args, "--aggregate-from", shard, "--out", aggregate]
     assert summary_main([*build, *command]) == 0
     reuse = [*args, "--aggregate", "--reuse-only", "--out", aggregate, *command]
     assert summary_main(reuse) == 0
-    new_file = target.with_name("test_extra.py")
+    new_file = target.with_name(file_pattern.replace("*", "extra"))
     new_file.write_text("def test_extra(): assert False\n")
     assert summary_main(reuse) == 1
     new_file.unlink()
@@ -857,16 +865,23 @@ def test_namespace_plugin_sibling_invalidates_reuse(tmp_path: Path, monkeypatch:
     assert summary_main([*args, *command]) == 1
 
 
-def test_hypothesis_budget_invalidates_passing_summary_and_aggregate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("setting", ["hypothesis", "bytecode"])
+def test_runtime_setting_invalidates_passing_summary_and_aggregate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str,
+) -> None:
     seed_minimal_vault(tmp_path)
-    monkeypatch.setenv("PYTHONPATH", str(REPO_ROOT))
-    monkeypatch.setenv("LLMWIKI_MAKE_PYTEST_ENTRYPOINT", "1")
-    monkeypatch.setenv("LLMWIKI_HYPOTHESIS_MAX_EXAMPLES", "1")
-    (tmp_path / "conftest.py").write_text("from tests.conftest import pytest_configure\n")
-    (tmp_path / "test_budget.py").write_text(
-        "from hypothesis import given, strategies as st\n"
-        "@given(st.booleans())\ndef test_budget(flag): assert not flag\n"
-    )
+    if setting == "bytecode":
+        monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+        (tmp_path / "test_flags.py").write_text("import sys\ndef test_flags(): assert sys.dont_write_bytecode\n")
+    else:
+        monkeypatch.setenv("PYTHONPATH", str(REPO_ROOT))
+        monkeypatch.setenv("LLMWIKI_MAKE_PYTEST_ENTRYPOINT", "1")
+        monkeypatch.setenv("LLMWIKI_HYPOTHESIS_MAX_EXAMPLES", "1")
+        (tmp_path / "conftest.py").write_text("from tests.conftest import pytest_configure\n")
+        (tmp_path / "test_budget.py").write_text(
+            "from hypothesis import given, strategies as st\n"
+            "@given(st.booleans())\ndef test_budget(flag): assert not flag\n"
+        )
     args = ["--vault", str(tmp_path), "--suite", "full", "--collect-nodeids"]
     shard, aggregate = "tmp/shard.json", "tmp/aggregate.json"
     command = ["--", sys.executable, "-m", "pytest"]
@@ -874,7 +889,10 @@ def test_hypothesis_budget_invalidates_passing_summary_and_aggregate(tmp_path: P
     assert summary_main([*args, "--out", aggregate, "--aggregate-from", shard, *command]) == 0
     reuse = [*args, "--out", shard, "--reuse-only", *command]
     assert summary_main(reuse) == 0
-    monkeypatch.setenv("LLMWIKI_HYPOTHESIS_MAX_EXAMPLES", "100")
+    if setting == "bytecode":
+        monkeypatch.delenv("PYTHONDONTWRITEBYTECODE")
+    else:
+        monkeypatch.setenv("LLMWIKI_HYPOTHESIS_MAX_EXAMPLES", "100")
     assert summary_main(reuse) == 1
     assert summary_main([*args, "--out", aggregate, "--aggregate", "--reuse-only", *command]) == 1
     assert summary_main([*args, "--out", shard, *command]) == 1
@@ -882,24 +900,33 @@ def test_hypothesis_budget_invalidates_passing_summary_and_aggregate(tmp_path: P
 
 
 @pytest.mark.parametrize("configured", [False, True])
-def test_disabled_conftest_cannot_certify_full_suite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, configured: bool) -> None:
+@pytest.mark.parametrize("disable", [["--noconftest"], ["-p", "no:unittest"]])
+def test_disabled_collection_cannot_certify_full_suite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, configured: bool, disable: list[str],
+) -> None:
     seed_minimal_vault(tmp_path)
-    (tmp_path / "conftest.py").write_text(
-        "def pytest_generate_tests(metafunc): metafunc.parametrize('value', [0, 1], indirect=True)\n"
-    )
-    (tmp_path / "test_value.py").write_text(
-        "import pytest\n@pytest.fixture\ndef value(request): return getattr(request, 'param', 0)\n"
-        "def test_value(value): assert value == 0\n"
-    )
+    if disable == ["--noconftest"]:
+        (tmp_path / "conftest.py").write_text(
+            "def pytest_generate_tests(metafunc): metafunc.parametrize('value', [0, 1], indirect=True)\n"
+        )
+        (tmp_path / "test_value.py").write_text(
+            "import pytest\n@pytest.fixture\ndef value(request): return getattr(request, 'param', 0)\n"
+            "def test_value(value): assert value == 0\n"
+        )
+    else:
+        (tmp_path / "test_value.py").write_text(
+            "import unittest\ndef test_pass(): pass\n"
+            "class Case(unittest.TestCase):\n    def test_fail(self): self.fail()\n"
+        )
     args = ["--vault", str(tmp_path), "--suite", "full", "--collect-nodeids"]
     command = ["--", sys.executable, "-m", "pytest"]
     manifest, shard, junit = "tmp/manifest.json", "tmp/shard.json", "tmp/run.xml"
     assert summary_main([*args, "--out", shard, *command]) == 1
     assert json.loads((tmp_path / shard).read_bytes())["counts"]["failed"] == 1
     if configured:
-        monkeypatch.setenv("PYTEST_ADDOPTS", "--noconftest")
+        monkeypatch.setenv("PYTEST_ADDOPTS", " ".join(disable))
     else:
-        command.append("--noconftest")
+        command.extend(disable)
     assert summary_main([*args, "--collection-only", "--out", manifest, *command]) == 0
     assert json.loads((tmp_path / manifest).read_bytes())["selection_kind"] == "selector_subset"
     assert summary_main([*args, "--out", shard, "--collection-manifest", manifest,
@@ -1012,6 +1039,7 @@ def test_full_make_reuse_checks_requested_environment(tmp_path: Path, monkeypatc
     assert summary_main([*common, "--out", report, "--aggregate-from", shard]) == 0
     candidate = tmp_path / "tmp/candidate.json"
     make = ["make", "-s", f"VAULT={tmp_path}", f"PYTHON={sys.executable}",
+            f"PYTHONDONTWRITEBYTECODE={os.getenv('PYTHONDONTWRITEBYTECODE', '')}",
             "TEST_EXECUTION_SUMMARY_FULL_PYTEST_FLAGS=-p no:cacheprovider",
             f"TEST_EXECUTION_SUMMARY_FULL_REUSE_FROM={report}",
             f"TEST_EXECUTION_SUMMARY_FULL_CANDIDATE_OUT={candidate}"]
@@ -1145,7 +1173,7 @@ def test_collection_only_rejects_launcher_drift_before_writing_manifest(tmp_path
     assert target.read_bytes() == b"previous manifest"
 
 
-@pytest.mark.parametrize("version", range(1, 11))
+@pytest.mark.parametrize("version", range(1, 12))
 def test_old_fingerprints_require_fresh_execution(tmp_path: Path, version: int) -> None:
     seed_minimal_vault(tmp_path)
     command = [sys.executable, "-m", "pytest"]
@@ -1169,7 +1197,7 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, version: int) 
     else:
         prefix = "pytest-launcher-v2" if version == 2 else f"pytest-launcher-v3|optimize={env['python_optimize']}"
         legacy = f"{prefix}|{versions}|options={env['python_options_sha256']}|{plugin}"
-    if version == 10:
+    if version >= 10:
         legacy += f"|legacy_bracket_paths={env['junit_legacy_bracket_paths']}"
     if version >= 8:
         legacy += f"|junit_prefix={env['junit_prefix']}"
@@ -3838,6 +3866,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
                 "make", "-s", "test-execution-summary-full-revision-rebind",
                 f"VAULT={vault}", f"PYTHON={sys.executable}",
                 "TEST_EXECUTION_SUMMARY_FULL_PYTEST_FLAGS=",
+                f"PYTHONDONTWRITEBYTECODE={os.getenv('PYTHONDONTWRITEBYTECODE', '')}",
                 f"PYTEST_DISABLE_PLUGIN_AUTOLOAD={os.getenv('PYTEST_DISABLE_PLUGIN_AUTOLOAD', '')}",
                 f"TEST_EXECUTION_SUMMARY_FULL_OUT={out_path}",
                 f"TEST_EXECUTION_SUMMARY_FULL_REUSE_FROM={out_path}",
