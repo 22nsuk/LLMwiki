@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -32,6 +34,17 @@ else:
         iter_raw_markdown_paths,
         normalize_raw_markdown_file,
     )
+
+
+def _report_value(value: Any) -> Any:
+    """Project YAML dates to ISO text at the JSON report boundary."""
+    if isinstance(value, dt.date):
+        return value.isoformat()
+    if isinstance(value, list):
+        return [_report_value(item) for item in value]
+    if isinstance(value, dict):
+        return {_report_value(key): _report_value(item) for key, item in value.items()}
+    return value
 
 
 def build_report(
@@ -65,7 +78,7 @@ def build_report(
                 "frontmatter_present_before": result.frontmatter_present_before,
                 "pre_sha256": result.pre_sha256,
                 "post_sha256": result.post_sha256,
-                "metadata": result.metadata,
+                "metadata": _report_value(result.metadata),
                 "removed_noise_classes": result.removed_noise_classes,
                 "manual_review_required": result.manual_review_required,
                 "manual_review_reasons": result.manual_review_reasons,

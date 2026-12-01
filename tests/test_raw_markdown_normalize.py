@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -163,6 +164,41 @@ Body text.
             self.assertEqual(metadata["provenance"], {"edition": 2, "verified": False})
             self.assertEqual(metadata["samples"], [1, 2])
             self.assertEqual(written_body, "\n" + body)
+            self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
+    def test_write_removes_complete_checkbox_banners_and_preserves_article_lists(self) -> None:
+        banner = "This website uses cookies\n\n- [x]\n- [x]\n\nAllow all Customize Allow selection Deny"
+        article = banner.replace("- [x]\n- [x]", "- [x]\n- Findings")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            compact = banner.replace("\n\n", "\n")
+            header = "---\n# Curator note\ntitle: Article\nsource: example\npublished: unknown\ncreated: unknown\n---\n"
+            path.write_text(f"{header}\n{banner}\n\n{article}\n\n{compact}\n", encoding="utf-8")
+            result = apply_raw_markdown_normalization(vault, path)
+            self.assertEqual(result.removed_noise_classes, ["cookie_banner"])
+            self.assertEqual(path.read_text(encoding="utf-8"), f"{header}\n{article}\n")
+            self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
+    def test_write_report_preserves_explicit_yaml_timestamp_and_code_examples(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            path = vault / "source.md"
+            body = "    Title: Example\n    print(value)\n\n```md\n![Photo](blob:http://localhost/123)\n```\n"
+            path.write_text(
+                "---\ntitle: Example\nsource: https://example.org\n"
+                "history: [!!timestamp 2025-12-03, 2025-12-04]\n---\n\n" + body,
+                encoding="utf-8",
+            )
+            report = build_report(vault, path, write=True, context=fixed_context())
+            _, metadata, written_body = split_frontmatter(path.read_text(encoding="utf-8"))
+            self.assertEqual(written_body, "\n" + body)
+            self.assertEqual(metadata["history"], [dt.date(2025, 12, 3), "2025-12-04"])
+            rendered = json.loads(json.dumps(report))
+            self.assertEqual(rendered["results"][0]["metadata"]["history"], ["2025-12-03", "2025-12-04"])
             self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
 
     def test_normalizer_leaves_compliant_file_unchanged(self) -> None:

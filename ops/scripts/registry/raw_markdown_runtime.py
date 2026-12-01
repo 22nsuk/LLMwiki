@@ -8,10 +8,8 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from ops.scripts.core.policy_runtime import report_path
-from ops.scripts.core.yaml_runtime import parse_simple_yaml
+from ops.scripts.core.yaml_runtime import dump_simple_yaml, parse_simple_yaml
 from ops.scripts.registry.raw_capture_review_runtime import (
     capture_review_reasons,
     markdown_blocks,
@@ -336,39 +334,46 @@ def _build_normalized_metadata(document: RawMarkdownDocument) -> dict[str, Any]:
 
 def strip_transport_headers(body: str) -> tuple[str, bool]:
     """Remove the leading capture metadata shared by normalization and lead selection."""
-    lines = body.splitlines()
-    index = 0
-    removed = False
-    while index < len(lines):
-        stripped = lines[index].strip()
-        if stripped.startswith(TRANSPORT_HEADER_PREFIXES):
-            removed = True
-        elif stripped:
+    if not body.lstrip().startswith(TRANSPORT_HEADER_PREFIXES):
+        return body, False
+    blocks, _ = markdown_blocks(body)
+    lines = body.split("\n")
+    end = 0
+    for block in blocks:
+        if block.level != 0 or block.map is None:
+            continue
+        if block.type != "paragraph_open":
             break
-        index += 1
-    if removed:
-        return "\n".join(lines[index:]), True
-    return body, False
+        for i in range(*block.map):
+            if lines[i].startswith("    ") or not lines[i].lstrip(" ").startswith(TRANSPORT_HEADER_PREFIXES):
+                return ("\n".join(lines[i:]), True) if end else (body, False)
+            end = i + 1
+    return ("\n".join(lines[end:]), True) if end else (body, False)
 
 
 def _strip_cookie_block(body: str) -> tuple[str, bool]:
     if COOKIE_BANNER_ACTIONS not in body:
         return body, False
-    # Only standalone controls in ordinary Markdown paragraphs can be deleted.
-    # A heading, an example, or intervening article prose ends the candidate.
     blocks, _ = markdown_blocks(body)
     lines = body.split("\n")
+    keep_from = 0
+    kept: list[str] = []
     start: int | None = None
     for block in blocks:
-        if block.map is None or block.type == "inline":
+        if block.level != 0 or block.map is None:
             continue
         first, end = block.map
-        if block.type != "paragraph_open" or block.level != 0:
+        if block.type not in {"paragraph_open", "bullet_list_open"}:
             start = None
             continue
-        labels = [line.strip() for line in lines[first:end]]
+        labels = [line.strip() for line in lines[first:end] if line.strip()]
         closes = labels[-1] == COOKIE_BANNER_ACTIONS
         controls = labels[:-1] if closes else labels
+        # CommonMark can include the unindented closing row in a list item.
+        # Only the known checkbox rows may precede it in a list block.
+        if block.type == "bullet_list_open" and not all(COOKIE_OPTION_RE.fullmatch(label) for label in controls):
+            start = None
+            continue
         if any(label not in COOKIE_BANNER_LABELS and not COOKIE_BANNER_VENDOR_LINK.fullmatch(label)
                and not COOKIE_OPTION_RE.fullmatch(label) for label in controls):
             start = None
@@ -378,23 +383,24 @@ def _strip_cookie_block(body: str) -> tuple[str, bool]:
         ):
             start = first
         if start is not None and closes:
-            return "\n".join(lines[:start] + lines[end:]), True
+            kept.extend(lines[keep_from:start])
+            keep_from = end
+            start = None
+    if keep_from:
+        return "\n".join(kept + lines[keep_from:]), True
     return body, False
 
 
 def _strip_blob_localhost(body: str) -> tuple[str, bool]:
     if not BLOB_LOCALHOST_RE.search(body):
         return body, False
-    # A URL on its own line can be the destination in a multiline reference.
     blocks, _ = markdown_blocks(body)
-    definition_lines = {
-        i for block in blocks if block.type == "definition" and block.map
-        for i in range(*block.map)
-    }
     lines = body.split("\n")
-    updated = "\n".join(line for i, line in enumerate(lines)
-                        if i in definition_lines or not BLOB_LOCALHOST_RE.fullmatch(line))
-    return updated, updated != body
+    removable = {
+        i for block in blocks if block.type == "paragraph_open" and block.level == 0 and block.map
+        for i in range(*block.map) if BLOB_LOCALHOST_RE.fullmatch(lines[i])
+    }
+    return "\n".join(line for i, line in enumerate(lines) if i not in removable), bool(removable)
 
 
 def _cleanup_body(body: str) -> tuple[str, list[str]]:
@@ -426,11 +432,10 @@ def _render_frontmatter(metadata: dict[str, Any]) -> str:
     ordered_keys.extend(key for key in metadata if key not in ordered_keys)
 
     ordered = {key: metadata[key] for key in ordered_keys}
-    return "---\n" + yaml.safe_dump(ordered, allow_unicode=True, sort_keys=False) + "---"
+    return "---\n" + dump_simple_yaml(ordered) + "---"
 
 
-def _compose_text(metadata: dict[str, Any], body: str) -> str:
-    frontmatter = _render_frontmatter(metadata)
+def _compose_text(frontmatter: str, body: str) -> str:
     if body:
         return f"{frontmatter}\n\n{body}"
     return f"{frontmatter}\n"
@@ -438,8 +443,12 @@ def _compose_text(metadata: dict[str, Any], body: str) -> str:
 
 def raw_markdown_capture_review_reasons(document: RawMarkdownDocument) -> list[str]:
     """Share title resolution and noise-aware analysis across all report callers."""
-    title = _extract_title(document)
     cleaned_body, _ = _cleanup_body(document.body)
+    return _capture_reasons(document, cleaned_body)
+
+
+def _capture_reasons(document: RawMarkdownDocument, cleaned_body: str) -> list[str]:
+    title = _extract_title(document)
     reasons = capture_review_reasons(
         body=document.body, title=title or "", filename=document.path.name,
     )
@@ -453,41 +462,42 @@ def raw_markdown_capture_review_reasons(document: RawMarkdownDocument) -> list[s
 
 def raw_markdown_quality_report(vault: Path, path: Path) -> RawMarkdownQualityReport:
     document = load_raw_markdown_document(path)
+    cleaned_body, removed = _cleanup_body(document.body)
+    return _quality_report(vault, document, cleaned_body, removed)
+
+
+def _quality_report(
+    vault: Path, document: RawMarkdownDocument, cleaned_body: str, removed: list[str],
+) -> RawMarkdownQualityReport:
     body = document.body
     title = _string_value(document.frontmatter.get("title"))
     source = _string_value(document.frontmatter.get("source"))
     published = _string_value(document.frontmatter.get("published"))
     created = _string_value(document.frontmatter.get("created"))
 
-    transport_noise_present = any(
-        body_line.strip().startswith(prefix)
-        for body_line in body.splitlines()
-        for prefix in TRANSPORT_HEADER_PREFIXES
-    )
     cookie_noise_present = any(
         marker in body
         for marker in COOKIE_NOISE_MARKERS
     ) or any(COOKIE_OPTION_RE.match(line.strip()) for line in body.splitlines())
-    _, blob_noise_present = _strip_blob_localhost(body)
     replacement_char_present = REPLACEMENT_CHAR in body
     manual_review_reasons: list[str] = []
     if replacement_char_present:
         manual_review_reasons.append("replacement_char")
     if source is None:
         manual_review_reasons.append("missing_source")
-    capture_reasons = raw_markdown_capture_review_reasons(document)
+    capture_reasons = _capture_reasons(document, cleaned_body)
     manual_review_reasons.extend(capture_reasons)
 
     return RawMarkdownQualityReport(
-        path=report_path(vault, path),
+        path=report_path(vault, document.path),
         frontmatter_present=document.frontmatter_present,
         missing_title=title is None,
         missing_source=source is None,
         blank_published=published is None,
         blank_created=created is None,
-        transport_noise_present=transport_noise_present,
+        transport_noise_present="transport_header" in removed,
         cookie_noise_present=cookie_noise_present,
-        blob_noise_present=blob_noise_present,
+        blob_noise_present="blob_localhost" in removed,
         replacement_char_present=replacement_char_present,
         capture_review_reasons=capture_reasons,
         manual_review_required=bool(manual_review_reasons),
@@ -498,20 +508,22 @@ def raw_markdown_quality_report(vault: Path, path: Path) -> RawMarkdownQualityRe
 def normalize_raw_markdown_file(vault: Path, path: Path) -> RawMarkdownNormalizationResult:
     document = load_raw_markdown_document(path)
     metadata = _build_normalized_metadata(document)
-    capture_reasons = raw_markdown_capture_review_reasons(document)
     cleaned_body, removed_noise_classes = _cleanup_body(document.body)
+    quality = _quality_report(vault, document, cleaned_body, removed_noise_classes)
 
     manual_review_reasons: list[str] = []
     if REPLACEMENT_CHAR in cleaned_body:
         manual_review_reasons.append("replacement_char")
     if _string_value(metadata.get("source")) is None:
         manual_review_reasons.append("missing_source")
-    manual_review_reasons.extend(capture_reasons)
+    manual_review_reasons.extend(quality.capture_review_reasons)
 
-    semantic_change = _metadata_changed(document, metadata) or _body_changed(document.body, cleaned_body)
     normalized_text = document.text
-    if not document.frontmatter_present or semantic_change:
-        normalized_text = _compose_text(metadata, cleaned_body)
+    if _metadata_changed(document, metadata):
+        normalized_text = _compose_text(_render_frontmatter(metadata), cleaned_body)
+    elif _body_changed(document.body, cleaned_body):
+        original_header = document.text.removesuffix(document.body).removesuffix("\n")
+        normalized_text = _compose_text(original_header, cleaned_body)
     pre_sha256 = _sha256_text(document.text)
     post_sha256 = _sha256_text(normalized_text)
 
@@ -525,7 +537,7 @@ def normalize_raw_markdown_file(vault: Path, path: Path) -> RawMarkdownNormaliza
         removed_noise_classes=removed_noise_classes,
         manual_review_required=bool(manual_review_reasons),
         manual_review_reasons=manual_review_reasons,
-        quality=raw_markdown_quality_report(vault, path),
+        quality=quality,
         text=normalized_text,
     )
 

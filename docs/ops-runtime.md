@@ -412,8 +412,11 @@ the new checks. Capture review does not change route/absorption authority.
 
 Normalization removes a cookie banner only when standalone consent controls lead
 to its closing action row. It preserves quoted notices, unfinished banners,
-intervening article prose and code examples. Metadata repairs retain structured
-YAML values and the indentation of the first Markdown block.
+intervening article prose and code examples. Checkbox-only lists can occur
+between the opening and closing controls. Transport headers and local blob
+images are removed from eligible paragraphs. Metadata repairs retain structured
+YAML values and explicit timestamp types. JSON reports show dates in ISO format.
+Body-only cleanup preserves the original frontmatter.
 
 Both report producers bind the complete raw and source-page file sets in
 `input_fingerprints.raw_files` and `input_fingerprints.source_pages`. Each digest

@@ -34,6 +34,19 @@ def _drop_implicit_resolver(tag: str) -> None:
 _drop_implicit_resolver("tag:yaml.org,2002:timestamp")
 
 
+class WikiDumper(yaml.SafeDumper):
+    def represent_scalar(self, tag: str, value: str, style: str | None = None) -> yaml.ScalarNode:
+        # Quoting a timestamp forces its explicit tag. SafeDumper also quotes
+        # date-looking strings, so both WikiLoader and standard YAML readers agree.
+        if tag == "tag:yaml.org,2002:timestamp":
+            style = "'"
+        return super().represent_scalar(tag, value, style)
+
+
+def dump_simple_yaml(data: dict[str, Any]) -> str:
+    return yaml.dump(data, Dumper=WikiDumper, allow_unicode=True, sort_keys=False)
+
+
 def parse_simple_yaml(text: str) -> dict[str, Any]:
     data = yaml.load(text, Loader=WikiLoader)
     if data is None:
