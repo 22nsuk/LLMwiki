@@ -13,6 +13,7 @@ from typing import Any, NamedTuple
 
 from ops.scripts.core.command_runtime import TimedProcessResult, run_with_timeout
 from ops.scripts.core.output_runtime import sanitize_report_text
+from ops.scripts.core.source_tree_fingerprint_runtime import release_source_file_digests
 
 TAIL_LINE_COUNT = 80
 RELEASE_BUILDER_ENVIRONMENT = ".venv clean release-builder"
@@ -258,6 +259,14 @@ def _pytest_runtime(vault: Path, launcher: list[str], args: list[str]) -> _Pytes
         try:
             _, observation = _observe_pytest(vault, launcher, args, "runtime", 15)
             if observation:
+                # Directory-scoped fixtures apply by node ancestry, independent
+                # of whether the selector made pytest import them at startup.
+                # Keep external/excluded conftests bound to the actual invocation.
+                tree = release_source_file_digests(vault, "conftest.py")
+                scoped = observation.pop("scoped_conftests")
+                outside = {path: digest for path, digest in scoped.items() if tree.get(path) != digest}
+                inputs = [observation["options_digest"], tree, outside]
+                observation["options_digest"] = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
                 observation["configured_args"] = tuple(observation["configured_args"])
                 return _PytestRuntime(**observation)
         except OSError:
@@ -287,6 +296,14 @@ def pytest_limits_collection(command: list[str]) -> bool:
                            "junit_logging", "junit_log_passing_tests", "junit_duration_report", "junit_family"}:
                 return True
     return False
+
+
+def pytest_selection_identity(command: list[str]) -> str:
+    """Keep ordered selectors and operands separately from outcome-affecting options."""
+    return json.dumps([
+        (arg.option, arg.value) for arg in parsed_pytest_args(command)
+        if arg.option is None or arg.option in PYTEST_COLLECTION_FILTER_FLAGS
+    ])
 
 
 def _outcome_options(command: list[str]) -> list[str]:
@@ -410,7 +427,7 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v8|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v9|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}"
            f"|junit_prefix={execution_environment.get('junit_prefix', '')}")
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]

@@ -56,6 +56,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         display_command as _display_command,
         parse_pytest_counts,
         pytest_launcher,
+        pytest_selection_identity,
         recorded_toolchain_fingerprint,
         semantic_command,
         semantic_command_text as _semantic_command_text,
@@ -162,6 +163,7 @@ else:
         display_command as _display_command,
         parse_pytest_counts,
         pytest_launcher,
+        pytest_selection_identity,
         recorded_toolchain_fingerprint,
         semantic_command,
         semantic_command_text as _semantic_command_text,
@@ -456,6 +458,7 @@ def collect_pytest_nodeid_digest(
             suite=suite,
             semantic_command=_collection_semantic_command_text(vault, command),
             toolchain_fingerprint=collection_toolchain,
+            selection_identity=pytest_selection_identity(command),
             nodeids=nodeids,
             selection_kind=(
                 "selector_subset"
@@ -667,6 +670,7 @@ def _test_execution_text_inputs(
 ) -> dict[str, str]:
     return {
         "wrapped_command": _display_command(vault, request.command),
+        "pytest_selection": pytest_selection_identity(request.command),
         "suite": request.suite,
         "suite_coverage": json.dumps(observations.coverage, sort_keys=True, separators=(",", ":")),
         "deselected_tests": json.dumps(
@@ -1042,12 +1046,13 @@ def reusable_aggregate_summary_diagnostics(
     *,
     suite: str,
     expected_toolchain: str | None = None,
+    command: list[str] | None = None,
 ) -> dict[str, Any]:
     from ops.scripts.test.test_execution_aggregate_runtime import (
         reusable_aggregate_summary_diagnostics as _diagnostics,
     )
 
-    return _diagnostics(vault, path_value, suite=suite, expected_toolchain=expected_toolchain)
+    return _diagnostics(vault, path_value, suite=suite, expected_toolchain=expected_toolchain, command=command)
 
 
 def _summary_shard_paths(vault: Path, aggregate_from: list[str], aggregate_dir: str) -> list[str]:
@@ -1191,9 +1196,15 @@ def _run_aggregate_cli(vault: Path, args: argparse.Namespace, expected_toolchain
         suite=args.suite,
         policy_path=args.policy,
     )
-    if expected_toolchain is not None and recorded_toolchain_fingerprint(report) != expected_toolchain:
-        print("aggregate shard toolchain does not match the requested pytest environment", file=sys.stderr)
-        return 1
+    if expected_toolchain is not None:
+        from ops.scripts.test.test_execution_aggregate_runtime import (
+            aggregate_request_checks,
+        )
+
+        checks = aggregate_request_checks(report, expected_toolchain, args.command)
+        if not all(checks.values()):
+            print("aggregate shard request mismatch:", ", ".join(k for k in checks if not checks[k]), file=sys.stderr)
+            return 1
     digest = report.get("pytest_collect_nodeid_digest")
     if (
         args.refresh_revision_if_same_tree
@@ -1580,6 +1591,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.reuse_from or args.out,
                 suite=args.suite,
                 expected_toolchain=expected_toolchain,
+                command=args.command,
             )
             if (
                 args.refresh_revision_if_same_tree

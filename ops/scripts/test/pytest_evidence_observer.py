@@ -10,6 +10,7 @@ import platform
 import shutil
 import sys
 from collections.abc import Iterator, Mapping
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING
@@ -39,19 +40,63 @@ def _path_identity(path: Path, invocation_dir: Path) -> str:
     return path.relative_to(invocation_dir).as_posix() if path.is_relative_to(invocation_dir) else path.as_posix()
 
 
-def _plugin_inputs(manager: pytest.PytestPluginManager, invocation_dir: Path) -> list[tuple]:
+def _plugin_code_digest(plugin: object) -> str:
+    if isinstance(plugin, ModuleType):
+        module = plugin
+    else:
+        module = sys.modules[getattr(plugin, "__module__", type(plugin).__module__)]
+
+    archive = getattr(module.__loader__, "archive", None)
+    if archive:
+        # zipimport paths are archive members, not individually readable files.
+        with Path(archive).open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    # Editable distributions may omit the source from RECORD. Include helpers
+    # that fixtures import during execution. Stop at shared namespace packages.
+    package = module
+    while "." in package.__name__:
+        parent = sys.modules[package.__name__.rpartition(".")[0]]
+        if not getattr(parent, "__file__", None):
+            break
+        package = parent
+    hashes = {}
+    code_suffixes = (".py", ".pyc", *EXTENSION_SUFFIXES)
+    for index, root in enumerate(map(Path, getattr(package, "__path__", ()))):
+        for path in root.rglob("*"):
+            relative = path.relative_to(root)
+            if "__pycache__" in relative.parts or not path.name.endswith(code_suffixes):
+                continue
+            if path.is_file():
+                hashes[f"{index}/{relative.as_posix()}"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    if module.__file__:
+        hashes["<entry>"] = hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
+    return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+
+
+def _plugin_inputs(
+    manager: pytest.PytestPluginManager, invocation_dir: Path,
+) -> tuple[list[tuple], dict[str, str]]:
     # Pluggy records distribution metadata only for entry-point loading. The
     # same installed plugin may instead be imported by module name with -p.
     entry_points = dict(manager.list_plugin_distinfo())
     owners: Mapping[str, list[str]] | None = None
     inputs: list[tuple] = []
+    scoped_conftests: dict[str, str] = {}
     for name, plugin in manager.list_name_plugin():
         if isinstance(plugin, ModuleType) and plugin in manager._conftest_plugins:
             path = Path(name)
-            inputs.append(("conftest", _path_identity(path, invocation_dir), hashlib.sha256(path.read_bytes()).hexdigest()))
+            identity = _path_identity(path, invocation_dir)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            if manager.get_hookcallers(plugin):
+                # Hooks can act globally or only when registered before startup.
+                inputs.append(("conftest", identity, digest))
+            else:
+                scoped_conftests[identity] = digest
         elif plugin in entry_points:
             dist = entry_points[plugin]
-            inputs.append((name, getattr(plugin, "__name__", None), dist.project_name, dist.version))
+            inputs.append((name, getattr(plugin, "__name__", None), dist.project_name, dist.version,
+                           _plugin_code_digest(plugin)))
         elif isinstance(plugin, ModuleType):
             module = plugin.__name__
             if module == __name__ or module.partition(".")[0] == "_pytest":
@@ -60,11 +105,8 @@ def _plugin_inputs(manager: pytest.PytestPluginManager, invocation_dir: Path) ->
                 owners = metadata.packages_distributions()
             packages = sorted(owners.get(module.partition(".")[0], []))
             versions = [(package, metadata.version(package)) for package in packages]
-            # Local and editable modules may lack installer ownership metadata.
-            source = Path(plugin.__file__) if plugin.__file__ else None
-            digest = hashlib.sha256(source.read_bytes()).hexdigest() if source and source.is_file() else None
-            inputs.append((name, module, versions, digest))
-    return inputs
+            inputs.append((name, module, versions, _plugin_code_digest(plugin)))
+    return inputs, scoped_conftests
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
@@ -91,17 +133,18 @@ def pytest_load_initial_conftests(early_config: pytest.Config, args: list[str]) 
     # A selector path can cause pytest to discover a different config file.
     config_digest = hashlib.sha256(config_file.read_bytes()).hexdigest() if config_file else None
     invocation_dir = early_config.invocation_params.dir
+    plugins, scoped_conftests = _plugin_inputs(early_config.pluginmanager, invocation_dir)
     settings = [sys.warnoptions, configured_args, os.getenv("PYTEST_ADDOPTS", ""), os.getenv("PYTEST_PLUGINS", ""),
                 config_digest, _path_identity(config_file, invocation_dir) if config_file else None,
                 _path_identity(early_config.rootpath, invocation_dir), options.plugins,
-                _plugin_inputs(early_config.pluginmanager, invocation_dir), _argument_file_inputs(args)]
+                plugins, _argument_file_inputs(args)]
     _write_observation(
         python_version=platform.python_version(), pytest_version=pytest.__version__,
         optimize=sys.flags.optimize, autoload_disabled=disabled, disable_autoload_option=option,
         options_digest=hashlib.sha256(json.dumps(settings).encode()).hexdigest(),
         cache_dependent_selection=any(getattr(options, key, False)
                                       for key in ("lf", "stepwise", "stepwise_skip", "stepwise_reset")),
-        configured_args=configured_args, junit_prefix=getattr(options, "junitprefix", None) or "",
+        scoped_conftests=scoped_conftests, configured_args=configured_args, junit_prefix=getattr(options, "junitprefix", None) or "",
     )
     raise SystemExit(0)
 

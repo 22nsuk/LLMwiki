@@ -30,6 +30,7 @@ from ops.scripts.core.source_tree_fingerprint_runtime import (
 )
 from ops.scripts.test.test_execution_command_runtime import (
     build_execution_environment,
+    pytest_selection_identity,
     recorded_toolchain_fingerprint,
     toolchain_fingerprint as _toolchain_fingerprint,
 )
@@ -81,12 +82,23 @@ def requested_aggregate_toolchain(vault: Path, command: list[str], suite: str) -
     return _toolchain_fingerprint(environment)
 
 
+def aggregate_request_checks(
+    report: dict[str, Any], toolchain: str, command: list[str],
+) -> dict[str, bool]:
+    return {
+        "toolchain_fingerprint": recorded_toolchain_fingerprint(report) == toolchain,
+        "pytest_selection": report["input_fingerprints"].get("pytest_selection")
+        == _sha256_text(pytest_selection_identity(command)),
+    }
+
+
 def reusable_aggregate_summary_diagnostics(
     vault: Path,
     path_value: str | Path,
     *,
     suite: str,
     expected_toolchain: str | None = None,
+    command: list[str] | None = None,
 ) -> dict[str, Any]:
     path = Path(path_value)
     if not path.is_absolute():
@@ -118,11 +130,11 @@ def reusable_aggregate_summary_diagnostics(
         and collection_manifest_reference_is_rebindable(vault, digest)
     )
     if expected_toolchain is None:
-        expected_toolchain = requested_aggregate_toolchain(vault, [], suite)
+        expected_toolchain = requested_aggregate_toolchain(vault, command or [], suite)
     checks = {
         "artifact_kind": existing.get("artifact_kind") == "test_execution_summary",
         "status": existing.get("status") == "pass",
-        "toolchain_fingerprint": recorded_toolchain_fingerprint(existing) == expected_toolchain,
+        **aggregate_request_checks(existing, expected_toolchain, command or []),
         "execution_evidence": current_artifact_consistency["status"] != "fail" and not execution_evidence_failures(
             existing.get("pytest_collect_nodeid_digest", {}),
             existing.get("nodeid_outcome_consistency", {}),
@@ -536,6 +548,9 @@ def build_aggregate_report(
             ),
         },
     )
+    selections = {shard["input_fingerprints"].get("pytest_selection") for shard in shards}
+    if len(selections) == 1 and (selection := selections.pop()):
+        envelope["input_fingerprints"]["pytest_selection"] = selection
     dependency = merge_local_corpus_policy_dependencies(vault, [envelope, *shards])
     envelope["input_fingerprints"]["local_corpus_policy"] = dependency
     if dependency == UNKNOWN_LOCAL_CORPUS_POLICY:

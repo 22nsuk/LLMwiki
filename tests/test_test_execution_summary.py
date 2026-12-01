@@ -704,7 +704,10 @@ def test_disagreeing_workers_cannot_issue_collection_manifest(tmp_path: Path, mo
     assert not (tmp_path / "tmp/executed").exists()
 
 
-def test_changed_pytest11_registration_invalidates_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("change", ["unregister", "implementation"])
+def test_changed_pytest11_registration_invalidates_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str,
+) -> None:
     vault = tmp_path / "vault"
     vault.mkdir()
     seed_minimal_vault(vault)
@@ -712,13 +715,17 @@ def test_changed_pytest11_registration_invalidates_pass(tmp_path: Path, monkeypa
     metadata = plugins / "fixture_plugin-1.dist-info"
     metadata.mkdir(parents=True)
     (metadata / "METADATA").write_text("Metadata-Version: 2.1\nName: fixture-plugin\nVersion: 1\n")
-    (plugins / "fixture_plugin.py").write_text("")
+    package = plugins / "fixture_plugin"
+    package.mkdir()
+    (package / "__init__.py").write_text("from .fixtures import enabled\n")
+    fixture = package / "fixtures.py"
+    fixture.write_text("import pytest\n@pytest.fixture\ndef enabled(): return True\n")
     entry = metadata / "entry_points.txt"
     entry.write_text("[pytest11]\nfixture-plugin = fixture_plugin\n")
     monkeypatch.setenv("PYTHONPATH", str(plugins))
     monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
     (vault / "test_plugin.py").write_text(
-        "def test_plugin(request): assert request.config.pluginmanager.hasplugin('fixture-plugin')\n"
+        "def test_plugin(request): assert request.config.pluginmanager.hasplugin('fixture-plugin') and request.getfixturevalue('enabled')\n"
     )
     args = ["--vault", str(vault), "--collect-nodeids", "--out", "tmp/run.json"]
     command = ["--", sys.executable, "-m", "pytest"]
@@ -726,7 +733,10 @@ def test_changed_pytest11_registration_invalidates_pass(tmp_path: Path, monkeypa
     out = vault / "tmp/run.json"
     passing = out.read_bytes()
     assert summary_main([*args, "--reuse-only", *command]) == 0
-    entry.unlink()
+    if change == "unregister":
+        entry.unlink()
+    else:
+        fixture.write_text("import pytest\n@pytest.fixture\ndef enabled(): return False\n")
     assert summary_main([*args, "--reuse-only", *command]) == 1
     assert out.read_bytes() == passing
     assert summary_main([*args, *command]) == 1
@@ -745,6 +755,27 @@ def test_console_probe_respects_noconftest(tmp_path: Path, monkeypatch: pytest.M
     assert report["counts"]["passed"] == 1
     assert report["pytest_collect_nodeid_digest"]["nodeid_count"] == 1
     assert summary_main([*args, "--reuse-only", *command]) == 0
+
+
+def test_partial_aggregate_checks_requested_selection(tmp_path: Path) -> None:
+    seed_minimal_vault(tmp_path)
+    (tmp_path / "test_pair.py").write_text("def test_first(): pass\ndef test_second(): assert False\ndef test_third(): pass\n")
+    command = ["--", sys.executable, "-m", "pytest", "-k"]
+    args = ["--vault", str(tmp_path), "--suite", "fast"]
+    shard, aggregate = "tmp/shard.json", "tmp/aggregate.json"
+    assert summary_main([*args, "--out", shard, *command, "first"]) == 0
+    assert summary_main([*args, "--aggregate-from", shard, "--out", aggregate]) == 0
+    passing = (tmp_path / aggregate).read_bytes()
+    reuse = [*args, "--aggregate", "--reuse-only", "--out", aggregate]
+    assert summary_main([*reuse, *command, "first"]) == 0
+    assert summary_main([*reuse, *command, "second"]) == 1
+    assert (tmp_path / aggregate).read_bytes() == passing
+    assert summary_main([*args, "--aggregate-from", shard, "--out", aggregate, *command, "second"]) == 1
+    assert (tmp_path / aggregate).read_bytes() == passing
+    assert summary_main([*args, "--out", "tmp/third.json", *command, "third"]) == 0
+    assert summary_main([*args, "--aggregate-from", shard, "--aggregate-from", "tmp/third.json", "--out", aggregate]) == 0
+    assert summary_main([*reuse, *command, "first"]) == 1
+    assert summary_main([*args, "--out", shard, *command, "second"]) == 1
 
 
 def test_full_make_reuse_checks_requested_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -893,7 +924,7 @@ def test_collection_only_rejects_launcher_drift_before_writing_manifest(tmp_path
     assert target.read_bytes() == b"previous manifest"
 
 
-@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7, 8])
 def test_old_fingerprints_require_fresh_execution(tmp_path: Path, version: int) -> None:
     seed_minimal_vault(tmp_path)
     command = [sys.executable, "-m", "pytest"]
@@ -917,6 +948,8 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, version: int) 
     else:
         prefix = "pytest-launcher-v2" if version == 2 else f"pytest-launcher-v3|optimize={env['python_optimize']}"
         legacy = f"{prefix}|{versions}|options={env['python_options_sha256']}|{plugin}"
+    if version == 8:
+        legacy += f"|junit_prefix={env['junit_prefix']}"
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]
     diagnostics = reuse_currentness_diagnostics(
         report, vault=tmp_path, command=command, suite="unit",

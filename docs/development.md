@@ -252,8 +252,11 @@ vault. It fingerprints the config location and contents, configured `addopts`,
 plugins loaded through entry points, `-p`, and initial conftests (including
 `pytest_plugins`), together with their distribution versions. Collection
 uses the execution's selectors and plugins and records pytest's final item IDs
-directly. Collection uses a private copy of the pytest cache, including dangling
-plugin links. JUnit and log output files are reserved for execution. Reports
+directly. Plugin fingerprints cover the registered module and package code,
+including fixture helpers in editable installations. The fingerprint binds source-tree conftests by
+path and contents. Conftests registering hooks also retain their startup
+identity because their registration time can affect execution. Collection uses
+a private copy of the pytest cache, including dangling plugin links. JUnit and log output files are reserved for execution. Reports
 record the effective JUnit classname prefix so later readers can match each XML
 case to its collected node ID.
 
@@ -303,7 +306,9 @@ explicit full-proof lanes such as `make release-run-ready` or
 `make test-execution-summary-full-revision-rebind` when a lightweight workflow
 may reuse same-tree evidence, especially after the prepared tree has been
 committed. Local aggregate reuse and revision rebinding probe the requested
-pytest environment before reusing a passing result. Pass the original pytest
+pytest environment and the shard selectors before reusing a passing result.
+An aggregate combining different selections can still report their outcomes,
+but cannot satisfy a request to reuse a single selection. Pass the original pytest
 command after `--` when checking an aggregate directly. The default probe uses
 the summary interpreter with `-m pytest`. These checks load initial conftests
 and plugins and finish before test collection or execution. This keeps the expensive run in the prepare phase

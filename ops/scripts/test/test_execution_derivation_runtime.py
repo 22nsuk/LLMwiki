@@ -96,6 +96,7 @@ def build_collection_manifest(
     toolchain_fingerprint: str,
     nodeids: Sequence[str],
     selection_kind: str,
+    selection_identity: str | None = None,
     deselected_tests: list[dict[str, Any]],
     deselection_lifecycle: dict[str, Any],
     policy_path: str | None = None,
@@ -126,6 +127,7 @@ def build_collection_manifest(
             text_inputs={
                 "suite": suite,
                 "selection_kind": selection_kind,
+                **({"pytest_selection": selection_identity} if selection_identity is not None else {}),
                 "semantic_command": semantic_command,
                 "nodeids": "\n".join(canonical),
                 "deselected_tests": json.dumps(
@@ -441,28 +443,13 @@ def _xml_local_name(tag: str) -> str:
 
 
 def _xunit_identity_for_nodeid(nodeid: str, prefix: str) -> tuple[str, str]:
-    parts: list[str] = []
-    segment_start = 0
-    bracket_depth = 0
-    index = 0
-    while index < len(nodeid):
-        character = nodeid[index]
-        if character == "[":
-            bracket_depth += 1
-        elif character == "]" and bracket_depth:
-            bracket_depth -= 1
-        elif bracket_depth == 0 and nodeid.startswith("::", index):
-            parts.append(nodeid[segment_start:index])
-            index += 2
-            segment_start = index
-            continue
-        index += 1
-    parts.append(nodeid[segment_start:])
-    if len(parts) < 2:
+    module, separator, tail = nodeid.partition("::")
+    if not separator:
         raise ValueError(f"nodeid has no test name: {nodeid}")
-    module_name = parts[0][:-3].replace("/", ".")
-    classname = ".".join([module_name, *parts[1:-1]])
-    return (f"{prefix}.{classname}" if prefix else classname), parts[-1]
+    names, bracket, parameters = tail.partition("[")
+    *classes, test = names.split("::")
+    classname = ".".join([module.removesuffix(".py").replace("/", "."), *classes])
+    return (f"{prefix}.{classname}" if prefix else classname), test + bracket + parameters
 
 
 def _junit_outcome(testcase: ET.Element) -> str:
@@ -822,6 +809,9 @@ def _derived_input_fingerprints(
             selected_manifest["semantic_command_sha256"]
         ),
     }
+    selection = selected_manifest.get("input_fingerprints", {}).get("pytest_selection")
+    if selection:
+        fingerprints["pytest_selection"] = selection
     # Keep policy binding even without an overlay so its creation invalidates
     # derived evidence through the same freshness checks as direct reports.
     for key in ("policy", "custom_policy_path"):

@@ -126,6 +126,7 @@ def test_xunit2_classname_name_and_parametrized_names_map_to_canonical_nodeids()
     "parameter_id",
     [
         pytest.param("a::b", id="double-colon"),
+        pytest.param("]::part", id="closing-bracket-before-double-colon"),
         pytest.param(r"        if b:\n", id="escaped-newline"),
         pytest.param(r"folder\file", id="windows-path-value"),
     ],
@@ -297,6 +298,45 @@ def test_derived_cli_rejects_incompatible_collection(
                       "--selection-manifest", selected, "--junit-xml-path", junit]) == 1
     assert "selected collection toolchain_fingerprint mismatch" in capsys.readouterr().err
     assert not (tmp_path / "tmp/derived.json").exists()
+
+
+@pytest.mark.parametrize("startup_hook", [False, True])
+def test_derive_nested_fixture_with_opaque_parameter_id(tmp_path: Path, startup_hook: bool) -> None:
+    seed_minimal_vault(tmp_path)
+    nested = tmp_path / "tests/unit"
+    nested.mkdir(parents=True, exist_ok=True)
+    conftest = nested / "conftest.py"
+    fixture = "import pytest\nvalue = 42\n@pytest.fixture\ndef answer(): return value\n"
+    if startup_hook:
+        fixture += "def pytest_sessionstart(session):\n    global value\n    value = 0\n"
+    conftest.write_text(fixture)
+    (nested / "test_nested.py").write_text(
+        "import pytest\n@pytest.mark.parametrize('n', [42], ids=[']::part'])\n"
+        "def test_nested(n, answer): assert n == answer\n"
+    )
+    common = ["--vault", str(tmp_path), "--collect-nodeids"]
+    launcher = ["--", sys.executable, "-m", "pytest"]
+    full = [*common, "--suite", "full"]
+    all_ids, subset, junit, report = "tmp/all.json", "tmp/subset.json", "tmp/junit.xml", "tmp/full.json"
+    assert summary_main([*full, "--collection-only", "--out", all_ids, *launcher]) == 0
+    assert summary_main([*full, "--out", report, "--collection-manifest", all_ids, "--junit-xml-path", junit,
+                         *launcher, "--junitxml", junit]) == 0
+    selected = [*common, "--suite", "unit", "--collection-only", "--out", subset,
+                *launcher, "tests/unit/test_nested.py"]
+    assert summary_main(selected) == 0
+    derive = ["--vault", str(tmp_path), "--derive-subset-from-full", "--out", "tmp/derived.json",
+              "--full-summary", report, "--full-collection-manifest", all_ids, "--selection-manifest", subset,
+              "--junit-xml-path", junit]
+    if startup_hook:
+        assert summary_main(derive) == 1
+        assert not (tmp_path / "tmp/derived.json").exists()
+        assert summary_main([*common, "--out", "tmp/direct.json", *launcher, "tests/unit/test_nested.py"]) == 1
+        return
+    assert summary_main(derive) == 0
+    assert json.loads((tmp_path / "tmp/derived.json").read_bytes())["counts"]["passed"] == 1
+    conftest.write_text(conftest.read_text().replace("42", "43"))
+    assert summary_main(selected) == 0
+    assert summary_main(derive) == 1
 
 
 def _derived_fixture(
