@@ -70,6 +70,7 @@ def _result(*, subtests_passed: int = 0) -> TimedProcessResult:
 def _ci_environment() -> dict[str, object]:
     return {
         "python_version": "3.12.10",
+        "python_optimize": 0,
         "python_options_sha256": hashlib.sha256(b"[]").hexdigest(),
         "pytest_version": "8.4.1",
         "plugin_autoload_policy": {

@@ -400,7 +400,11 @@ def test_stored_versions_match_the_process_that_ran_pytest(tmp_path: Path, conso
     )
 
 
-def test_optimization_binds_reuse_collection_and_execution(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["option", "module-env", "console-env"])
+def test_optimization_binds_reuse_collection_and_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    monkeypatch.delenv("PYTHONOPTIMIZE", raising=False)
     seed_minimal_vault(tmp_path)
     test = tmp_path / "tests/test_mode.py"
     test.parent.mkdir(exist_ok=True)
@@ -412,15 +416,21 @@ def test_optimization_binds_reuse_collection_and_execution(tmp_path: Path) -> No
         encoding="utf-8",
     )
     args = ["--vault", str(tmp_path), "--collect-nodeids", "--out", "tmp/report.json"]
-    command = ["-m", "pytest", "tests/test_mode.py"]
-    assert summary_main([*args, "--", sys.executable, *command]) == 0
+    launcher = ["pytest"] if mode == "console-env" else [sys.executable, "-m", "pytest"]
+    command = [*launcher, "tests/test_mode.py"]
+    assert summary_main([*args, "--", *command]) == 0
     report = tmp_path / "tmp/report.json"
     passing = report.read_bytes()
-    assert summary_main([*args, "--reuse-only", "--", sys.executable, "-O", *command]) == 1
+    if mode == "option":
+        command.insert(1, "-O")
+    else:
+        monkeypatch.setenv("PYTHONOPTIMIZE", "1")
+    assert summary_main([*args, "--reuse-only", "--", *command]) == 1
     assert report.read_bytes() == passing
 
-    assert summary_main([*args, "--", sys.executable, "-O", *command]) == 1
+    assert summary_main([*args, "--", *command]) == 1
     optimized = json.loads(report.read_bytes())
+    assert optimized["execution_environment"]["python_optimize"] == 1
     assert optimized["counts"]["failed"] == 1
     assert optimized["pytest_collect_nodeid_digest"]["sha256"] == hashlib.sha256(
         b"tests/test_mode.py::test_mode[1]\n"
@@ -472,14 +482,21 @@ def test_collection_only_rejects_launcher_drift_before_writing_manifest(tmp_path
     assert target.read_bytes() == b"previous manifest"
 
 
-def test_reporter_based_fingerprint_requires_fresh_execution(tmp_path: Path) -> None:
+@pytest.mark.parametrize("version", [1, 2])
+def test_old_fingerprints_require_fresh_execution(tmp_path: Path, version: int) -> None:
     seed_minimal_vault(tmp_path)
     command = [sys.executable, "-m", "pytest"]
     report = build_report(tmp_path, command=command, suite="unit", duration_ms=1,
                           result=_result(returncode=0, stdout="1 passed"), context=_fixed_context())
     env = report["execution_environment"]
-    legacy = (f"python={env['python_version']}|pytest={env['pytest_version']}|"
-              f"plugin_autoload_disabled={env['plugin_autoload_policy']['autoload_disabled']}")
+    env.pop("python_optimize")
+    versions = f"python={env['python_version']}|pytest={env['pytest_version']}"
+    plugin = f"plugin_autoload_disabled={env['plugin_autoload_policy']['autoload_disabled']}"
+    if version == 1:
+        env.pop("python_options_sha256")
+        legacy = f"{versions}|{plugin}"
+    else:
+        legacy = f"pytest-launcher-v2|{versions}|options={env['python_options_sha256']}|{plugin}"
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]
     diagnostics = reuse_currentness_diagnostics(
         report, vault=tmp_path, command=command, suite="unit",
@@ -1549,8 +1566,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
             seed_minimal_vault(vault)
 
             with patch(
-                "ops.scripts.test.test_execution_command_runtime._pytest_versions",
-                return_value=("3.10.99", "8.3.5"),
+                "ops.scripts.test.test_execution_command_runtime._pytest_runtime",
+                return_value=("3.10.99", "8.3.5", 0),
             ):
                 report = build_report(
                     vault,
