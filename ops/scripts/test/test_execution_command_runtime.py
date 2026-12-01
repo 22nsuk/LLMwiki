@@ -28,6 +28,7 @@ PYTEST_JUNIT_OUTPUT_FLAGS = {"--junit-xml", "--junitxml"}
 PYTEST_OPTION_VALUE_FLAGS = {
     *PYTEST_JUNIT_OUTPUT_FLAGS,
     "-c",
+    "--config-file",
     "-k",
     "-m",
     "-n",
@@ -273,7 +274,7 @@ def pytest_limits_collection(command: list[str]) -> bool:
             return True
         if arg.option == "--":
             continue
-        if arg.option in {"--collect-only", "--co"}:
+        if arg.option in {"--collect-only", "--co", "-c", "--config-file"}:
             return True
         if arg.option not in PYTEST_OPTION_VALUE_FLAGS | PYTEST_BOOLEAN_FLAGS:
             return True
@@ -409,7 +410,7 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v6|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v7|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}")
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 

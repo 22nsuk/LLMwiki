@@ -320,6 +320,7 @@ def validate_full_suite_evidence_bindings(
     _validate_full_summary_collection_contract(summary, collection)
     _validate_summary_collection_digest(summary, collection, collection_bytes)
     junit_count = _validate_summary_junit_digest(summary, junit_bytes)
+    _match_junit_cases(junit_bytes, collection["nodeids"])
     return {
         "collection_count": int(collection["nodeid_count"]),
         "junit_count": junit_count,
@@ -599,11 +600,9 @@ def _junit_subtest_total_for_suite(
     return subtests_passed
 
 
-def parse_junit_testcases(
-    junit_xml: str | bytes,
-    *,
-    expected_nodeids: Sequence[str],
-) -> dict[str, Any]:
+def _match_junit_cases(
+    raw: bytes, expected_nodeids: Sequence[str],
+) -> list[tuple[ET.Element, list[tuple[str, ET.Element]]]]:
     expected = canonical_nodeids(expected_nodeids)
     identity_map: dict[tuple[str, str], str] = {}
     for nodeid in expected:
@@ -614,18 +613,16 @@ def parse_junit_testcases(
                 f"{identity_map[identity]} and {nodeid}"
             )
         identity_map[identity] = nodeid
-    raw = junit_xml.encode("utf-8") if isinstance(junit_xml, str) else bytes(junit_xml)
     try:
         root = ET.fromstring(raw)
     except ET.ParseError as exc:
         raise ValueError(f"JUnit XML is unreadable: {exc}") from exc
-    outcomes: dict[str, str] = {}
+    seen: set[str] = set()
     unmatched: list[str] = []
     duplicates: list[str] = []
-    suite_cases: list[tuple[ET.Element, list[str]]] = []
-    subtests_by_nodeid: dict[str, int | None] = {}
+    suites: list[tuple[ET.Element, list[tuple[str, ET.Element]]]] = []
     for suite in _leaf_junit_suites(root):
-        testcase_outcomes: list[str] = []
+        cases: list[tuple[str, ET.Element]] = []
         testcases = [
             child for child in suite if _xml_local_name(str(child.tag)) == "testcase"
         ]
@@ -638,17 +635,13 @@ def parse_junit_testcases(
             if matched_nodeid is None:
                 unmatched.append(f"{classname}::{name}")
                 continue
-            if matched_nodeid in outcomes:
+            if matched_nodeid in seen:
                 duplicates.append(matched_nodeid)
                 continue
-            outcome = _junit_outcome(testcase)
-            outcomes[matched_nodeid] = outcome
-            testcase_outcomes.append(outcome)
-            subtests_by_nodeid[matched_nodeid] = _junit_subtests_passed_property(
-                testcase
-            )
-        suite_cases.append((suite, testcase_outcomes))
-    missing = sorted(set(expected) - set(outcomes))
+            seen.add(matched_nodeid)
+            cases.append((matched_nodeid, testcase))
+        suites.append((suite, cases))
+    missing = sorted(set(expected) - seen)
     if missing or duplicates or unmatched:
         details = []
         if missing:
@@ -660,6 +653,36 @@ def parse_junit_testcases(
         raise ValueError(
             "JUnit testcase authority derivation failed: " + "; ".join(details)
         )
+    return suites
+
+
+def verify_execution_nodeids(vault: Path, digest: dict[str, Any], junit: dict[str, Any]) -> None:
+    reference = _collection_manifest_reference(vault, digest)
+    if reference is None:
+        raise ValueError("collection manifest no longer matches its recorded digest")
+    payload = (vault / junit["path"]).read_bytes()
+    if hashlib.sha256(payload).hexdigest() != junit.get("sha256"):
+        raise ValueError("JUnit file no longer matches its recorded digest")
+    _match_junit_cases(payload, reference[1]["nodeids"])
+
+
+def parse_junit_testcases(
+    junit_xml: str | bytes,
+    *,
+    expected_nodeids: Sequence[str],
+) -> dict[str, Any]:
+    raw = junit_xml.encode("utf-8") if isinstance(junit_xml, str) else bytes(junit_xml)
+    outcomes: dict[str, str] = {}
+    suite_cases: list[tuple[ET.Element, list[str]]] = []
+    subtests_by_nodeid: dict[str, int | None] = {}
+    for suite, cases in _match_junit_cases(raw, expected_nodeids):
+        testcase_outcomes = []
+        for nodeid, testcase in cases:
+            outcome = _junit_outcome(testcase)
+            outcomes[nodeid] = outcome
+            testcase_outcomes.append(outcome)
+            subtests_by_nodeid[nodeid] = _junit_subtests_passed_property(testcase)
+        suite_cases.append((suite, testcase_outcomes))
     junit_subtests_passed = sum(
         _junit_subtest_total_for_suite(
             suite,

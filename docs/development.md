@@ -82,12 +82,11 @@ the repository lane policy.
 Pytest selection, collection, deselection metadata, and entrypoint guidance use
 one argument parser. Boolean options such as `--cache-clear` do not consume a
 following test path; separated and attached `-k`/`-m`, ini overrides, JUnit
-aliases, and the `--` delimiter retain their pytest meanings. Collection keeps
-configuration, plugins, and selection inputs while omitting execution-output
-options and worker/verbosity settings. Collection applies a final
-`verbosity_test_cases=-1` override before `--` so `addopts`, ini settings, and
-environment options cannot change its one-nodeid-per-line output. The original
-test execution retains its requested verbosity and selection settings.
+aliases, and the `--` delimiter retain their pytest meanings. Collection records
+pytest item IDs directly. Distributed collection uses the requested xdist workers,
+checks that their item lists agree, and shuts them down before scheduling tests.
+Each collection process reads a private snapshot of pytest's cache. Collection
+failures and stepwise resets leave the execution cache intact.
 Selection filters, non-executing options,
 and unrecognized options cannot establish full-suite scope.
 
@@ -250,12 +249,13 @@ level, Python warning options (including `PYTHONWARNINGS`), and the plugin
 autoload setting. The launcher binds node IDs to pytest's root relative to the
 vault. It fingerprints the config location and contents, configured `addopts`,
 `PYTEST_ADDOPTS`, `PYTEST_PLUGINS`, expanded `@argument-files`, and the
-registered pytest entry point plugins and their distribution versions. Collection
+loaded pytest plugins, including modules imported with `-p`, and their distribution versions. Collection
 uses the execution's selectors and plugins and records pytest's final item IDs
 directly. JUnit and log output files are reserved for execution.
 
 Discovery overrides such as `-o python_files=...` produce subset evidence,
-including when supplied through `addopts`. Unrecognized ini overrides also produce
+including when supplied through `addopts`. An explicitly selected config file
+(`-c` or `--config-file`) also produces subset evidence. Unrecognized ini overrides produce
 subset evidence because plugins can use them to narrow discovery. Last-failed and stepwise selections
 depend on mutable pytest cache entries. These commands require fresh execution
 and recheck the selected node IDs when consuming a saved manifest.

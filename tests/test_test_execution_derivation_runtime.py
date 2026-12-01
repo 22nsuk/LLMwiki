@@ -424,6 +424,15 @@ def test_full_suite_sidecar_binding_rejects_collection_and_junit_drift(
             junit_bytes=_junit_xml() + b" ",
         )
 
+    wrong_junit = _junit_xml().replace(b"test_function", b"test_other")
+    assert wrong_junit != _junit_xml()
+    artifact = next(item for item in full_summary["evidence_artifacts"] if item["kind"] == "junit_xml")
+    artifact["sha256"] = hashlib.sha256(wrong_junit).hexdigest()
+    with pytest.raises(ValueError, match="unmatched_or_extra"):
+        validate_full_suite_evidence_bindings(
+            full_summary, full_manifest, collection_bytes=manifest_bytes, junit_bytes=wrong_junit,
+        )
+
 
 def test_selected_subset_sums_only_its_parent_subtest_properties(
     tmp_path: Path,

@@ -261,7 +261,7 @@ def test_partial_execution_cannot_become_full_suite_evidence(
     assert aggregate["represents_full_suite"] is False
 
 
-@pytest.mark.parametrize("source", ["ini", "self-overriding-ini", "environment", "cli"])
+@pytest.mark.parametrize("source", ["ini", "self-overriding-ini", "environment", "cli", "config-file"])
 def test_discovery_override_cannot_certify_full_suite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
@@ -272,6 +272,9 @@ def test_discovery_override_cannot_certify_full_suite(tmp_path: Path, monkeypatc
         if source == "self-overriding-ini":
             override.extend(["-o", "addopts="])
         (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = " + " ".join(override) + "\n")
+    elif source == "config-file":
+        (tmp_path / "quick.ini").write_text("[pytest]\npython_files = test_green.py\n")
+        monkeypatch.setenv("PYTEST_ADDOPTS", "-c quick.ini")
     elif source == "environment":
         monkeypatch.setenv("PYTEST_ADDOPTS", " ".join(override))
     command = ["--", sys.executable, "-m", "pytest", *(override if source == "cli" else [])]
@@ -553,6 +556,109 @@ def test_effective_plugin_autoload_policy_controls_reuse_and_collection(
     assert report["counts"]["failed"] == 1
 
 
+def test_explicit_plugin_upgrade_invalidates_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    seed_minimal_vault(vault)
+    plugins = tmp_path / "plugins"
+    package = plugins / "sample_package"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    metadata = plugins / "sample_dist-1.dist-info"
+    metadata.mkdir()
+    (metadata / "top_level.txt").write_text("sample_package\n")
+    (metadata / "METADATA").write_text("Name: sample-dist\nVersion: 1\n")
+    (package / "plugin.py").write_text(
+        "import pytest\nfrom importlib.metadata import version\n"
+        "@pytest.fixture\ndef release(): return version('sample-dist')\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(plugins))
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (vault / "test_version.py").write_text("def test_version(release): assert release == '1'\n")
+    args = ["--vault", str(vault), "--collect-nodeids", "--out", "tmp/run.json"]
+    command = ["--", sys.executable, "-m", "pytest", "-p", "sample_package.plugin"]
+    assert summary_main([*args, *command]) == 0
+    assert summary_main([*args, "--reuse-only", *command]) == 0
+    (metadata / "METADATA").write_text("Name: sample-dist\nVersion: 2\n")
+    assert summary_main([*args, "--reuse-only", *command]) == 1
+    assert summary_main([*args, *command]) == 1
+    assert json.loads((vault / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
+
+
+def test_collection_failure_keeps_live_cache_absent(tmp_path: Path) -> None:
+    seed_minimal_vault(tmp_path)
+    (tmp_path / "test_broken.py").write_text("raise ValueError('collection failed')\n")
+    digest = collect_pytest_nodeid_digest(tmp_path, [sys.executable, "-m", "pytest"], timeout_seconds=30)
+    assert digest["status"] == "failed"
+    assert not (tmp_path / ".pytest_cache").exists()
+
+
+@pytest.mark.skipif(pytest.version_tuple < (8, 4), reason="stepwise reset requires pytest 8.4")
+def test_stepwise_collection_preserves_live_resume_point(tmp_path: Path) -> None:
+    seed_minimal_vault(tmp_path)
+    (tmp_path / "pytest.ini").write_text("[pytest]\ncache_dir = state\n")
+    (tmp_path / "test_pair.py").write_text("def test_one(): pass\ndef test_two(): assert False\n")
+    command = [sys.executable, "-m", "pytest", "--sw"]
+    assert subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=30).returncode != 0
+    cache = tmp_path / "state/v/cache/stepwise"
+    previous = cache.read_bytes()
+    assert b"test_pair.py::test_two" in previous
+    digest = collect_pytest_nodeid_digest(tmp_path, command, timeout_seconds=30)
+    assert digest["sha256"] == hashlib.sha256(b"test_pair.py::test_two\n").hexdigest()
+    reset = collect_pytest_nodeid_digest(tmp_path, [*command, "--sw-reset"], timeout_seconds=30)
+    assert reset["nodeid_count"] == 2
+    assert cache.read_bytes() == previous
+
+
+def test_worker_collection_matches_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "test_mode.py").write_text(
+        "import os, pytest\nfrom pathlib import Path\n"
+        "mode = os.getenv('TEST_MODE_LABEL', 'worker') if 'PYTEST_XDIST_WORKER' in os.environ else 'controller'\n"
+        "@pytest.mark.parametrize('mode', [mode])\n"
+        "def test_mode(mode): Path('tmp/executed').touch()\n"
+    )
+    # The outer test runner may itself use xdist.
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
+    common = ["--vault", str(tmp_path), "--suite", "full", "--collect-nodeids"]
+    command = ["--", sys.executable, "-m", "pytest", "-p", "xdist.plugin", "-n", "2"]
+    manifest = "tmp/collection.json"
+    junit = "tmp/full.xml"
+    report = "tmp/full.json"
+    assert summary_main([*common, "--collection-only", "--out", manifest, *command]) == 0
+    assert not (tmp_path / "tmp/executed").exists()
+    assert json.loads((tmp_path / manifest).read_bytes())["nodeids"] == ["test_mode.py::test_mode[worker]"]
+    assert summary_main([*common, "--collection-manifest", manifest, "--out", report,
+                         "--junit-xml-path", junit, *command, "--junitxml", junit]) == 0
+    assert (tmp_path / "tmp/executed").exists()
+    assert summary_main(["--vault", str(tmp_path), "--validate-full-suite-sidecars", "--full-summary", report,
+                         "--full-collection-manifest", manifest, "--junit-xml-path", junit]) == 0
+
+    monkeypatch.setenv("TEST_MODE_LABEL", "different")
+    assert summary_main([*common, "--collection-manifest", manifest, "--out", report,
+                         "--junit-xml-path", junit, *command, "--junitxml", junit]) == 1
+    drifted = json.loads((tmp_path / report).read_bytes())
+    assert drifted["returncode"] == 0
+    assert drifted["status"] == "fail"
+    assert not drifted["represents_full_suite"]
+    assert "unmatched_or_extra" in drifted["nodeid_outcome_consistency"]["reason"]
+
+
+def test_disagreeing_workers_cannot_issue_collection_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "test_mode.py").write_text(
+        "import os, pytest\nfrom pathlib import Path\n"
+        "@pytest.mark.parametrize('worker', [os.getenv('PYTEST_XDIST_WORKER')])\n"
+        "def test_mode(worker): Path('tmp/executed').touch()\n"
+    )
+    args = ["--vault", str(tmp_path), "--collect-nodeids", "--collection-only", "--out", "tmp/collection.json"]
+    assert summary_main([*args, "--", sys.executable, "-m", "pytest", "-p", "xdist.plugin", "-n", "2"]) == 1
+    assert not (tmp_path / "tmp/collection.json").exists()
+    assert not (tmp_path / "tmp/executed").exists()
+
+
 def test_changed_pytest11_registration_invalidates_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -713,7 +819,7 @@ def test_collection_only_rejects_launcher_drift_before_writing_manifest(tmp_path
     assert target.read_bytes() == b"previous manifest"
 
 
-@pytest.mark.parametrize("version", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6])
 def test_old_fingerprints_require_fresh_execution(tmp_path: Path, version: int) -> None:
     seed_minimal_vault(tmp_path)
     command = [sys.executable, "-m", "pytest"]

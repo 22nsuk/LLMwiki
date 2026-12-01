@@ -72,6 +72,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         validate_collection_manifest_payload,
         validate_collection_manifest_schema,
         validate_full_suite_evidence_bindings,
+        verify_execution_nodeids,
         write_collection_manifest,
     )
     from ops.scripts.test.test_execution_deselection_runtime import (
@@ -177,6 +178,7 @@ else:
         validate_collection_manifest_payload,
         validate_collection_manifest_schema,
         validate_full_suite_evidence_bindings,
+        verify_execution_nodeids,
         write_collection_manifest,
     )
     from ops.scripts.test.test_execution_deselection_runtime import (
@@ -605,6 +607,15 @@ def _test_execution_observations(
     )
     if coverage["represents_full_suite"] and execution_environment.get("configured_selection"):
         coverage = without_full_suite_coverage(coverage, "configured pytest options limit full-suite evidence")
+    if (coverage["represents_full_suite"] and nodeid_outcome_consistency["status"] == "pass"
+            and collect_nodeid_digest.get("manifest_path")):
+        for artifact in evidence_artifacts:
+            if artifact.get("kind") == "junit_xml":
+                try:
+                    verify_execution_nodeids(vault, collect_nodeid_digest, artifact)
+                except (OSError, ValueError) as exc:
+                    nodeid_outcome_consistency.update(status="fail", reason=str(exc))
+                    break
     failures = execution_evidence_failures(collect_nodeid_digest, nodeid_outcome_consistency, evidence_artifact_consistency)
     status = classify_status(request.result, counts)
     if failures or (pytest_marker_deselected_count and coverage["represents_full_suite"]):
