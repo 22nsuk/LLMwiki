@@ -705,6 +705,16 @@ def test_import_rejects_collection_selection_and_deselection_drift(
     )
 
 
+def test_import_rejects_summary_with_different_collection_order(tmp_path: Path) -> None:
+    bundle = _seed_evidence(tmp_path)
+    _rewrite_bundle_consistently(bundle, json_mutator=lambda data: data[SUMMARY_MEMBER]["input_fingerprints"].update(
+        pytest_nodeids="0" * 64,
+    ))
+    result = _run_import(tmp_path, bundle)
+    assert result["status"] == "fail"
+    assert any(check["code"] == "collection" and "order differs" in check["message"] for check in result["checks"])
+
+
 def test_import_rejects_forged_verification_json_and_wrong_subject(
     tmp_path: Path,
 ) -> None:

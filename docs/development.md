@@ -266,6 +266,9 @@ sources, the probe declines reuse.
 Distributed workers must agree on the collected files and plugin fingerprint.
 Launcher checks use the collection timeout and bind startup-hook arguments
 after parsing and the repository's `LLMWIKI_HYPOTHESIS_MAX_EXAMPLES` setting.
+Collection records changes to pytest warning filters and discovery settings
+after configuration, including on xdist workers. A hook that rewrites discovery
+targets or filters limits the report to the resulting subset.
 For distributed runs the launcher starts the configured xdist workers, reads
 their runtime inputs, and shuts them down without collecting or executing test
 items. The reported Python version and optimization level describe the workers.
@@ -274,7 +277,9 @@ checkout. Worker configurations that require a proxy or synchronization into
 another checkout cannot certify reusable evidence. Direct and
 aggregate reuse compare the collected file hashes and the node IDs in collection
 order. Manifests store that order and a sorted membership digest for JUnit
-matching. This covers implicit discovery, configured `testpaths`, `--pyargs` imports, doctests,
+matching. Full reports, derived reports, and trusted CI imports also check the
+observed order against the saved manifest. Regenerate older reports and
+manifests together before requesting reuse. This covers implicit discovery, configured `testpaths`, `--pyargs` imports, doctests,
 and nested `@argument-files`. Aggregation validates each shard and hashes the
 same bytes. Reuse verifies those hashes through nested aggregates.
 The fingerprint binds source-tree conftests by path and contents. Collection also
@@ -287,6 +292,8 @@ a private copy of the pytest cache, including dangling plugin links. The actual
 run owns JUnit, log files and third-party result reporting. When a plugin owns
 both session startup and finalization, an independent collection could acquire
 resources whose cleanup also writes results. The probe stops before startup.
+The real run owns third-party result writers in `pytest_sessionfinish`,
+`pytest_terminal_summary`, and `pytest_unconfigure`.
 Independent probes also stop before calling third-party `pytest_configure`
 hooks, including hooks registered during collection. Pytest, xdist and the
 Hypothesis plugin have supported configuration paths. A custom configuration
@@ -314,9 +321,7 @@ and recheck the selected node IDs when consuming a saved manifest.
 Subset derivation permits differences in positional test targets, marker and
 keyword expressions, deselection, and supported output options. Plugin,
 warning, and other execution options must agree with the parent run.
-Equivalent Python paths can reuse the same evidence. Regenerate collection
-manifests and summaries produced before this binding to use them for reuse,
-subset derivation, or trusted CI evidence.
+Equivalent Python paths can reuse the same evidence.
 
 Before spending release-grade runtime, prefer the check/plan targets:
 `make release-run-ready-check`, `make release-sealed-run-ready-check`,

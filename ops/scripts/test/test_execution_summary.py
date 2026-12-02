@@ -313,9 +313,8 @@ def collect_pytest_nodeid_digest(
     if not launcher:
         raise ValueError("node ID collection requires a pytest console script or python [options] -m pytest")
     environment = build_execution_environment(vault, command, timeout_seconds=timeout_seconds)
-    collection_toolchain = _toolchain_fingerprint(environment)
     collect_command = [*launcher, "--collect-only", *command[len(launcher):]]
-    if collection_toolchain == "unavailable":
+    if not environment["pytest_options_sha256"]:
         return {"status": "failed", "command": _display_command(vault, collect_command), "nodeid_count": 0,
                 "sha256": "", "reason": "cannot verify pytest launcher for collection"}
     started_at = time.monotonic()
@@ -337,10 +336,8 @@ def collect_pytest_nodeid_digest(
             "duration_ms": elapsed_ms,
         }
     targets = _target_fingerprints(vault, collected.files)
-    plugin_digest = collected.plugins_digest
-    if plugin_digest:
-        environment["collection_plugins_digest"] = plugin_digest
-        collection_toolchain = _toolchain_fingerprint(environment)
+    collected.bind_environment(environment)
+    collection_toolchain = _toolchain_fingerprint(environment)
     nodeids = collected.nodeids
     digest = {
         "status": "collected",
@@ -349,11 +346,12 @@ def collect_pytest_nodeid_digest(
         "command": command_text,
         "nodeid_count": len(nodeids),
         "sha256": collected.nodeids_sha256,
+        "ordered_nodeids_sha256": ordered_nodeid_digest(nodeids),
         "reason": "",
         "duration_ms": elapsed_ms,
         "local_corpus_policy": policy_inputs["local_corpus_policy"],
     }
-    if plugin_digest:
+    if plugin_digest := collected.plugins_digest:
         digest["collection_plugins_digest"] = plugin_digest
     if collection_manifest_out:
         final_environment, final_inputs = observe_execution_inputs(vault, command, timeout_seconds=timeout_seconds,
@@ -497,8 +495,7 @@ def _test_execution_observations(
         )
     else:
         execution_environment = build_execution_environment(vault, request.command, timeout_seconds=request.collect_timeout_seconds)
-        if request.executed_inputs.plugins_digest:
-            execution_environment["collection_plugins_digest"] = request.executed_inputs.plugins_digest
+        request.executed_inputs.bind_environment(execution_environment)
         test_target_fingerprints = _target_fingerprints(vault, request.executed_inputs.files)
         collection_order = ordered_nodeid_digest(request.executed_inputs.nodeids)
         if (request.result.returncode == 0 and execution_environment["pytest_options_sha256"]
@@ -561,6 +558,9 @@ def _test_execution_observations(
                 except (OSError, ValueError) as exc:
                     nodeid_outcome_consistency.update(status="fail", reason=str(exc))
                     break
+    expected_order = collect_nodeid_digest.get("ordered_nodeids_sha256")
+    if expected_order and nodeid_outcome_consistency["status"] == "pass" and expected_order != collection_order:
+        nodeid_outcome_consistency.update(status="fail", reason="executed pytest node ID order differs from collection")
     if (request.executed_inputs is not None and nodeid_outcome_consistency["status"] == "pass"
             and request.executed_inputs.nodeids_sha256 != collect_nodeid_digest.get("sha256")):
         nodeid_outcome_consistency.update(status="fail", reason="executed pytest node IDs differ from collection")
@@ -1454,7 +1454,7 @@ def _executed_report_for_args(
         ):
             raise ValueError("collection pytest targets changed; regenerate the collection manifest")
         if initial_environment["cache_dependent_selection"] and (
-            initial_inputs is None or initial_inputs.nodeids_sha256 != collect_nodeid_digest["sha256"]
+            initial_inputs is None or ordered_nodeid_digest(initial_inputs.nodeids) != collect_nodeid_digest.get("ordered_nodeids_sha256")
         ):
             raise ValueError("pytest collection changed the selected node IDs; regenerate the collection manifest")
     interrupted = False
@@ -1497,8 +1497,8 @@ def _executed_report_for_args(
         raise ValueError("executed pytest plugins differ from the collection manifest")
     if verify_manifest and executed_inputs and initial_inputs != executed_inputs:
         raise ValueError("executed pytest inputs differ from the collection manifest")
-    if not verify_manifest and executed_inputs and executed_inputs.plugins_digest:
-        initial_environment["collection_plugins_digest"] = executed_inputs.plugins_digest
+    if not verify_manifest and executed_inputs is not None:
+        executed_inputs.bind_environment(initial_environment)
     if report["execution_environment"] != initial_environment:
         raise ValueError("pytest execution environment changed during the test command")
     _validate_test_policy_inputs(

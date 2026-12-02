@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import importlib.metadata as metadata
 import json
@@ -304,7 +305,8 @@ def _isolate_outputs(config: pytest.Config) -> None:
         elif name == "pytest_sessionstart":
             # A finish hook can both release resources and overwrite a result.
             # Decline independent verification before starting such a session.
-            finishing = {impl.plugin for impl in manager.hook.pytest_sessionfinish.get_hookimpls()}
+            finishing = {impl.plugin for hook in (manager.hook.pytest_sessionfinish, manager.hook.pytest_unconfigure)
+                         for impl in hook.get_hookimpls()}
             paired = {impl.plugin for impl in methods
                       if impl.plugin in finishing and impl.function.__module__.partition(".")[0] not in _FRAMEWORK_MODULES}
             if paired and _MODE != "runtime":
@@ -312,7 +314,7 @@ def _isolate_outputs(config: pytest.Config) -> None:
             # The metadata-only worker probe doesn't collect. Leave the paired
             # lifecycle to execution, preserving the other worker startup hooks.
             methods = [impl for impl in methods if impl.plugin not in paired]
-        elif name in {"pytest_sessionfinish", "pytest_terminal_summary"}:
+        elif name in {"pytest_sessionfinish", "pytest_terminal_summary", "pytest_unconfigure"}:
             methods = [method for method in methods if method.function.__module__.partition(".")[0] in _FRAMEWORK_MODULES]
         return dispatch(name, methods, kwargs, firstresult)
 
@@ -330,6 +332,33 @@ def _isolate_outputs(config: pytest.Config) -> None:
         config._inicache["cache_dir"] = str(snapshot)
 
 
+def _collection_settings(config: pytest.Config) -> dict[str, str]:
+    # Snapshot values, including lists pytest lets plugins modify in place.
+    # Keep normal CLI selectors out of the toolchain shared by a full run and
+    # its subsets. Only selection changes after parsing constrain full coverage.
+    # Read ini values using a private cache so observation never changes which
+    # configuration a plugin sees on its first getini() call.
+    snapshot = copy.copy(config)
+    snapshot._inicache = config._inicache.copy()
+    options = ("keyword", "markexpr", "deselect", "ignore", "ignore_glob")
+    discovery = ("testpaths", "norecursedirs", "python_files", "python_classes", "python_functions")
+    selection = [
+        config.args,
+        [getattr(config.option, key, None) for key in options],
+        [snapshot.getini(key) for key in discovery if key in config._parser._inidict],
+    ]
+    filters = [snapshot.getini("filterwarnings"), config.known_args_namespace.pythonwarnings, config.option.pythonwarnings]
+    return {"selection": json.dumps(selection, default=os.fspath), "warnings": json.dumps(filters)}
+
+
+def _configuration_changes(config: pytest.Config) -> dict[str, str]:
+    initial = config.stash[_parsed_settings]
+    return {key: value for key, value in _collection_settings(config).items() if value != initial[key]}
+
+
+_parsed_settings = pytest.StashKey[dict[str, str]]()
+_applied_settings = pytest.StashKey[dict[str, str]]()
+_worker_settings = pytest.StashKey[dict[str, str]]()
 _collection_digest = pytest.StashKey[str]()
 _target_files = pytest.StashKey[dict[str, str]]()
 _collected_ids = pytest.StashKey[list[str]]()
@@ -347,6 +376,9 @@ def pytest_xdist_node_collection_finished(node: WorkerController, ids: list[str]
 @pytest.hookimpl(optionalhook=True)
 def pytest_testnodedown(node: WorkerController, error: object) -> None:
     if _MODE != "runtime" and not error:
+        settings = node.workeroutput["configuration_changes"]
+        if settings != node.config.stash.setdefault(_worker_settings, settings):
+            raise pytest.UsageError("workers applied different pytest configuration during collection")
         digest = node.workeroutput["collection_plugins_digest"]
         targets = node.workeroutput["evidence_target_files"]
         if targets != node.config.stash.setdefault(_target_files, targets):
@@ -370,6 +402,22 @@ def pytest_cmdline_main(config: pytest.Config) -> None:
     if _MODE != "runtime":
         config.stash[_release_conftests] = json.loads(Path(__file__).with_suffix(".inputs.json").read_bytes())
         config.stash[_startup_plugins] = config.pluginmanager.get_plugins()
+        config.stash[_parsed_settings] = _collection_settings(config)
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_collection(session: pytest.Session) -> Iterator[None]:
+    config = session.config
+    if _parsed_settings not in config.stash:
+        yield
+        return
+    changes = _configuration_changes(config)
+    yield
+    # Include late conftests before tests or teardown can reset the settings.
+    changes.update(_configuration_changes(config))
+    config.stash[_applied_settings] = changes
+    if hasattr(config, "workerinput"):
+        config.workeroutput["configuration_changes"] = changes
 
 
 def _collection_plugins_digest(config: pytest.Config) -> str:
@@ -420,7 +468,9 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
     if hasattr(config, "workerinput"):
         return
     if _collected_ids in config.stash:
-        _write_observation(nodeids=config.stash[_collected_ids], collection_plugins_digest=digest,
+        settings = config.stash[_applied_settings].copy()
+        settings.update({f"worker_{k}": v for k, v in config.stash.get(_worker_settings, {}).items()})
+        _write_observation(configuration_changes=settings, nodeids=config.stash[_collected_ids], collection_plugins_digest=digest,
                            target_files=config.stash[_target_files])
 
 

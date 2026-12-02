@@ -30,6 +30,7 @@ from ops.scripts.test.test_execution_derivation_runtime import (
     OUTCOME_LABELS,
     parse_junit_testcases,
     validate_collection_manifest_payload,
+    validate_summary_collection_digest,
 )
 from ops.scripts.test.trusted_ci_evidence_runtime import (
     BUNDLE_MANIFEST_MEMBER,
@@ -221,8 +222,11 @@ def _collection_check(
     summary: dict[str, Any],
     collection: dict[str, Any],
 ) -> dict[str, str]:
-    digest = summary["pytest_collect_nodeid_digest"]
     collection_file_sha = sha256_bytes(members[COLLECTION_MEMBER])
+    try:
+        validate_summary_collection_digest(summary, collection, collection_file_sha)
+    except ValueError as exc:
+        return _check("collection", False, str(exc))
     valid = (
         not validate_collection_manifest_payload(collection)
         and manifest["collection"]
@@ -231,13 +235,6 @@ def _collection_check(
             "manifest_sha256": collection_file_sha,
             "count": collection["nodeid_count"],
         }
-        and digest.get("sha256") == collection["nodeids_sha256"]
-        and digest.get("nodeid_count") == collection["nodeid_count"]
-        and digest.get("manifest_sha256") == collection_file_sha
-        and digest.get("manifest_nodeids_sha256") == collection["nodeids_sha256"]
-        and digest.get("source_revision") == collection["source_revision"]
-        and digest.get("source_tree_fingerprint")
-        == collection["source_tree_fingerprint"]
     )
     return _check(
         "collection",

@@ -274,6 +274,17 @@ class CollectedInputs(NamedTuple):
     plugins_digest: str
     files: dict[str, str]
     nodeids: list[str]
+    configuration_changes: dict[str, str] | None = None
+
+    def bind_environment(self, environment: dict[str, Any]) -> None:
+        if self.plugins_digest:
+            environment["collection_plugins_digest"] = self.plugins_digest
+        if self.configuration_changes:
+            if options := environment.get("pytest_options_sha256"):
+                payload = json.dumps([options, self.configuration_changes], sort_keys=True)
+                environment["pytest_options_sha256"] = hashlib.sha256(payload.encode()).hexdigest()
+            if self.configuration_changes.keys() & {"selection", "worker_selection"}:
+                environment["configured_selection"] = True
 
     @property
     def nodeids_sha256(self) -> str:
@@ -283,7 +294,8 @@ class CollectedInputs(NamedTuple):
     def from_observation(cls, observation: dict[str, Any]) -> CollectedInputs | None:
         if not observation:
             return None
-        return cls(observation["collection_plugins_digest"], observation["target_files"], observation["nodeids"])
+        return cls(observation["collection_plugins_digest"], observation["target_files"], observation["nodeids"],
+                   observation["configuration_changes"] or None)
 
 
 def execute_test_command(
@@ -469,12 +481,11 @@ def observe_execution_inputs(
     options = launcher[1:-2]
     options_hash = hashlib.sha256(json.dumps(options).encode()).hexdigest()
     outcome_settings = [runtime.options_digest, _outcome_options(command)]
-    return {
+    environment = {
         "python_version": runtime.python_version,
         "python_options_sha256": options_hash,
         "python_optimize": runtime.optimize,
         "pytest_options_sha256": hashlib.sha256(json.dumps(outcome_settings).encode()).hexdigest() if runtime.options_digest else None,
-        **({"collection_plugins_digest": current.plugins_digest} if current and current.plugins_digest else {}),
         "cache_dependent_selection": runtime.cache_dependent_selection,
         "junit_prefix": runtime.junit_prefix,
         "junit_legacy_bracket_paths": runtime.junit_legacy_bracket_paths,
@@ -489,7 +500,10 @@ def observe_execution_inputs(
         },
         "interpreter_path_class": classify_interpreter_path(vault, command_executable),
         "toolchain_contract": _toolchain_contract(runtime.python_version, runtime.pytest_version),
-    }, current
+    }
+    if current is not None:
+        current.bind_environment(environment)
+    return environment, current
 
 
 def build_execution_environment(
@@ -533,7 +547,7 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v17|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v18|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}"
            f"|legacy_bracket_paths={execution_environment.get('junit_legacy_bracket_paths')}"
            f"|junit_prefix={execution_environment.get('junit_prefix', '')}")

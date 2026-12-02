@@ -362,7 +362,9 @@ def test_changed_parameter_ids_invalidate_direct_and_aggregate_reuse(
 
 
 @pytest.mark.parametrize("distributed", [False, True], ids=["serial", "xdist"])
-def test_probe_preserves_sessionfinish_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, distributed: bool) -> None:
+@pytest.mark.parametrize(("finalizer", "config"), [("pytest_sessionfinish(session)", "session.config"), ("pytest_unconfigure(config)", "config")])
+def test_probe_preserves_finalizer_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, distributed: bool,
+                                         finalizer: str, config: str) -> None:
     seed_minimal_vault(tmp_path)
     (tmp_path / "tmp").mkdir(exist_ok=True)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
@@ -371,8 +373,8 @@ def test_probe_preserves_sessionfinish_result(tmp_path: Path, monkeypatch: pytes
         "from pathlib import Path\noutcomes = []\n"
         "def pytest_runtest_logreport(report):\n"
         "    if report.when == 'call': outcomes.append(report.outcome)\n"
-        "def pytest_sessionfinish(session):\n"
-        "    process = getattr(session.config, 'workerinput', {}).get('workerid', 'controller')\n"
+        f"def {finalizer}:\n"
+        f"    process = getattr({config}, 'workerinput', {{}}).get('workerid', 'controller')\n"
         "    Path('tmp', process).write_text(' '.join(outcomes))\n"
     )
     args = ["--vault", str(tmp_path), "--collect-nodeids", "--out", "tmp/run.json"]
@@ -385,19 +387,21 @@ def test_probe_preserves_sessionfinish_result(tmp_path: Path, monkeypatch: pytes
             assert (tmp_path / "tmp" / process).read_text() == "passed"
 
 
+@pytest.mark.parametrize("cleanup", ["def pytest_sessionfinish(session): lock(session.config).unlink()",
+                                     "def pytest_unconfigure(config): lock(config).unlink()"])
 @pytest.mark.parametrize("workers", [0, 1])
 def test_probe_leaves_paired_session_lifecycle_to_execution(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int, cleanup: str,
 ) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     (tmp_path / "test_sample.py").write_text("def test_ok(): pass\n")
     (tmp_path / "conftest.py").write_text(
         "from pathlib import Path\n"
-        "def lock(session):\n"
-        "    return Path(getattr(session.config, 'workerinput', {}).get('workerid', 'controller') + '.lock')\n"
-        "def pytest_sessionstart(session): lock(session).touch(exist_ok=False)\n"
-        "def pytest_sessionfinish(session): lock(session).unlink()\n"
+        "def lock(config):\n"
+        "    return Path(getattr(config, 'workerinput', {}).get('workerid', 'controller') + '.lock')\n"
+        "def pytest_sessionstart(session): lock(session.config).touch(exist_ok=False)\n"
+        f"{cleanup}\n"
     )
     args = ["--vault", str(tmp_path), "--out", "tmp/report.json"]
     cmd = ["--", sys.executable, "-m", "pytest"]
@@ -443,6 +447,78 @@ def test_configure_output_and_lock_belong_to_execution(tmp_path: Path, monkeypat
         assert not list(tmp_path.glob("*.lock"))
         for name in (["controller", "gw0"] if distributed else ["controller"]):
             assert (tmp_path / f"{name}.result").read_text() == "passed"
+
+
+@pytest.mark.parametrize("workers", [0, 1], ids=["serial", "xdist"])
+def test_configured_warning_policy_controls_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "conftest.py").write_text(
+        "import os\ndef pytest_configure(config):\n"
+        "    config.addinivalue_line('filterwarnings', os.environ['WARNING_POLICY'])\n"
+        "pytest_configure.llmwiki_probe_safe = True\n"
+    )
+    (tmp_path / "test_example.py").write_text("import warnings\ndef test_example(): warnings.warn('message')\n")
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    if workers:
+        cmd.extend(["-p", "xdist.plugin", "-n1"])
+    args = ["--vault", str(tmp_path), "--suite", "unit"]
+    direct = [*args, "--out", "tmp/direct.json"]
+    aggregate = [*args, "--out", "tmp/aggregate.json"]
+    monkeypatch.setenv("WARNING_POLICY", "ignore")
+    assert summary_main([*direct, *cmd]) == 0
+    assert summary_main([*aggregate, "--aggregate-from", "tmp/direct.json", *cmd]) == 0
+    for policy, expected in [("ignore", 0), ("error", 1)]:
+        monkeypatch.setenv("WARNING_POLICY", policy)
+        assert summary_main([*direct, "--reuse-only", *cmd]) == expected
+        assert summary_main([*aggregate, "--aggregate", "--reuse-only", *cmd]) == expected
+    assert summary_main([*direct, "--reuse-if-current", *cmd]) == 1
+    assert json.loads((tmp_path / "tmp/direct.json").read_bytes())["counts"]["failed"] == 1
+
+
+@pytest.mark.parametrize("workers", [0, 1], ids=["serial", "xdist"])
+def test_configured_targets_cannot_certify_full_suite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "test_green.py").write_text("def test_green(): pass\n")
+    (tmp_path / "test_red.py").write_text("def test_red(): assert False\n")
+    (tmp_path / "conftest.py").write_text(
+        "def pytest_configure(config): config.args[:] = ['test_green.py']\npytest_configure.llmwiki_probe_safe = True\n"
+    )
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    if workers:
+        cmd.extend(["-p", "xdist.plugin", "-n1"])
+    args = ["--vault", str(tmp_path), "--suite", "full", "--collect-nodeids"]
+    ids, run, xml = "tmp/full-ids.json", "tmp/full.json", "tmp/full.xml"
+    assert summary_main([*args, "--collection-only", "--out", ids, *cmd]) == 0
+    assert json.loads((tmp_path / ids).read_bytes())["selection_kind"] == "selector_subset"
+    assert summary_main([*args, "--collection-manifest", ids, "--out", run, "--junit-xml-path", xml,
+                         *cmd, "--junitxml", xml]) == 0
+    report = json.loads((tmp_path / run).read_bytes())
+    assert report["counts"]["passed"] == 1
+    assert not report["represents_full_suite"]
+    assert summary_main(["--vault", str(tmp_path), "--validate-full-suite-sidecars", "--full-summary", run,
+                         "--full-collection-manifest", ids, "--junit-xml-path", xml]) == 1
+
+
+def test_saved_manifest_rejects_reordered_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "test_order.py").write_text("def test_a(): pass\ndef test_b(): pass\n")
+    (tmp_path / "conftest.py").write_text(
+        "import os\ndef pytest_collection_modifyitems(items):\n    if os.getenv('REVERSE_ORDER'): items.reverse()\n"
+    )
+    args = ["--vault", str(tmp_path), "--suite", "full", "--collect-nodeids"]
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    manifest = "tmp/ids.json"
+    assert summary_main([*args, "--out", manifest, "--collection-only", *cmd]) == 0
+    monkeypatch.setenv("REVERSE_ORDER", "1")
+    assert summary_main([*args, "--collection-manifest", manifest, "--out", "tmp/run.json", *cmd]) == 1
+    report = json.loads((tmp_path / "tmp/run.json").read_bytes())
+    assert report["counts"]["passed"] == 2
+    assert report["status"] == "fail" and not report["represents_full_suite"]
+    assert "order differs" in report["nodeid_outcome_consistency"]["reason"]
+
 
 
 @pytest.mark.parametrize("ordering", ["--failed-first", "plugin"])
@@ -1554,8 +1630,8 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, producer: str)
         env["plugin_autoload_policy"].pop("disable_autoload_option")
         legacy = f"{versions}|{plugin}"
     else:
-        # The last writer before editable sources and parent-relative order were bound.
-        legacy = (f"pytest-launcher-v16|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
+        # The preceding writer observed launcher settings before pytest_configure.
+        legacy = (f"pytest-launcher-v17|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
                   f"|pytest_options={env['pytest_options_sha256']}|{plugin}"
                   f"|legacy_bracket_paths={env['junit_legacy_bracket_paths']}|junit_prefix={env['junit_prefix']}")
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]
@@ -1821,6 +1897,8 @@ def test_composed_summary_preserves_shard_overlay_dependency(
     collection_policy: str | None,
 ) -> None:
     seed_minimal_vault(tmp_path)
+    (tmp_path / "tests").mkdir(exist_ok=True)
+    (tmp_path / "tests/test_sample.py").write_text("def test_ok(): pass\n")
     custom = "ops/policies/custom-policy.yaml"
     (tmp_path / custom).write_bytes((tmp_path / "ops/policies/wiki-maintainer-policy.yaml").read_bytes())
     local = tmp_path / "ops/policies/wiki-maintainer-policy.local.yaml"
@@ -2232,6 +2310,8 @@ def test_inherited_policy_read_failure_after_execution_preserves_cached_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unreadable: str,
 ) -> None:
     seed_minimal_vault(tmp_path)
+    (tmp_path / "tests").mkdir(exist_ok=True)
+    (tmp_path / "tests/test_sample.py").write_text("def test_ok(): pass\n")
     custom = "ops/policies/custom-policy.yaml"
     (tmp_path / custom).write_bytes((tmp_path / "ops/policies/wiki-maintainer-policy.yaml").read_bytes())
     command = [sys.executable, "-m", "pytest"]
@@ -4050,6 +4130,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
             vault = Path(temp_dir) / "vault"
             vault.mkdir()
             seed_minimal_vault(vault)
+            (vault / "tests").mkdir(exist_ok=True)
+            (vault / "tests/test_sample.py").write_text("def test_one(): pass\ndef test_two(): pass\n")
             nodeids = [
                 "tests/test_sample.py::test_one",
                 "tests/test_sample.py::test_two",

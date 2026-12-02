@@ -25,6 +25,7 @@ from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
 from ops.scripts.test.test_execution_command_runtime import (
     build_execution_environment,
+    ordered_nodeid_digest,
     toolchain_fingerprint,
 )
 from ops.scripts.test.test_execution_derivation_runtime import (
@@ -507,6 +508,12 @@ def test_full_suite_sidecar_binding_rejects_collection_and_junit_drift(
     )
 
     assert counts == {"collection_count": 2, "junit_count": 2}
+    reordered = deepcopy(full_summary)
+    reordered["input_fingerprints"]["pytest_nodeids"] = ordered_nodeid_digest(full_manifest["nodeids"][::-1])
+    with pytest.raises(ValueError, match="order differs"):
+        validate_full_suite_evidence_bindings(
+            reordered, full_manifest, collection_bytes=manifest_bytes, junit_bytes=_junit_xml(),
+        )
     with pytest.raises(ValueError, match="manifest file digest mismatch"):
         validate_full_suite_evidence_bindings(
             full_summary,
@@ -1164,7 +1171,7 @@ def test_derivation_fails_closed_across_authority_boundaries(tmp_path: Path) -> 
 
     parent_drift = deepcopy(full_summary)
     parent_drift["pytest_collect_nodeid_digest"]["manifest_sha256"] = "0" * 64
-    with pytest.raises(ValueError, match="not bound to full manifest"):
+    with pytest.raises(ValueError, match="manifest file digest mismatch"):
         derive_subset_summary(
             parent_drift, junit_evidence, full_manifest, selected_manifest
         )

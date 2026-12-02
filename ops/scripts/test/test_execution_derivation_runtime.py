@@ -168,6 +168,7 @@ def _collection_manifest_identity(
            if "test_target_fingerprints" in manifest else {}),
         "manifest_schema": COLLECTION_MANIFEST_SCHEMA_PATH,
         "manifest_nodeids_sha256": str(manifest["nodeids_sha256"]),
+        "ordered_nodeids_sha256": ordered_nodeid_digest(manifest["nodeids"]),
         "source_tree_fingerprint": str(manifest["source_tree_fingerprint"]),
         "source_revision": str(manifest["source_revision"]),
         "local_corpus_policy": merge_local_corpus_policy_dependencies(vault, [manifest]),
@@ -287,19 +288,22 @@ def _validate_full_summary_collection_contract(
             raise ValueError(f"summary/collection {field} mismatch")
 
 
-def _validate_summary_collection_digest(
+def validate_summary_collection_digest(
     summary: dict[str, Any],
     collection: dict[str, Any],
-    collection_bytes: bytes,
+    manifest_sha256: str,
 ) -> None:
     digest = summary.get("pytest_collect_nodeid_digest", {})
+    order = ordered_nodeid_digest(collection["nodeids"])
+    if order != summary.get("input_fingerprints", {}).get("pytest_nodeids") or order != digest.get("ordered_nodeids_sha256", order):
+        raise ValueError("full collection order differs from parent execution; regenerate the full evidence")
     if digest.get("status") != "collected":
         raise ValueError("full summary collection digest must be collected")
     if digest.get("sha256") != collection.get("nodeids_sha256"):
         raise ValueError("summary/collection nodeid digest mismatch")
     if digest.get("nodeid_count") != collection.get("nodeid_count"):
         raise ValueError("summary/collection nodeid count mismatch")
-    if digest.get("manifest_sha256") != hashlib.sha256(collection_bytes).hexdigest():
+    if digest.get("manifest_sha256") != manifest_sha256:
         raise ValueError("summary/collection manifest file digest mismatch")
     if digest.get("manifest_nodeids_sha256") != collection.get("nodeids_sha256"):
         raise ValueError("summary/collection manifest nodeid digest mismatch")
@@ -335,7 +339,7 @@ def validate_full_suite_evidence_bindings(
     junit_bytes: bytes,
 ) -> dict[str, int]:
     _validate_full_summary_collection_contract(summary, collection)
-    _validate_summary_collection_digest(summary, collection, collection_bytes)
+    validate_summary_collection_digest(summary, collection, hashlib.sha256(collection_bytes).hexdigest())
     junit_count = _validate_summary_junit_digest(summary, junit_bytes)
     environment = summary["execution_environment"]
     _match_junit_cases(junit_bytes, collection["nodeids"], environment.get("junit_prefix", ""),
@@ -407,6 +411,7 @@ def _collection_manifest_reference(
         and manifest.get("toolchain_fingerprint") == digest.get("toolchain_fingerprint")
         and manifest.get("nodeid_count") == digest.get("nodeid_count")
         and manifest.get("nodeids_sha256") == digest.get("sha256")
+        and ("ordered_nodeids_sha256" not in digest or digest["ordered_nodeids_sha256"] == ordered_nodeid_digest(manifest["nodeids"]))
         and (
             "local_corpus_policy" not in digest
             or digest["local_corpus_policy"]
@@ -1018,56 +1023,23 @@ def derive_subset_summary(
         }
         if policy_inputs:
             selected_manifest["input_fingerprints"] = policy_inputs
-    blockers = [
-        *validate_collection_manifest_payload(collection_manifest),
-        *validate_collection_manifest_payload(selected_manifest),
-    ]
+    _validate_full_summary_collection_contract(full_summary, collection_manifest)
+    blockers = validate_collection_manifest_payload(selected_manifest)
     if blockers:
-        raise ValueError(
-            "collection manifest validation failed: " + "; ".join(blockers)
-        )
-    if full_summary.get("status") != "pass" or not full_summary.get(
-        "represents_full_suite"
-    ):
-        raise ValueError("parent summary must be passing full-suite evidence")
-    if collection_manifest.get("selection_kind") != "full_suite":
-        raise ValueError("full collection manifest must use selection_kind=full_suite")
+        raise ValueError("collection manifest validation failed: " + "; ".join(blockers))
     if selected_manifest.get("selection_kind") != "selector_subset":
         raise ValueError(
             "selected collection manifest must use selection_kind=selector_subset"
         )
-    for label, manifest in (
-        ("full", collection_manifest),
-        ("selected", selected_manifest),
-    ):
-        if manifest["toolchain_fingerprint"] != recorded_toolchain_fingerprint(full_summary):
-            raise ValueError(f"{label} collection toolchain_fingerprint mismatch")
-        if manifest.get("source_tree_fingerprint") != full_summary.get(
-            "source_tree_fingerprint"
-        ):
-            raise ValueError(f"{label} collection source_tree_fingerprint drift")
-        if manifest.get("source_revision") != full_summary.get("source_revision"):
-            raise ValueError(f"{label} collection source_revision drift")
+    if selected_manifest["toolchain_fingerprint"] != recorded_toolchain_fingerprint(full_summary):
+        raise ValueError("selected collection toolchain_fingerprint mismatch")
+    for field in ("source_tree_fingerprint", "source_revision"):
+        if selected_manifest.get(field) != full_summary.get(field):
+            raise ValueError(f"selected collection {field} drift")
     parent_targets = _target_pairs(full_summary)
-    if "test_target_fingerprints" in collection_manifest and _target_pairs(collection_manifest) != parent_targets:
-        raise ValueError("full collection test files differ from parent execution")
     if not _target_pairs(selected_manifest).issubset(parent_targets):
         raise ValueError("selected collection test file differs from parent execution")
-    digest = full_summary.get("pytest_collect_nodeid_digest", {})
-    if (
-        digest.get("status") != "collected"
-        or digest.get("nodeid_count") != collection_manifest.get("nodeid_count")
-        or digest.get("sha256") != collection_manifest.get("nodeids_sha256")
-        or digest.get("manifest_nodeids_sha256")
-        != collection_manifest.get("nodeids_sha256")
-        or digest.get("manifest_sha256")
-        != serialized_report_sha256(collection_manifest)
-        or digest.get("source_tree_fingerprint")
-        != collection_manifest.get("source_tree_fingerprint")
-    ):
-        raise ValueError(
-            "parent summary collection digest/count is not bound to full manifest"
-        )
+    validate_summary_collection_digest(full_summary, collection_manifest, serialized_report_sha256(collection_manifest))
     expected_junit_sha = next(
         (
             str(item.get("sha256", ""))
@@ -1087,9 +1059,6 @@ def derive_subset_summary(
         raise ValueError(
             f"selected collection is not a subset of full collection: {extra_selected}"
         )
-    parent_order = full_summary.get("input_fingerprints", {}).get("pytest_nodeids")
-    if parent_order != ordered_nodeid_digest(collection_manifest["nodeids"]):
-        raise ValueError("full collection order differs from parent execution; regenerate the full evidence")
     if isinstance(selected_nodeids, dict) and not selected_manifest.get("input_fingerprints", {}).get("pytest_nodeids"):
         raise ValueError("selected collection order is missing; regenerate the selection manifest")
     if selected != [nodeid for nodeid in collection_manifest["nodeids"] if nodeid in selected_set]:
