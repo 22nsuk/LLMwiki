@@ -61,7 +61,7 @@ def serialized_report_sha256(payload: Any) -> str:
     return sha256_text(f"{json.dumps(payload, ensure_ascii=False, indent=2)}\n")
 
 
-def canonical_nodeids(nodeids: Sequence[str]) -> list[str]:
+def _validated_nodeids(nodeids: Sequence[str]) -> list[str]:
     values = [str(nodeid).strip() for nodeid in nodeids]
     invalid = [
         nodeid
@@ -80,12 +80,15 @@ def canonical_nodeids(nodeids: Sequence[str]) -> list[str]:
     )
     if duplicates:
         raise ValueError(f"duplicate canonical pytest nodeid: {duplicates[0]}")
-    return sorted(values)
+    return values
+
+
+def canonical_nodeids(nodeids: Sequence[str]) -> list[str]:
+    return sorted(_validated_nodeids(nodeids))
 
 
 def nodeids_sha256(nodeids: Sequence[str]) -> str:
-    canonical = canonical_nodeids(nodeids)
-    return ordered_nodeid_digest(canonical)
+    return ordered_nodeid_digest(canonical_nodeids(nodeids))
 
 
 def build_collection_manifest(
@@ -105,7 +108,7 @@ def build_collection_manifest(
 ) -> dict[str, Any]:
     if selection_kind not in {"full_suite", "selector_subset"}:
         raise ValueError(f"unsupported collection selection_kind: {selection_kind}")
-    canonical = canonical_nodeids(nodeids)
+    ordered = _validated_nodeids(nodeids)
     policy, resolved_policy_path = load_policy(vault, policy_path)
     runtime_context = context or RuntimeContext.from_policy(policy)
     generated_at = runtime_context.isoformat_z()
@@ -130,8 +133,8 @@ def build_collection_manifest(
                 "selection_kind": selection_kind,
                 **({"pytest_selection": selection_identity} if selection_identity is not None else {}),
                 "semantic_command": semantic_command,
-                "nodeids": "\n".join(canonical),
-                "pytest_nodeids": "".join(f"{item}\n" for item in nodeids),
+                "nodeids": "\n".join(sorted(ordered)),
+                "pytest_nodeids": "".join(f"{item}\n" for item in ordered),
                 "deselected_tests": json.dumps(
                     deselected_tests, sort_keys=True, separators=(",", ":")
                 ),
@@ -146,9 +149,9 @@ def build_collection_manifest(
         "semantic_command_sha256": sha256_text(semantic_command),
         "toolchain_fingerprint": toolchain_fingerprint,
         **({"test_target_fingerprints": test_target_fingerprints} if test_target_fingerprints is not None else {}),
-        "nodeid_count": len(canonical),
-        "nodeids_sha256": nodeids_sha256(canonical),
-        "nodeids": canonical,
+        "nodeid_count": len(ordered),
+        "nodeids_sha256": nodeids_sha256(ordered),
+        "nodeids": ordered,
         "deselected_tests": deepcopy(deselected_tests),
         "deselection_lifecycle": deepcopy(deselection_lifecycle),
     }
@@ -346,11 +349,14 @@ def validate_full_suite_evidence_bindings(
 def validate_collection_manifest_payload(manifest: dict[str, Any]) -> list[str]:
     blockers: list[str] = []
     try:
-        nodeids = canonical_nodeids(manifest.get("nodeids", []))
+        nodeids = _validated_nodeids(manifest.get("nodeids", []))
     except (TypeError, ValueError) as exc:
         return [str(exc)]
     if nodeids != manifest.get("nodeids"):
-        blockers.append("collection manifest nodeids are not in canonical sorted order")
+        blockers.append("collection manifest nodeids are not canonical")
+    recorded_order = manifest.get("input_fingerprints", {}).get("pytest_nodeids")
+    if recorded_order is not None and recorded_order != ordered_nodeid_digest(nodeids):
+        blockers.append("collection manifest does not preserve its recorded node ID order; regenerate it")
     if int(manifest.get("nodeid_count", -1)) != len(nodeids):
         blockers.append("collection manifest nodeid_count does not match nodeids")
     if manifest.get("nodeids_sha256") != nodeids_sha256(nodeids):
@@ -988,7 +994,7 @@ def derive_subset_summary(
     if isinstance(selected_nodeids, dict):
         selected_manifest = selected_nodeids
     else:
-        exact_nodeids = canonical_nodeids(selected_nodeids)
+        exact_nodeids = _validated_nodeids(selected_nodeids)
         semantic_command = f"exact-nodeid-selection:{nodeids_sha256(exact_nodeids)}"
         selected_manifest = {
             "suite": REPORT_CONTRACT_SUMMARY_SUITE,
@@ -1074,12 +1080,20 @@ def derive_subset_summary(
         raise ValueError("JUnit digest drift from parent summary")
     _require_matching_outcomes(full_summary, junit_evidence)
     full_set = set(collection_manifest["nodeids"])
-    selected = canonical_nodeids(selected_manifest["nodeids"])
-    extra_selected = sorted(set(selected) - full_set)
+    selected = selected_manifest["nodeids"]
+    selected_set = set(selected)
+    extra_selected = sorted(selected_set - full_set)
     if extra_selected:
         raise ValueError(
             f"selected collection is not a subset of full collection: {extra_selected}"
         )
+    parent_order = full_summary.get("input_fingerprints", {}).get("pytest_nodeids")
+    if parent_order != ordered_nodeid_digest(collection_manifest["nodeids"]):
+        raise ValueError("full collection order differs from parent execution; regenerate the full evidence")
+    if isinstance(selected_nodeids, dict) and not selected_manifest.get("input_fingerprints", {}).get("pytest_nodeids"):
+        raise ValueError("selected collection order is missing; regenerate the selection manifest")
+    if selected != [nodeid for nodeid in collection_manifest["nodeids"] if nodeid in selected_set]:
+        raise ValueError("selected collection changes the relative order of parent tests")
     outcomes = junit_evidence.get("outcomes", {})
     if set(outcomes) != full_set:
         raise ValueError(

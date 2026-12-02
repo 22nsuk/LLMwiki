@@ -260,7 +260,9 @@ modules imported by single-file plugins. The execution also fingerprints the def
 and modules loaded during collection, including fixtures loaded by a test
 module's `pytest_plugins` declaration. Reuse repeats collection in the requested
 launcher, including when the original collection registered no additional plugins.
-This detects newly available plugins as well as changes to their code and versions.
+For an editable distribution the launcher resolves and hashes the modules and
+packages declared in its top-level metadata. If it cannot identify those
+sources, the probe declines reuse.
 Distributed workers must agree on the collected files and plugin fingerprint.
 Launcher checks use the collection timeout and bind startup-hook arguments
 after parsing and the repository's `LLMWIKI_HYPOTHESIS_MAX_EXAMPLES` setting.
@@ -271,19 +273,26 @@ Reuse requires a complete, consistent set of worker observations from the local
 checkout. Worker configurations that require a proxy or synchronization into
 another checkout cannot certify reusable evidence. Direct and
 aggregate reuse compare the collected file hashes and the node IDs in collection
-order. The manifest also retains its sorted membership digest for JUnit matching. This
-covers implicit discovery, configured `testpaths`, `--pyargs` imports, doctests,
+order. Manifests store that order and a sorted membership digest for JUnit
+matching. This covers implicit discovery, configured `testpaths`, `--pyargs` imports, doctests,
 and nested `@argument-files`. Aggregation validates each shard and hashes the
 same bytes. Reuse verifies those hashes through nested aggregates.
 The fingerprint binds source-tree conftests by path and contents. Collection also
 fingerprints nested conftests loaded from outside the release tree. Conftests
 registering hooks retain their registration phase because it can affect execution.
 Subset derivation checks the selection manifest’s file hashes against the parent
-execution and carries those hashes into the derived report. Collection uses
+execution and verifies that the selected tests retain their relative order in the
+parent collection. A reordered subset needs its own execution. Collection uses
 a private copy of the pytest cache, including dangling plugin links. The actual
 run owns JUnit, log files and third-party result reporting. When a plugin owns
 both session startup and finalization, an independent collection could acquire
 resources whose cleanup also writes results. The probe stops before startup.
+Independent probes also stop before calling third-party `pytest_configure`
+hooks, including hooks registered during collection. Pytest, xdist and the
+Hypothesis plugin have supported configuration paths. A custom configuration
+hook that only changes process-local settings or registrations can declare
+`pytest_configure.llmwiki_probe_safe = True`. Leave this unset for hooks that
+open result files, acquire locks, or register cleanup that changes external state.
 Run the summary command without `--collect-nodeids` to record a fresh result
 for this configuration. Reuse and independent manifests require a verifiable
 collection. The release manifest accepts Python test node IDs (`.py::`).

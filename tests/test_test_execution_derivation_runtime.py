@@ -316,6 +316,28 @@ def test_derived_cli_rejects_incompatible_collection(
     assert not (tmp_path / "tmp/derived.json").exists()
 
 
+def test_derivation_requires_parent_relative_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "test_order.py").write_text(
+        "seen = []\ndef test_z(): seen.append(1)\ndef test_a(): assert seen\ndef test_m(): pass\n"
+    )
+    common = ["--vault", str(tmp_path), "--collect-nodeids"]
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    full, parent, junit, selected = "tmp/full.json", "tmp/parent.json", "tmp/full.xml", "tmp/subset.json"
+    assert summary_main([*common, "--suite", "full", "--collection-only", "--out", full, *cmd]) == 0
+    assert summary_main([*common, "--suite", "full", "--out", parent, "--collection-manifest", full,
+                         "--junit-xml-path", junit, *cmd, "--junitxml", junit]) == 0
+    for names, expected in [(("a", "z"), 1), (("z", "a"), 0)]:
+        subset = [*cmd, *(f"test_order.py::test_{name}" for name in names)]
+        assert summary_main([*common, "--suite", "unit", "--collection-only", "--out", selected, *subset]) == 0
+        assert summary_main(["--vault", str(tmp_path), "--derive-subset-from-full", "--out", "tmp/derived.json",
+                             "--full-summary", parent, "--full-collection-manifest", full,
+                             "--selection-manifest", selected, "--junit-xml-path", junit]) == expected
+        assert (tmp_path / "tmp/derived.json").exists() == (expected == 0)
+        assert subprocess.run(subset[1:], cwd=tmp_path, capture_output=True, timeout=30).returncode == expected
+
+
 @pytest.mark.parametrize("startup_hook", [False, True])
 def test_derive_nested_fixture_with_opaque_parameter_id(tmp_path: Path, startup_hook: bool) -> None:
     seed_minimal_vault(tmp_path)
@@ -803,7 +825,8 @@ def test_derivation_preserves_and_checks_local_policy_inputs(tmp_path: Path) -> 
     assert exact["input_fingerprints"]["local_corpus_policy"] == expected
     for fingerprints in ({}, {"local_corpus_policy": "stale"}):
         drifted = deepcopy(selected_manifest)
-        drifted["input_fingerprints"] = fingerprints
+        drifted["input_fingerprints"].pop("local_corpus_policy")
+        drifted["input_fingerprints"].update(fingerprints)
         with pytest.raises(ValueError, match="local corpus policy drift"):
             derive_subset_summary(full_summary, junit, full_manifest, drifted)
 

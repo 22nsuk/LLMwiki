@@ -314,9 +314,10 @@ def collect_pytest_nodeid_digest(
         raise ValueError("node ID collection requires a pytest console script or python [options] -m pytest")
     environment = build_execution_environment(vault, command, timeout_seconds=timeout_seconds)
     collection_toolchain = _toolchain_fingerprint(environment)
-    if collection_toolchain == "unavailable":
-        raise ValueError("cannot verify pytest launcher for collection")
     collect_command = [*launcher, "--collect-only", *command[len(launcher):]]
+    if collection_toolchain == "unavailable":
+        return {"status": "failed", "command": _display_command(vault, collect_command), "nodeid_count": 0,
+                "sha256": "", "reason": "cannot verify pytest launcher for collection"}
     started_at = time.monotonic()
     try:
         result, collected = collect_pytest_ids(vault, collect_command, timeout_seconds=timeout_seconds)

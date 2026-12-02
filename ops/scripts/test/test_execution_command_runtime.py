@@ -227,7 +227,7 @@ class _PytestRuntime(NamedTuple):
 
 
 class UnsupportedSessionProbe(ValueError):
-    """An independent pytest session would run an unpaired resource hook."""
+    """An independent pytest session cannot safely verify these execution inputs."""
 
 
 def _observe_pytest(
@@ -533,7 +533,7 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v16|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v17|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}"
            f"|legacy_bracket_paths={execution_environment.get('junit_legacy_bracket_paths')}"
            f"|junit_prefix={execution_environment.get('junit_prefix', '')}")

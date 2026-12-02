@@ -126,6 +126,10 @@ def pytest_configure(config: pytest.Config) -> None:
     settings.load_profile(HYPOTHESIS_PROFILE)
 
 
+# This hook changes process-local pytest/Hypothesis settings only.
+pytest_configure.llmwiki_probe_safe = True
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     del config
     from ops.scripts.test.test_lane_registry_runtime import (

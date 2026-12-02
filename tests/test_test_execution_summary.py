@@ -414,6 +414,37 @@ def test_probe_leaves_paired_session_lifecycle_to_execution(
     assert subprocess.run(cmd[1:], cwd=tmp_path, capture_output=True, timeout=30).returncode == 0
 
 
+@pytest.mark.parametrize("distributed", [False, True])
+def test_configure_output_and_lock_belong_to_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, distributed: bool) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "test_example.py").write_text("def test_ok(): pass\n")
+    (tmp_path / "conftest.py").write_text(
+        "from pathlib import Path\n"
+        "def pytest_configure(config):\n"
+        "    global result, lock\n"
+        "    name = getattr(config, 'workerinput', {}).get('workerid', 'controller')\n"
+        "    result, lock = Path(name + '.result'), Path(name + '.lock')\n"
+        "    result.write_text('')\n"
+        "    lock.touch(exist_ok=False)\n"
+        "def pytest_runtest_logreport(report):\n"
+        "    if report.when == 'call': result.write_text(report.outcome)\n"
+        "def pytest_sessionfinish(session): lock.unlink()\n"
+    )
+    args = ["--vault", str(tmp_path), "--out", "tmp/report.json"]
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    if distributed:
+        cmd += ["-p", "xdist.plugin", "-n1"]
+    for _ in range(2):
+        assert summary_main([*args, *cmd]) == 0
+        assert summary_main([*args, "--reuse-only", *cmd]) == 1
+        assert summary_main([*args, "--out", "tmp/manifest.json", "--collection-only", "--collect-nodeids", *cmd]) == 1
+        assert not (tmp_path / "tmp/manifest.json").exists()
+        assert not list(tmp_path.glob("*.lock"))
+        for name in (["controller", "gw0"] if distributed else ["controller"]):
+            assert (tmp_path / f"{name}.result").read_text() == "passed"
+
+
 @pytest.mark.parametrize("ordering", ["--failed-first", "plugin"])
 def test_changed_collection_order_requires_fresh_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ordering: str) -> None:
     seed_minimal_vault(tmp_path)
@@ -700,7 +731,7 @@ def test_explicit_plugin_upgrade_invalidates_pass(
         )
         (vault / "conftest.py").write_text(
             "from sample_package.plugin import Fixtures\ndef pytest_configure(config):\n"
-            "    config.pluginmanager.register(Fixtures())\n"
+            "    config.pluginmanager.register(Fixtures())\npytest_configure.llmwiki_probe_safe = True\n"
         )
     else:
         (vault / "conftest.py").write_text("pytest_plugins = ['sample_package.plugin']\n")
@@ -1135,6 +1166,49 @@ def test_collected_module_plugins_bind_evidence(tmp_path: Path, monkeypatch: pyt
     assert json.loads((vault / "tmp/fresh.json").read_bytes())["counts"]["failed"] == 1
 
 
+def test_editable_top_level_helper_binds_direct_and_aggregate_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    seed_minimal_vault(vault)
+    # Installed layout of a setuptools editable wheel with two py-modules.
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "editable_plugin.py").write_text(
+        "import pytest\n@pytest.fixture\ndef release():\n    from editable_helper import value\n    return value\n"
+    )
+    helper = src / "editable_helper.py"
+    helper.write_text("value = True\n")
+    site = tmp_path / "site"
+    metadata = site / "example-1.dist-info"
+    metadata.mkdir(parents=True)
+    (metadata / "METADATA").write_text("Name: example\nVersion: 1\n")
+    (metadata / "direct_url.json").write_text(json.dumps({"url": src.as_uri(), "dir_info": {"editable": True}}))
+    (metadata / "top_level.txt").write_text("editable_plugin\neditable_helper\n")
+    (site / "__editable__.example-1.pth").write_text(str(src))
+    (metadata / "RECORD").write_text("__editable__.example-1.pth,,\nexample-1.dist-info/METADATA,,\n")
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(site), str(src)]))
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (vault / "test_example.py").write_text("def test_release(release): assert release\n")
+    common = ["--vault", str(vault), "--suite", "unit"]
+    run = [*common, "--out", "tmp/run.json"]
+    aggregate = [*common, "--out", "tmp/aggregate.json"]
+    cmd = ["--", sys.executable, "-m", "pytest", "-p", "editable_plugin"]
+    assert summary_main([*run, *cmd]) == 0
+    assert summary_main([*aggregate, "--aggregate-from", "tmp/run.json", *cmd]) == 0
+    for value, expected in [(True, 0), (False, 1)]:
+        helper.write_text(f"value = {value}\n")
+        assert summary_main([*run, "--reuse-only", *cmd]) == expected
+        assert summary_main([*aggregate, "--aggregate", "--reuse-only", *cmd]) == expected
+    assert summary_main([*run, "--reuse-if-current", *cmd]) == 1
+    assert json.loads((vault / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
+    # With no import ownership metadata the installed sources cannot be bound.
+    helper.write_text("value = True\n")
+    (metadata / "top_level.txt").unlink()
+    assert summary_main([*run, *cmd]) == 0
+    assert summary_main([*run, "--reuse-only", *cmd]) == 1
+
+
+
 def test_namespace_plugin_sibling_invalidates_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -1480,8 +1554,8 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, producer: str)
         env["plugin_autoload_policy"].pop("disable_autoload_option")
         legacy = f"{versions}|{plugin}"
     else:
-        # The last writer before collection order and object plugins were bound.
-        legacy = (f"pytest-launcher-v15|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
+        # The last writer before editable sources and parent-relative order were bound.
+        legacy = (f"pytest-launcher-v16|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
                   f"|pytest_options={env['pytest_options_sha256']}|{plugin}"
                   f"|legacy_bracket_paths={env['junit_legacy_bracket_paths']}|junit_prefix={env['junit_prefix']}")
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]

@@ -12,9 +12,12 @@ import shutil
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 from importlib.machinery import EXTENSION_SUFFIXES
+from importlib.util import find_spec
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 import pytest
 from _pytest.junitxml import mangle_test_address
@@ -50,8 +53,55 @@ def _path_identity(path: Path, invocation_dir: Path) -> str:
     return path.relative_to(invocation_dir).as_posix() if path.is_relative_to(invocation_dir) else path.as_posix()
 
 
-def _plugin_code_digest(module: ModuleType, distributions: Sequence[metadata.Distribution]) -> str:
+_CODE_SUFFIXES = (".py", ".pyc", *EXTENSION_SUFFIXES)
 
+
+def _block_probe(reason: str) -> NoReturn:
+    Path(__file__).with_suffix(".blocked").write_text(reason, encoding="utf-8")
+    raise pytest.UsageError(reason)
+
+
+def _package_hashes(roots: Sequence[str]) -> dict[str, str]:
+    hashes = {}
+    for index, root in enumerate(map(Path, roots)):
+        if not root.is_dir():
+            # A namespace can span both directories and portions of archives.
+            archive = getattr(pkgutil.get_importer(str(root)), "archive", None)
+            if not archive:
+                raise OSError(f"cannot fingerprint plugin package root {root}")
+            with Path(archive).open("rb") as stream:
+                hashes[f"{index}/<archive>"] = hashlib.file_digest(stream, "sha256").hexdigest()
+            continue
+        for path in root.rglob("*"):
+            relative = path.relative_to(root)
+            if "__pycache__" in relative.parts or not path.name.endswith(_CODE_SUFFIXES):
+                continue
+            if path.is_file():
+                hashes[f"{index}/{relative.as_posix()}"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashes
+
+
+def _editable_source_hashes(dist: metadata.Distribution) -> dict[str, str]:
+    # Editable RECORDs describe the import shim. Resolve top-level imports
+    # through the launcher's finders without importing the helper modules.
+    names = (dist.read_text("top_level.txt") or "").split()
+    if not names:
+        raise ValueError("missing top_level.txt")
+    hashes = {}
+    for name in names:
+        spec = find_spec(name) if name.isidentifier() else None
+        key = f"{dist.name}:{name}"
+        if spec and spec.submodule_search_locations is not None:
+            for path, digest in _package_hashes(spec.submodule_search_locations).items():
+                hashes[f"{key}/{path}"] = digest
+        elif spec and spec.origin and Path(spec.origin).is_file():
+            hashes[key] = hashlib.sha256(Path(spec.origin).read_bytes()).hexdigest()
+        else:
+            raise ValueError(f"unresolved top-level import {name}")
+    return hashes
+
+
+def _plugin_code_digest(module: ModuleType, distributions: Sequence[metadata.Distribution]) -> str:
     # Editable distributions may omit the source from RECORD. Include helpers
     # that fixtures import during execution.
     package = module
@@ -64,34 +114,41 @@ def _plugin_code_digest(module: ModuleType, distributions: Sequence[metadata.Dis
                 package = parent
             break
         package = parent
-    hashes = {}
-    code_suffixes = (".py", ".pyc", *EXTENSION_SUFFIXES)
-    for index, root in enumerate(map(Path, getattr(package, "__path__", ()))):
-        if not root.is_dir():
-            # A namespace can span both directories and portions of archives.
-            archive = getattr(pkgutil.get_importer(str(root)), "archive", None)
-            if not archive:
-                raise OSError(f"cannot fingerprint plugin package root {root}")
-            with Path(archive).open("rb") as stream:
-                hashes[f"{index}/<archive>"] = hashlib.file_digest(stream, "sha256").hexdigest()
-            continue
-        for path in root.rglob("*"):
-            relative = path.relative_to(root)
-            if "__pycache__" in relative.parts or not path.name.endswith(code_suffixes):
-                continue
-            if path.is_file():
-                hashes[f"{index}/{relative.as_posix()}"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    hashes = _package_hashes(getattr(package, "__path__", ()))
     # A distribution can install several top-level modules/packages. RECORD
     # establishes ownership; hash the installed bytes, including local edits.
     for dist in distributions:
+        direct_url = json.loads(dist.read_text("direct_url.json") or "{}")
+        if direct_url.get("dir_info", {}).get("editable"):
+            try:
+                hashes.update(_editable_source_hashes(dist))
+            except (ImportError, OSError, ValueError):
+                # Execution still owns its real outcome. An independent probe
+                # cannot certify it until all editable sources are identifiable.
+                if _MODE != "execution":
+                    _block_probe(f"cannot identify editable plugin sources for {dist.name}")
         for member in dist.files or ():
-            if "__pycache__" not in member.parts and member.name.endswith(code_suffixes):
+            if "__pycache__" not in member.parts and member.name.endswith(_CODE_SUFFIXES):
                 hashes[f"{dist.name}:{member}"] = hashlib.sha256(member.read_binary()).hexdigest()
     entry_file = getattr(module.__loader__, "archive", None) or module.__file__
     if entry_file:
         with Path(entry_file).open("rb") as stream:
             hashes["<entry>"] = hashlib.file_digest(stream, "sha256").hexdigest()
     return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+
+
+def _unmapped_editable_roots() -> list[tuple[Path, metadata.Distribution]]:
+    # Some editable backends omit top_level.txt as well as source files in
+    # RECORD. packages_distributions() then cannot map an explicit -p import.
+    roots = []
+    for dist in metadata.distributions():
+        direct_url = json.loads(dist.read_text("direct_url.json") or "{}")
+        if direct_url.get("dir_info", {}).get("editable") and not dist.read_text("top_level.txt"):
+            uri = urlsplit(direct_url["url"])
+            if uri.scheme == "file":
+                path = url2pathname(("//" + uri.netloc if uri.netloc else "") + uri.path)
+                roots.append((Path(path).resolve(), dist))
+    return roots
 
 
 def _plugin_inputs(
@@ -101,6 +158,7 @@ def _plugin_inputs(
     # same installed plugin may instead be imported by module name with -p.
     entry_points = dict(manager.list_plugin_distinfo())
     owners: Mapping[str, list[str]] | None = None
+    unmapped: list[tuple[Path, metadata.Distribution]] | None = None
     inputs: list[tuple] = []
     scoped_conftests: dict[str, str] = {}
     for name, plugin in manager.list_name_plugin():
@@ -139,6 +197,11 @@ def _plugin_inputs(
                 owners = metadata.packages_distributions()
             packages = sorted(owners.get(module.__name__.partition(".")[0], []))
             distributions = [metadata.distribution(package) for package in packages]
+            if not distributions and module.__file__:
+                if unmapped is None:
+                    unmapped = _unmapped_editable_roots()
+                source = Path(module.__file__).resolve()
+                distributions = [dist for root, dist in unmapped if source.is_relative_to(root)]
         versions = [(dist.name, dist.version) for dist in distributions]
         inputs.append((name, identity, versions, _plugin_code_digest(module, distributions)))
     return inputs, scoped_conftests
@@ -217,24 +280,35 @@ def _snapshot_cache(cache: Path, snapshot: Path) -> None:
             shutil.copytree(cache / prefix, snapshot / prefix, copy_function=copy_file)
 
 
+def _check_probe_configure(methods: Sequence[HookImpl]) -> None:
+    for impl in methods:
+        module = impl.function.__module__.partition(".")[0]
+        if (module not in _FRAMEWORK_MODULES and module != "_hypothesis_pytestplugin"
+                and not getattr(impl.function, "llmwiki_probe_safe", False)):
+            _block_probe("independent collection cannot replay an unverified pytest_configure hook")
+
+
 def _isolate_outputs(config: pytest.Config) -> None:
     # Keep collection hooks and their registration intact. Only the execution
     # owns result reporting. Filter at dispatch so late plugins, specname aliases
     # and wrappers follow the same rule. execnet loads xdist.remote as __channelexec__.
     manager = config.pluginmanager
+    _check_probe_configure(manager.hook.pytest_configure.get_hookimpls())
     dispatch = manager._inner_hookexec
 
     def probe_dispatch(name: str, methods: Sequence[HookImpl], kwargs: Mapping[str, object], firstresult: bool) -> Any:
-        if name == "pytest_sessionstart":
+        if name == "pytest_configure":
+            # Configure is historic: pluggy also dispatches it to plugins first
+            # registered during collection. Check before calling any of them.
+            _check_probe_configure(methods)
+        elif name == "pytest_sessionstart":
             # A finish hook can both release resources and overwrite a result.
             # Decline independent verification before starting such a session.
             finishing = {impl.plugin for impl in manager.hook.pytest_sessionfinish.get_hookimpls()}
             paired = {impl.plugin for impl in methods
                       if impl.plugin in finishing and impl.function.__module__.partition(".")[0] not in _FRAMEWORK_MODULES}
             if paired and _MODE != "runtime":
-                reason = "independent collection cannot replay a plugin's paired pytest session hooks"
-                Path(__file__).with_suffix(".blocked").write_text(reason, encoding="utf-8")
-                raise pytest.UsageError(reason)
+                _block_probe("independent collection cannot replay a plugin's paired pytest session hooks")
             # The metadata-only worker probe doesn't collect. Leave the paired
             # lifecycle to execution, preserving the other worker startup hooks.
             methods = [impl for impl in methods if impl.plugin not in paired]
