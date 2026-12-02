@@ -63,6 +63,18 @@ Body text.
             self.assertNotIn("Markdown Content:", result.text)
             self.assertTrue(result.text.startswith("---\n"))
 
+    def test_write_preserves_setext_title_after_transport_headers(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for title, underline in [("Article heading", "==="), ("Title: An article", "---")]:
+                with self.subTest(title=title):
+                    body = f"{title}\n{underline}\n\nBody text.\n"
+                    path.write_text("Title: Capture\nURL Source: https://example.org\n\nMarkdown Content:\n" + body)
+                    apply_raw_markdown_normalization(vault, path)
+                    self.assertEqual(split_frontmatter(path.read_text())[2], "\n" + body)
+                    self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
     def test_normalizer_uses_unknown_when_dates_are_not_extractable(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir)

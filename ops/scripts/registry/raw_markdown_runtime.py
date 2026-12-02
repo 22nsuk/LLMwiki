@@ -348,12 +348,24 @@ def strip_transport_headers(body: str) -> tuple[str, bool]:
     for block in blocks:
         if block.level != 0 or block.map is None:
             continue
-        if block.type != "paragraph_open":
+        setext = block.type == "heading_open" and block.markup in {"=", "-"}
+        if block.type != "paragraph_open" and not setext:
             break
-        for i in range(*block.map):
-            if lines[i].startswith("    ") or not lines[i].lstrip(" ").startswith(TRANSPORT_HEADER_PREFIXES):
-                return ("\n".join(lines[i:]), True) if end else (body, False)
-            end = i + 1
+        start, stop = block.map
+        # A Setext underline can absorb the transport prefix into the heading.
+        # Keep its title and underline, even when the title starts with "Title:".
+        for i in range(start, stop - 2 if setext else stop):
+            label = lines[i].lstrip(" ")
+            if lines[i].startswith("    ") or not label.startswith(TRANSPORT_HEADER_PREFIXES):
+                first_body_line = start if setext else i
+                return ("\n".join(lines[first_body_line:]), True) if end else (body, False)
+            if setext:
+                if label.rstrip() == "Markdown Content:":
+                    return "\n".join(lines[i + 1:]), True
+            else:
+                end = i + 1
+        if setext:
+            break
     return ("\n".join(lines[end:]), True) if end else (body, False)
 
 
