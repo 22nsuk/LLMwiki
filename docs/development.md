@@ -266,7 +266,8 @@ sources, the probe declines reuse.
 Distributed workers must agree on the collected files and plugin fingerprint.
 Launcher checks use the collection timeout and bind startup-hook arguments
 after parsing and the repository's `LLMWIKI_HYPOTHESIS_MAX_EXAMPLES` setting.
-Collection records changes to pytest warning filters and discovery settings
+The launcher fingerprint also includes an explicit `PYTHONHASHSEED` when Python honors it.
+Collection records changes to pytest warning filters, expected-failure policy and discovery settings
 after configuration, including on xdist workers. A hook that rewrites discovery
 targets or filters limits the report to the resulting subset.
 For distributed runs the launcher starts the configured xdist workers, reads
@@ -281,7 +282,8 @@ matching. Full reports, derived reports, and trusted CI imports also check the
 observed order against the saved manifest. Regenerate older reports and
 manifests together before requesting reuse. This covers implicit discovery, configured `testpaths`, `--pyargs` imports, doctests,
 and nested `@argument-files`. Aggregation validates each shard and hashes the
-same bytes. Reuse verifies those hashes through nested aggregates.
+same bytes. Collected file paths retain their filesystem spelling so aggregation can
+reopen Unicode filenames. Reuse verifies those hashes through nested aggregates.
 The fingerprint binds source-tree conftests by path and contents. Collection also
 fingerprints nested conftests loaded from outside the release tree. Conftests
 registering hooks retain their registration phase because it can affect execution.
@@ -289,7 +291,7 @@ Subset derivation checks the selection manifest’s file hashes against the pare
 execution and verifies that the selected tests retain their relative order in the
 parent collection. A reordered subset needs its own execution. Collection uses
 a private copy of the pytest cache, including dangling plugin links. The actual
-run owns JUnit, log files and third-party result reporting. When a plugin owns
+run owns JUnit, log files, Pastebin submissions and third-party result reporting. When a plugin owns
 both session startup and finalization, an independent collection could acquire
 resources whose cleanup also writes results. The probe stops before startup.
 The real run owns third-party result writers in `pytest_sessionfinish`,

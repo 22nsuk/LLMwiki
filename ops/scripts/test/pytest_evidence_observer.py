@@ -236,6 +236,7 @@ def _runtime_inputs(config: pytest.Config) -> dict[str, Any]:
     # interpreter options, including flags supplied by an executable wrapper.
     worker_argv = sys.orig_argv[1:] if hasattr(config, "workerinput") else []
     settings = [tuple(sys.flags), sys.dont_write_bytecode, sys._xoptions, worker_argv, sys.warnoptions,
+                None if sys.flags.ignore_environment else os.getenv("PYTHONHASHSEED") or "random",
                 configured_before, configured_after, os.getenv("PYTEST_ADDOPTS", ""), os.getenv("PYTEST_PLUGINS", ""),
                 config_digest, _path_identity(config_file, invocation_dir) if config_file else None,
                 _path_identity(config.rootpath, invocation_dir), options.plugins,
@@ -298,6 +299,10 @@ def _isolate_outputs(config: pytest.Config) -> None:
     dispatch = manager._inner_hookexec
 
     def probe_dispatch(name: str, methods: Sequence[HookImpl], kwargs: Mapping[str, object], firstresult: bool) -> Any:
+        if name in {"pytest_configure", "pytest_terminal_summary", "pytest_unconfigure"}:
+            # This built-in publishes session output. A configure hook can
+            # enable it after CLI parsing, so isolate the writer itself.
+            methods = [impl for impl in methods if impl.function.__module__ != "_pytest.pastebin"]
         if name == "pytest_configure":
             # Configure is historic: pluggy also dispatches it to plugins first
             # registered during collection. Check before calling any of them.
@@ -348,7 +353,9 @@ def _collection_settings(config: pytest.Config) -> dict[str, str]:
         [snapshot.getini(key) for key in discovery if key in config._parser._inidict],
     ]
     filters = [snapshot.getini("filterwarnings"), config.known_args_namespace.pythonwarnings, config.option.pythonwarnings]
-    return {"selection": json.dumps(selection, default=os.fspath), "warnings": json.dumps(filters)}
+    xfail = [getattr(config.option, "runxfail", None),
+             [snapshot.getini(key) for key in ("strict_xfail", "xfail_strict", "strict") if key in config._parser._inidict]]
+    return {"selection": json.dumps(selection, default=os.fspath), "warnings": json.dumps(filters), "xfail": json.dumps(xfail)}
 
 
 def _configuration_changes(config: pytest.Config) -> dict[str, str]:

@@ -229,7 +229,13 @@ class TestExecutionRenderInputs:
 
 
 def _target_fingerprints(vault: Path, files: dict[str, str]) -> list[dict[str, str]]:
-    targets = {report_path(vault, Path(path)): digest for path, digest in files.items()}
+    # Consumers reopen these paths. Display normalization can alias distinct files.
+    root = vault.resolve()
+    targets = {}
+    for path, digest in files.items():
+        resolved = (root / path).resolve()
+        target = resolved.relative_to(root) if resolved.is_relative_to(root) else resolved
+        targets[target.as_posix()] = digest
     return [{"path": path, "sha256": digest} for path, digest in sorted(targets.items())]
 
 

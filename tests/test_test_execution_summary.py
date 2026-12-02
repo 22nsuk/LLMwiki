@@ -387,6 +387,40 @@ def test_probe_preserves_finalizer_result(tmp_path: Path, monkeypatch: pytest.Mo
             assert (tmp_path / "tmp" / process).read_text() == "passed"
 
 
+def test_only_execution_submits_pastebin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "conftest.py").write_text(
+        "from pathlib import Path\nfrom _pytest import pastebin\n"
+        "def record(contents):\n"
+        "    with Path('tmp/pastes').open('a') as out: print('paste', file=out)\n"
+        "    return 'local'\n"
+        "pastebin.create_new_paste = record\n"
+        "def pytest_configure(config): config.option.pastebin = 'all'\n"
+        "pytest_configure.llmwiki_probe_safe = True\n"
+    )
+    (tmp_path / "test_sample.py").write_text("def test_ok(): pass\n")
+    (tmp_path / "tmp").mkdir(exist_ok=True)
+    args = ["--vault", str(tmp_path), "--out", "tmp/report.json", "--collect-nodeids"]
+    cmd = ["--", sys.executable, "-m", "pytest", "--pastebin=all"]
+    for flags in ([], ["--reuse-only"]):
+        assert summary_main([*args, *flags, *cmd]) == 0
+        assert (tmp_path / "tmp/pastes").read_text().splitlines() == ["paste"]
+
+
+def test_aggregation_can_reopen_collected_unicode_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    target = tmp_path / "test_cafe\u0301.py"
+    target.write_text("def test_ok(): pass\n")
+    args = ["--vault", str(tmp_path), "--suite", "unit"]
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    assert summary_main([*args, "--out", "tmp/run.json", *cmd]) == 0
+    assert summary_main([*args, "--aggregate-from", "tmp/run.json", "--out", "tmp/aggregate.json", *cmd]) == 0
+    recorded = json.loads((tmp_path / "tmp/aggregate.json").read_bytes())["test_target_fingerprints"]
+    assert recorded == [{"path": target.name, "sha256": hashlib.sha256(target.read_bytes()).hexdigest()}]
+
+
 @pytest.mark.parametrize("cleanup", ["def pytest_sessionfinish(session): lock(session.config).unlink()",
                                      "def pytest_unconfigure(config): lock(config).unlink()"])
 @pytest.mark.parametrize("workers", [0, 1])
@@ -450,28 +484,36 @@ def test_configure_output_and_lock_belong_to_execution(tmp_path: Path, monkeypat
 
 
 @pytest.mark.parametrize("workers", [0, 1], ids=["serial", "xdist"])
-def test_configured_warning_policy_controls_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int) -> None:
+@pytest.mark.parametrize(("configure", "body"), [
+    ("config.addinivalue_line('filterwarnings', policy)",
+     "import warnings\ndef test_warning(): warnings.warn('message')\n"),
+    ("config.option.runxfail = policy == 'error'",
+     "import pytest\n@pytest.mark.xfail\ndef test_xfail(): assert False\ndef test_ok(): pass\n"),
+], ids=["warnings", "runxfail"])
+def test_configured_outcome_policy_controls_reuse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int, configure: str, body: str,
+) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     (tmp_path / "conftest.py").write_text(
         "import os\ndef pytest_configure(config):\n"
-        "    config.addinivalue_line('filterwarnings', os.environ['WARNING_POLICY'])\n"
+        f"    policy = os.environ['TEST_POLICY']\n    {configure}\n"
         "pytest_configure.llmwiki_probe_safe = True\n"
     )
-    (tmp_path / "test_example.py").write_text("import warnings\ndef test_example(): warnings.warn('message')\n")
+    (tmp_path / "test_example.py").write_text(body)
     cmd = ["--", sys.executable, "-m", "pytest"]
     if workers:
         cmd.extend(["-p", "xdist.plugin", "-n1"])
-    args = ["--vault", str(tmp_path), "--suite", "unit"]
+    args = ["--vault", str(tmp_path), "--suite", "full", "--collect-nodeids"]
     direct = [*args, "--out", "tmp/direct.json"]
     aggregate = [*args, "--out", "tmp/aggregate.json"]
-    monkeypatch.setenv("WARNING_POLICY", "ignore")
+    monkeypatch.setenv("TEST_POLICY", "ignore")
     assert summary_main([*direct, *cmd]) == 0
     assert summary_main([*aggregate, "--aggregate-from", "tmp/direct.json", *cmd]) == 0
-    for policy, expected in [("ignore", 0), ("error", 1)]:
-        monkeypatch.setenv("WARNING_POLICY", policy)
-        assert summary_main([*direct, "--reuse-only", *cmd]) == expected
-        assert summary_main([*aggregate, "--aggregate", "--reuse-only", *cmd]) == expected
+    for setting, expected_status in [("ignore", 0), ("error", 1)]:
+        monkeypatch.setenv("TEST_POLICY", setting)
+        assert summary_main([*direct, "--reuse-only", *cmd]) == expected_status
+        assert summary_main([*aggregate, "--aggregate", "--reuse-only", *cmd]) == expected_status
     assert summary_main([*direct, "--reuse-if-current", *cmd]) == 1
     assert json.loads((tmp_path / "tmp/direct.json").read_bytes())["counts"]["failed"] == 1
 
@@ -1307,7 +1349,7 @@ def test_namespace_plugin_sibling_invalidates_reuse(tmp_path: Path, monkeypatch:
     assert summary_main([*args, *command]) == 1
 
 
-@pytest.mark.parametrize("setting", ["hypothesis", "bytecode"])
+@pytest.mark.parametrize("setting", ["hypothesis", "bytecode", "hashseed"])
 def test_runtime_setting_invalidates_passing_summary_and_aggregate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str,
 ) -> None:
@@ -1315,6 +1357,10 @@ def test_runtime_setting_invalidates_passing_summary_and_aggregate(
     if setting == "bytecode":
         monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
         (tmp_path / "test_flags.py").write_text("import sys\ndef test_flags(): assert sys.dont_write_bytecode\n")
+    elif setting == "hashseed":
+        monkeypatch.setenv("PYTHONHASHSEED", "1")
+        expected = int(subprocess.check_output([sys.executable, "-c", "print(hash('example'))"]))
+        (tmp_path / "test_hash.py").write_text(f"def test_hash(): assert hash('example') == {expected}\n")
     else:
         monkeypatch.setenv("PYTHONPATH", str(REPO_ROOT))
         monkeypatch.setenv("LLMWIKI_MAKE_PYTEST_ENTRYPOINT", "1")
@@ -1333,6 +1379,8 @@ def test_runtime_setting_invalidates_passing_summary_and_aggregate(
     assert summary_main(reuse) == 0
     if setting == "bytecode":
         monkeypatch.delenv("PYTHONDONTWRITEBYTECODE")
+    elif setting == "hashseed":
+        monkeypatch.setenv("PYTHONHASHSEED", "2")
     else:
         monkeypatch.setenv("LLMWIKI_HYPOTHESIS_MAX_EXAMPLES", "100")
     assert summary_main(reuse) == 1
