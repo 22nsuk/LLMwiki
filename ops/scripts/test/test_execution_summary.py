@@ -496,6 +496,8 @@ def _test_execution_observations(
     )
     probe_blocker = ""
     if request.executed_inputs is None:
+        if request.result.returncode and pytest_launcher(request.command):
+            probe_blocker = "pytest terminated without a final collection observation"
         execution_environment, test_target_fingerprints, collection_order = execution_environment_and_targets(
             vault, request.command, timeout_seconds=request.collect_timeout_seconds, collect_inputs=request.result.returncode == 0,
         )
@@ -550,7 +552,7 @@ def _test_execution_observations(
         _suite_coverage(suite=request.suite, command=request.command),
         execution_environment,
     )
-    if probe_blocker:
+    if probe_blocker and coverage["represents_full_suite"]:
         coverage = without_full_suite_coverage(coverage, probe_blocker)
     if coverage["represents_full_suite"] and execution_environment.get("configured_selection"):
         coverage = without_full_suite_coverage(coverage, "configured pytest options limit full-suite evidence")
@@ -1449,20 +1451,20 @@ def _executed_report_for_args(
     collect_nodeid_digest: dict[str, Any] | None,
 ) -> tuple[dict[str, Any], int]:
     policy_inputs = _capture_test_policy_inputs(vault, args.policy, collect_nodeid_digest)
-    verify_manifest = bool(collect_nodeid_digest and collect_nodeid_digest.get("status") == "collected")
+    manifest = collect_nodeid_digest if collect_nodeid_digest and collect_nodeid_digest.get("status") == "collected" else None
     initial_environment, initial_inputs = observe_execution_inputs(
-        vault, args.command, timeout_seconds=args.collect_timeout_seconds, collect_inputs=verify_manifest,
+        vault, args.command, timeout_seconds=args.collect_timeout_seconds, collect_inputs=manifest is not None,
     )
-    if collect_nodeid_digest and collect_nodeid_digest.get("status") == "collected":
-        if collect_nodeid_digest.get("toolchain_fingerprint") != _toolchain_fingerprint(initial_environment):
+    if manifest is not None:
+        if manifest.get("toolchain_fingerprint") != _toolchain_fingerprint(initial_environment):
             raise ValueError("collection pytest launcher fingerprint mismatch; regenerate the collection manifest")
-        expected_targets = collect_nodeid_digest.get("test_targets_sha256")
+        expected_targets = manifest.get("test_targets_sha256")
         if expected_targets and (
             initial_inputs is None or canonical_json_sha256(_target_fingerprints(vault, initial_inputs.files)) != expected_targets
         ):
             raise ValueError("collection pytest targets changed; regenerate the collection manifest")
         if initial_environment["cache_dependent_selection"] and (
-            initial_inputs is None or ordered_nodeid_digest(initial_inputs.nodeids) != collect_nodeid_digest.get("ordered_nodeids_sha256")
+            initial_inputs is None or ordered_nodeid_digest(initial_inputs.nodeids) != manifest.get("ordered_nodeids_sha256")
         ):
             raise ValueError("pytest collection changed the selected node IDs; regenerate the collection manifest")
     interrupted = False
@@ -1500,18 +1502,22 @@ def _executed_report_for_args(
             collect_timeout_seconds=args.collect_timeout_seconds, deselection_policy_path=args.deselection_policy,
         ),
     )
-    if (collect_nodeid_digest and collect_nodeid_digest.get("status") == "collected"
-            and collect_nodeid_digest.get("toolchain_fingerprint") != report["toolchain_fingerprint"]):
-        raise ValueError("executed pytest plugins differ from the collection manifest")
-    if verify_manifest and executed_inputs and initial_inputs != executed_inputs:
-        raise ValueError("executed pytest inputs differ from the collection manifest")
-    if not verify_manifest and executed_inputs is not None:
-        executed_inputs.bind_environment(initial_environment)
-    if report["execution_environment"] != initial_environment:
-        raise ValueError("pytest execution environment changed during the test command")
     _validate_test_policy_inputs(
         vault, policy_inputs, report["input_fingerprints"], operation="test execution",
     )
+    # Failed runs without a final observation still own their diagnostic report.
+    # Only completed observations can be compared with pre-execution inputs.
+    if executed_inputs is None and result.returncode:
+        return report, 130 if interrupted else 1
+    if manifest is not None:
+        if manifest.get("toolchain_fingerprint") != report["toolchain_fingerprint"]:
+            raise ValueError("executed pytest plugins differ from the collection manifest")
+        if initial_inputs != executed_inputs:
+            raise ValueError("executed pytest inputs differ from the collection manifest")
+    elif executed_inputs is not None:
+        executed_inputs.bind_environment(initial_environment)
+    if report["execution_environment"] != initial_environment:
+        raise ValueError("pytest execution environment changed during the test command")
     return report, 130 if interrupted else (0 if report["status"] == "pass" else 1)
 
 

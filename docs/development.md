@@ -254,7 +254,9 @@ plugins loaded through entry points, `-p`, and initial conftests (including
 `pytest_plugins`), together with their distribution versions. Collection
 uses the execution's selectors and plugins and records pytest's final item IDs
 directly. Plugin fingerprints cover the registered module and package code,
-including fixture helpers in editable installations and namespace packages. They
+including fixture helpers in editable installations, namespace packages, and
+linked package directories. Directory aliases and cycles are bound by their
+logical paths within the package. The fingerprints
 also hash installed code listed by the owning distribution, including sibling
 modules imported by single-file plugins. The execution also fingerprints the defining code of registered plugin objects
 and modules loaded during collection, including fixtures loaded by a test
@@ -274,7 +276,9 @@ paths remain independently verifiable across subset runs. The observer also capt
 changes before and after collection. This covers settings modified in place,
 including required fixtures and doctest flags. An opaque plugin setting requires a
 fresh run and makes the result ineligible for reuse. A hook that rewrites discovery
-targets or filters limits the report to the resulting subset.
+targets or filters limits the report to the resulting subset. A path excluded by
+`pytest_ignore_collect` beyond pytest’s normal discovery rules also makes the
+collection manifest and execution report subset evidence.
 For distributed runs the launcher starts the configured xdist workers, reads
 their runtime inputs, and shuts them down without collecting or executing test
 items. The reported Python version and optimization level describe the workers.
@@ -282,7 +286,9 @@ The autoload environment value and CLI flag describe the controller. The report
 certifies disabled plugin autoload only when it was disabled on the controller
 and every worker. A controller/worker disagreement is reported as `custom`.
 The real test controller and workers also report their launcher inputs. A mismatch
-with the independent observation prevents publication of the report.
+with the independent observation prevents certification. A timeout or other
+failed pytest run without a final collection observation retains its diagnostic
+report with an unavailable toolchain fingerprint.
 Reuse requires a complete, consistent set of worker observations from the local
 checkout. Worker configurations that require a proxy or synchronization into
 another checkout cannot certify reusable evidence. Direct and
@@ -311,6 +317,8 @@ hook that only changes process-local settings or registrations can set
 `llmwiki_probe_safe = True` on that hook function. Leave this unset for hooks
 that open result files, acquire locks, or register cleanup that changes external
 state. Such hooks and third-party result finalizers belong to the real run.
+Independent probes also skip third-party `pytest_runtestloop` implementations
+and wrappers so they cannot overwrite the results when the loop exits.
 Run the summary command without `--collect-nodeids` to record a fresh result
 for this configuration. Reuse and independent manifests require a verifiable
 collection. The release manifest accepts Python test node IDs (`.py::`).

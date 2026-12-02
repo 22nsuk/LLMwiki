@@ -23,7 +23,7 @@ from urllib.request import url2pathname
 import pytest
 from _pytest import logging as pytest_logging
 from _pytest.junitxml import mangle_test_address
-from _pytest.main import wrap_session
+from _pytest.main import pytest_ignore_collect as _default_ignore, wrap_session
 
 if TYPE_CHECKING:
     from execnet import XSpec
@@ -74,12 +74,24 @@ def _package_hashes(roots: Sequence[str]) -> dict[str, str]:
             with Path(archive).open("rb") as stream:
                 hashes[f"{index}/<archive>"] = hashlib.file_digest(stream, "sha256").hexdigest()
             continue
-        for path in root.rglob("*"):
-            relative = path.relative_to(root)
-            if "__pycache__" in relative.parts or not path.name.endswith(_CODE_SUFFIXES):
+        # Bind logical import paths, including aliases, but read each directory
+        # once. A link back to an ancestor is just another alias.
+        seen: dict[Path, str] = {}
+        pending = [root]
+        while pending:
+            directory = pending.pop()
+            relative = directory.relative_to(root)
+            resolved = directory.resolve(strict=True)
+            if resolved in seen:
+                hashes[f"{index}/{relative.as_posix()}/"] = seen[resolved]
                 continue
-            if path.is_file():
-                hashes[f"{index}/{relative.as_posix()}"] = hashlib.sha256(path.read_bytes()).hexdigest()
+            seen[resolved] = relative.as_posix()
+            for path in sorted(directory.iterdir()):
+                if path.is_dir():
+                    if path.name != "__pycache__":
+                        pending.append(path)
+                elif path.name.endswith(_CODE_SUFFIXES) and path.is_file():
+                    hashes[f"{index}/{path.relative_to(root).as_posix()}"] = hashlib.sha256(path.read_bytes()).hexdigest()
     return hashes
 
 
@@ -334,7 +346,7 @@ def _isolate_outputs(config: pytest.Config) -> None:
             # Check the whole dispatch before the first hook can acquire a
             # resource or overwrite a result, including late registrations.
             _check_probe_startup(name, methods)
-        elif name in {"pytest_sessionfinish", "pytest_terminal_summary", "pytest_unconfigure"}:
+        elif name in {"pytest_runtestloop", "pytest_sessionfinish", "pytest_terminal_summary", "pytest_unconfigure"}:
             methods = [method for method in methods if method.function.__module__.partition(".")[0] in _FRAMEWORK_MODULES]
         return dispatch(name, methods, kwargs, firstresult)
 
@@ -465,7 +477,21 @@ def pytest_collection(session: pytest.Session) -> Iterator[None]:
         yield
         return
     changes = _configuration_changes(config, "before_collection")
-    yield
+    manager = config.pluginmanager
+    dispatch = manager._inner_hookexec
+
+    def observe(name: str, methods: Sequence[HookImpl], kwargs: Mapping[str, Any], firstresult: bool) -> Any:
+        result = dispatch(name, methods, kwargs, firstresult)
+        # Observe the decision after all wrappers, including path-scoped conftests.
+        # Pytest's normal exclusions (e.g. virtualenvs) still allow a full suite.
+        if (name == "pytest_ignore_collect" and result and "selection" not in changes
+                and not _default_ignore(kwargs["collection_path"], config)):
+            changes["selection"] = "changed"
+        return result
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(manager, "_inner_hookexec", observe)
+        yield
     # Include late conftests before tests or teardown can reset the settings.
     changes.update(_configuration_changes(config, "after_collection"))
     if config.pluginmanager.hasplugin("dsession"):
