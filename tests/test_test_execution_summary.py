@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from functools import partial
@@ -394,6 +395,92 @@ def test_probe_preserves_finalizer_result(tmp_path: Path, monkeypatch: pytest.Mo
         assert summary_main([*args, *flags, *command]) == 0
         for process in (["controller", "gw0"] if distributed else ["controller"]):
             assert (tmp_path / "tmp" / process).read_text() == "passed"
+
+
+def test_configured_junit_path_belongs_to_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "conftest.py").write_text(
+        "import pytest\n@pytest.hookimpl(tryfirst=True)\n"
+        "def pytest_configure(config): config.option.xmlpath = 'tmp/results.xml'\n"
+        "pytest_configure.llmwiki_probe_safe = True\n"
+    )
+    (tmp_path / "test_sample.py").write_text("def test_ok(): pass\n")
+    args = ["--vault", str(tmp_path), "--collect-nodeids"]
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    xml = tmp_path / "tmp/results.xml"
+    subprocess.run(cmd[1:], cwd=tmp_path, check=True, capture_output=True, timeout=30)
+    original = xml.read_bytes()
+    assert summary_main([*args, "--collection-only", "--out", "tmp/manifest.json", *cmd]) == 0
+    assert xml.read_bytes() == original
+    run = [*args, "--collection-manifest", "tmp/manifest.json", "--out", "tmp/run.json", "--junit-xml-path", "tmp/results.xml"]
+    assert summary_main([*run, *cmd]) == 0
+    assert [case.get("name") for case in ET.parse(xml).iter("testcase")] == ["test_ok"]
+    completed = xml.read_bytes()
+    assert summary_main([*run, "--reuse-only", *cmd]) == 0
+    assert xml.read_bytes() == completed
+
+
+@pytest.mark.parametrize("process", ["serial", "xdist-worker", "xdist-controller"])
+def test_removing_startup_plugin_invalidates_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, process: str) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    controller_only = process == "xdist-controller"
+    hook = ("def pytest_sessionfinish(session):\n    if not hasattr(session.config, 'workerinput'): session.exitstatus = 1"
+            if controller_only else "def pytest_runtest_setup(item): raise RuntimeError('setup failed')")
+    (tmp_path / "checks.py").write_text(hook + "\n")
+    condition = " and not hasattr(config, 'workerinput')" if controller_only else ""
+    (tmp_path / "conftest.py").write_text(
+        "import os\ndef pytest_configure(config):\n"
+        f"    if os.environ['CHECKS'] == 'off'{condition}: config.pluginmanager.unregister(name='checks')\n"
+        "pytest_configure.llmwiki_probe_safe = True\n"
+    )
+    (tmp_path / "test_sample.py").write_text("def test_ok(): pass\n")
+    cmd = ["--", sys.executable, "-m", "pytest", "-p", "checks", "--junitxml=tmp/results.xml"]
+    if process != "serial":
+        cmd += ["-p", "xdist.plugin", "-n1"]
+    args = ["--vault", str(tmp_path), "--collect-nodeids", "--out", "tmp/run.json", "--junit-xml-path", "tmp/results.xml"]
+    monkeypatch.setenv("CHECKS", "off")
+    assert summary_main([*args, *cmd]) == 0
+    assert summary_main([*args, "--reuse-only", *cmd]) == 0
+    monkeypatch.setenv("CHECKS", "on")
+    assert summary_main([*args, "--reuse-only", *cmd]) == 1
+    assert summary_main([*args, "--reuse-if-current", *cmd]) == 1
+    report = json.loads((tmp_path / "tmp/run.json").read_bytes())
+    assert report["status"] == "fail"
+    assert report["counts"]["passed" if controller_only else "errors"] == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses a POSIX interpreter wrapper")
+@pytest.mark.parametrize("worker", [False, True], ids=["console", "xdist-worker"])
+def test_execution_only_launcher_drift_cannot_publish_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worker: bool) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.delenv("PYTHONOPTIMIZE", raising=False)
+    monkeypatch.setenv("TEST_PYTHON", sys.executable)
+    (tmp_path / "test_flags.py").write_text(
+        "import sys, pytest\nfrom pathlib import Path\ndef test_flags():\n"
+        "    Path('tmp/opt').write_text(str(sys.flags.optimize))\n"
+        "    if not sys.flags.optimize: pytest.fail('requires optimization')\n"
+    )
+    wrapper = tmp_path / "tmp" / ("worker-python" if worker else "pytest")
+    wrapper.parent.mkdir(exist_ok=True)
+    entry = "" if worker else "-m pytest"
+    wrapper.write_text(
+        '#!/bin/sh\necho launch >>tmp/launches\nif [ "$(wc -l <tmp/launches)" -eq 2 ]; then opt=-O; fi\n'
+        f'exec "$TEST_PYTHON" $opt {entry} "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    cmd = ([sys.executable, "-m", "pytest", "-p", "xdist.plugin", "--dist=load", "--tx=popen//python=tmp/worker-python"]
+           if worker else [str(wrapper)])
+    args = ["--vault", str(tmp_path), "--out", "tmp/run.json"]
+    with pytest.raises(ValueError, match="actual pytest launcher"):
+        summary_main([*args, "--", *cmd])
+    assert (tmp_path / "tmp/opt").read_text() == "1"
+    assert not (tmp_path / "tmp/run.json").exists()
+    assert summary_main([*args, "--reuse-only", "--", *cmd]) == 1
+    assert subprocess.run(cmd, cwd=tmp_path, capture_output=True, timeout=30).returncode == 1
+    assert (tmp_path / "tmp/opt").read_text() == "0"
 
 
 def test_only_execution_submits_pastebin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1738,8 +1825,8 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, producer: str)
         env["plugin_autoload_policy"].pop("disable_autoload_option")
         legacy = f"{versions}|{plugin}"
     else:
-        # The preceding writer tracked a fixed list of effective settings.
-        legacy = (f"pytest-launcher-v19|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
+        # The preceding writer relied on launcher probes outside the actual execution.
+        legacy = (f"pytest-launcher-v20|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
                   f"|pytest_options={env['pytest_options_sha256']}|{plugin}"
                   f"|legacy_bracket_paths={env['junit_legacy_bracket_paths']}|junit_prefix={env['junit_prefix']}")
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]

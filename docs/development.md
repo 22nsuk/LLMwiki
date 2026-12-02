@@ -263,7 +263,8 @@ launcher, including when the original collection registered no additional plugin
 For an editable distribution the launcher resolves and hashes the modules and
 packages declared in its top-level metadata. If it cannot identify those
 sources, the probe declines reuse.
-Distributed workers must agree on the collected files and plugin fingerprint.
+The collection fingerprint records startup registrations removed or replaced by
+later hooks. Distributed workers must agree on the collected files and plugin fingerprint.
 Launcher checks use the collection timeout and bind startup-hook arguments
 after parsing and the repository's `LLMWIKI_HYPOTHESIS_MAX_EXAMPLES` setting.
 The launcher fingerprint also includes an explicit `PYTHONHASHSEED` when Python honors it.
@@ -275,6 +276,8 @@ targets or filters limits the report to the resulting subset.
 For distributed runs the launcher starts the configured xdist workers, reads
 their runtime inputs, and shuts them down without collecting or executing test
 items. The reported Python version and optimization level describe the workers.
+The real test controller and workers also report their launcher inputs. A mismatch
+with the independent observation prevents publication of the report.
 Reuse requires a complete, consistent set of worker observations from the local
 checkout. Worker configurations that require a proxy or synchronization into
 another checkout cannot certify reusable evidence. Direct and
@@ -294,6 +297,7 @@ execution and verifies that the selected tests retain their relative order in th
 parent collection. A reordered subset needs its own execution. Collection uses
 a private copy of the pytest cache, including dangling plugin links. The actual
 run owns JUnit, log files, Pastebin submissions and third-party result reporting.
+Independent collection suppresses the JUnit writer even when a hook sets its output path.
 Independent probes check each `pytest_configure` and `pytest_sessionstart` hook
 before dispatch, including configuration hooks registered during collection.
 Pytest, xdist and the Hypothesis plugin have supported startup paths. A custom

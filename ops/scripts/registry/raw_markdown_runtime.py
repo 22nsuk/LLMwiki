@@ -338,13 +338,16 @@ def _build_normalized_metadata(document: RawMarkdownDocument) -> dict[str, Any]:
     return metadata
 
 
-def strip_transport_headers(body: str) -> tuple[str, bool]:
+def strip_transport_headers(body: str, *, frontmatter: dict[str, Any] | None = None) -> tuple[str, bool]:
     """Remove the leading capture metadata shared by normalization and lead selection."""
     if not body.lstrip().startswith(TRANSPORT_HEADER_PREFIXES):
         return body, False
     blocks, _ = markdown_blocks(body)
     lines = body.split("\n")
     end = 0
+    # Without a delimiter, legacy captures with frontmatter can start with
+    # standalone paragraphs duplicating metadata. Keep any other paragraph.
+    matched_prefix = True
     for block in blocks:
         if block.level != 0 or block.map is None:
             continue
@@ -357,15 +360,19 @@ def strip_transport_headers(body: str) -> tuple[str, bool]:
         for i in range(start, stop - 2 if setext else stop):
             label = lines[i].lstrip(" ")
             if lines[i].startswith("    ") or not label.startswith(TRANSPORT_HEADER_PREFIXES):
-                first_body_line = start if setext else i
-                return ("\n".join(lines[first_body_line:]), True) if end else (body, False)
-            if setext:
-                if label.rstrip() == "Markdown Content:":
-                    return "\n".join(lines[i + 1:]), True
-            else:
+                return ("\n".join(lines[end:]), True) if end else (body, False)
+            if label.rstrip() == "Markdown Content:":
+                return "\n".join(lines[i + 1:]), True
+            if frontmatter is not None:
+                key, _, value = label.partition(":")
+                field = {"Title": "title", "URL Source": "source", "Published Time": "published"}.get(key)
+                matched_prefix &= field is not None and _string_value(frontmatter.get(field)) == value.strip()
+            elif not setext:
                 end = i + 1
         if setext:
             break
+        if frontmatter is not None and matched_prefix:
+            end = stop
     return ("\n".join(lines[end:]), True) if end else (body, False)
 
 
@@ -410,8 +417,8 @@ def _strip_capture_noise(body: str) -> tuple[str, list[str]]:
     return "\n".join(line for i, line in enumerate(lines) if i not in removed), classes
 
 
-def _cleanup_body(body: str) -> tuple[str, list[str]]:
-    updated, removed_transport = strip_transport_headers(body)
+def _cleanup_body(document: RawMarkdownDocument) -> tuple[str, list[str]]:
+    updated, removed_transport = strip_transport_headers(document.body, frontmatter=document.frontmatter if document.frontmatter_present else None)
     updated, removed_noise_classes = _strip_capture_noise(updated)
     if removed_transport:
         removed_noise_classes.insert(0, "transport_header")
@@ -440,7 +447,7 @@ def _compose_text(frontmatter: str, body: str) -> str:
 
 def raw_markdown_capture_review_reasons(document: RawMarkdownDocument) -> list[str]:
     """Share title resolution and noise-aware analysis across all report callers."""
-    cleaned_body, _ = _cleanup_body(document.body)
+    cleaned_body, _ = _cleanup_body(document)
     return _capture_reasons(document, cleaned_body)
 
 
@@ -459,7 +466,7 @@ def _capture_reasons(document: RawMarkdownDocument, cleaned_body: str) -> list[s
 
 def raw_markdown_quality_report(vault: Path, path: Path) -> RawMarkdownQualityReport:
     document = load_raw_markdown_document(path)
-    cleaned_body, removed = _cleanup_body(document.body)
+    cleaned_body, removed = _cleanup_body(document)
     return _quality_report(vault, document, cleaned_body, removed)
 
 
@@ -505,7 +512,7 @@ def _quality_report(
 def normalize_raw_markdown_file(vault: Path, path: Path) -> RawMarkdownNormalizationResult:
     document = load_raw_markdown_document(path)
     metadata = _build_normalized_metadata(document)
-    cleaned_body, removed_noise_classes = _cleanup_body(document.body)
+    cleaned_body, removed_noise_classes = _cleanup_body(document)
     quality = _quality_report(vault, document, cleaned_body, removed_noise_classes)
 
     manual_review_reasons: list[str] = []

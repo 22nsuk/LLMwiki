@@ -75,6 +75,16 @@ Body text.
                     self.assertEqual(split_frontmatter(path.read_text())[2], "\n" + body)
                     self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
 
+    def test_write_keeps_header_like_paragraph_after_content_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            body = "Title: Article material\nSample body\n"
+            path.write_text("Title: Feed title\nURL Source: https://example.org\nMarkdown Content:\n\n" + body)
+            apply_raw_markdown_normalization(vault, path)
+            self.assertEqual(split_frontmatter(path.read_text())[2], "\n" + body)
+            self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
     def test_normalizer_uses_unknown_when_dates_are_not_extractable(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir)

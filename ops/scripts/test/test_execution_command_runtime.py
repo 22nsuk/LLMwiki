@@ -8,7 +8,8 @@ import shlex
 import shutil
 import tempfile
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from contextlib import suppress
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -270,13 +271,19 @@ def ordered_nodeid_digest(nodeids: Sequence[str]) -> str:
     return hashlib.sha256("".join(f"{item}\n" for item in nodeids).encode()).hexdigest()
 
 
-class CollectedInputs(NamedTuple):
+@dataclass(frozen=True)
+class CollectedInputs:
     plugins_digest: str
     files: dict[str, str]
     nodeids: list[str]
     configuration_changes: dict[str, str] | None = None
+    # Only the real run supplies this independent check on the launcher probes.
+    execution_environment: dict[str, Any] | None = field(default=None, compare=False)
 
     def bind_environment(self, environment: dict[str, Any]) -> None:
+        if (self.execution_environment is not None and environment.get("pytest_options_sha256")
+                and self.execution_environment != environment):
+            raise ValueError("actual pytest launcher differs from the observed execution environment")
         if self.plugins_digest:
             environment["collection_plugins_digest"] = self.plugins_digest
         if self.configuration_changes:
@@ -291,11 +298,11 @@ class CollectedInputs(NamedTuple):
         return ordered_nodeid_digest(sorted(self.nodeids))
 
     @classmethod
-    def from_observation(cls, observation: dict[str, Any]) -> CollectedInputs | None:
+    def from_observation(cls, observation: dict[str, Any], execution_environment: dict[str, Any] | None = None) -> CollectedInputs | None:
         if not observation:
             return None
         return cls(observation["collection_plugins_digest"], observation["target_files"], observation["nodeids"],
-                   observation["configuration_changes"] or None)
+                   observation["configuration_changes"] or None, execution_environment)
 
 
 def execute_test_command(
@@ -307,7 +314,16 @@ def execute_test_command(
     result, observation = _observe_pytest(cwd, launcher, pytest_args(command), "execution", timeout_seconds, runner=runner, **run_options)
     if result.returncode == 0 and "collection_plugins_digest" not in observation:
         raise ValueError("pytest completed without a collection plugin observation")
-    return result, CollectedInputs.from_observation(observation)
+    environment = None
+    if observation:
+        runtime = observation["runtime"]
+        if runtime and all(runtime["workers"].values()):
+            # A single summary cannot represent heterogeneous xdist workers.
+            with suppress(ValueError):
+                environment = _execution_environment(cwd, command, _observed_runtime(cwd, runtime))
+        if environment is None:
+            observation["configuration_changes"]["unverifiable"] = "cannot verify the executing pytest environment"
+    return result, CollectedInputs.from_observation(observation, environment)
 
 
 def probe_collected_inputs(vault: Path, command: list[str], timeout_seconds: int) -> CollectedInputs | None:
@@ -466,10 +482,7 @@ def observe_execution_inputs(
     vault: Path, command: list[str], *, timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
     collect_inputs: bool = False,
 ) -> tuple[dict[str, Any], CollectedInputs | None]:
-    env_value = os.environ.get(PYTEST_PLUGIN_AUTOLOAD_ENV, "")
-    command_executable = str(command[0]) if command else ""
-    launcher = pytest_launcher(command)
-    runtime = _pytest_runtime(vault, launcher, pytest_args(command), timeout_seconds)
+    runtime = _pytest_runtime(vault, pytest_launcher(command), pytest_args(command), timeout_seconds)
     current = None
     if collect_inputs and runtime.options_digest:
         try:
@@ -478,10 +491,19 @@ def observe_execution_inputs(
             current = None
         if current is None:
             runtime = runtime._replace(options_digest="")
-    options = launcher[1:-2]
+    environment = _execution_environment(vault, command, runtime)
+    if current is not None:
+        current.bind_environment(environment)
+    return environment, current
+
+
+def _execution_environment(vault: Path, command: list[str], runtime: _PytestRuntime) -> dict[str, Any]:
+    env_value = os.environ.get(PYTEST_PLUGIN_AUTOLOAD_ENV, "")
+    command_executable = str(command[0]) if command else ""
+    options = pytest_launcher(command)[1:-2]
     options_hash = hashlib.sha256(json.dumps(options).encode()).hexdigest()
     outcome_settings = [runtime.options_digest, _outcome_options(command)]
-    environment = {
+    return {
         "python_version": runtime.python_version,
         "python_options_sha256": options_hash,
         "python_optimize": runtime.optimize,
@@ -501,9 +523,6 @@ def observe_execution_inputs(
         "interpreter_path_class": classify_interpreter_path(vault, command_executable),
         "toolchain_contract": _toolchain_contract(runtime.python_version, runtime.pytest_version),
     }
-    if current is not None:
-        current.bind_environment(environment)
-    return environment, current
 
 
 def build_execution_environment(
@@ -547,7 +566,7 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v20|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v21|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}"
            f"|legacy_bracket_paths={execution_environment.get('junit_legacy_bracket_paths')}"
            f"|junit_prefix={execution_environment.get('junit_prefix', '')}")

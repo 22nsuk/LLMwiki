@@ -153,7 +153,7 @@ def _unmapped_editable_roots() -> list[tuple[Path, metadata.Distribution]]:
 
 
 def _plugin_inputs(
-    manager: pytest.PytestPluginManager, invocation_dir: Path, *, exclude: set[object] | None = None,
+    manager: pytest.PytestPluginManager, invocation_dir: Path, *, exclude: dict[str, object] | None = None,
 ) -> tuple[list[tuple], dict[str, str]]:
     # Pluggy records distribution metadata only for entry-point loading. The
     # same installed plugin may instead be imported by module name with -p.
@@ -163,7 +163,7 @@ def _plugin_inputs(
     inputs: list[tuple] = []
     scoped_conftests: dict[str, str] = {}
     for name, plugin in manager.list_name_plugin():
-        if exclude is not None and plugin in exclude:
+        if exclude is not None and exclude.get(name) is plugin:
             continue
         if isinstance(plugin, ModuleType) and plugin in manager._conftest_plugins:
             path = Path(name)
@@ -302,9 +302,9 @@ def _isolate_outputs(config: pytest.Config) -> None:
 
     def probe_dispatch(name: str, methods: Sequence[HookImpl], kwargs: Mapping[str, object], firstresult: bool) -> Any:
         if name in {"pytest_configure", "pytest_terminal_summary", "pytest_unconfigure"}:
-            # This built-in publishes session output. A configure hook can
-            # enable it after CLI parsing, so isolate the writer itself.
-            methods = [impl for impl in methods if impl.function.__module__ != "_pytest.pastebin"]
+            # A configure hook can enable either writer after CLI parsing.
+            # Keep the options visible and isolate the writers themselves.
+            methods = [impl for impl in methods if impl.function.__module__ not in {"_pytest.pastebin", "_pytest.junitxml"}]
         if name == "pytest_sessionstart" and _MODE == "runtime":
             # The metadata probe only needs the framework's worker lifecycle.
             methods = [impl for impl in methods if _probe_safe_startup(impl)]
@@ -317,7 +317,6 @@ def _isolate_outputs(config: pytest.Config) -> None:
         return dispatch(name, methods, kwargs, firstresult)
 
     manager._inner_hookexec = probe_dispatch
-    config.option.xmlpath = None
     config.option.log_file = os.devnull
     private = Path(__file__).parent / str(os.getpid())
     private.mkdir(exist_ok=True)
@@ -381,7 +380,8 @@ _collection_digest = pytest.StashKey[str]()
 _target_files = pytest.StashKey[dict[str, str]]()
 _collected_ids = pytest.StashKey[list[str]]()
 _release_conftests = pytest.StashKey[dict[str, str]]()
-_startup_plugins = pytest.StashKey[set[object]]()
+_startup_plugins = pytest.StashKey[dict[str, object]]()
+_execution_runtime = pytest.StashKey[dict[str, Any]]()
 _worker_inputs = pytest.StashKey[dict[str, dict[str, Any]]]()
 
 
@@ -404,7 +404,12 @@ def pytest_testnodedown(node: WorkerController, error: object) -> None:
         if digest != node.config.stash.setdefault(_collection_digest, digest):
             raise pytest.UsageError("workers registered different plugins during collection")
     if _worker_inputs in node.config.stash:
-        if error or node.workeroutput.get("exitstatus") != 0:
+        if _MODE == "execution" and error:
+            # Preserve xdist's crash/restart policy. Evidence needs an observation
+            # from every worker that participated, including a replaced worker.
+            node.config.stash[_worker_inputs][node.gateway.id] = {}
+            return
+        if error or (_MODE == "runtime" and node.workeroutput.get("exitstatus") != 0):
             raise pytest.UsageError("xdist worker did not complete its runtime observation")
         node.config.stash[_worker_inputs][node.gateway.id] = node.workeroutput["evidence_runtime"]
 
@@ -421,7 +426,7 @@ def pytest_cmdline_main(config: pytest.Config) -> None:
         if _MODE != "execution":
             _isolate_outputs(config)
         config.stash[_release_conftests] = json.loads(Path(__file__).with_suffix(".inputs.json").read_bytes())
-        config.stash[_startup_plugins] = config.pluginmanager.get_plugins()
+        config.stash[_startup_plugins] = dict(config.pluginmanager.list_name_plugin())
         config.stash[_parsed_settings] = _collection_settings(config)
 
 
@@ -435,13 +440,28 @@ def pytest_collection(session: pytest.Session) -> Iterator[None]:
     yield
     # Include late conftests before tests or teardown can reset the settings.
     changes.update(_configuration_changes(config, "after_collection"))
+    if config.pluginmanager.hasplugin("dsession"):
+        # xdist skips collection_finish on the controller. Its plugins can still
+        # determine the outcome independently of the workers.
+        controller_plugins = _collection_plugins_digest(config)
+        if controller_plugins:
+            changes["controller_plugins"] = controller_plugins
     config.stash[_applied_settings] = changes
     if hasattr(config, "workerinput"):
         config.workeroutput["configuration_changes"] = changes
 
 
 def _collection_plugins_digest(config: pytest.Config) -> str:
-    plugins, scoped = _plugin_inputs(config.pluginmanager, config.invocation_params.dir, exclude=config.stash[_startup_plugins])
+    manager = config.pluginmanager
+    startup = config.stash[_startup_plugins]
+    plugins, scoped = _plugin_inputs(manager, config.invocation_params.dir, exclude=startup)
+    for name, plugin in startup.items():
+        if plugin is not None and manager.get_plugin(name) is not plugin:
+            if name == str(id(plugin)):
+                name = f"{type(plugin).__module__}.{type(plugin).__qualname__}"
+            elif Path(name).is_absolute():
+                name = _path_identity(Path(name), config.invocation_params.dir)
+            plugins.append(("unregistered", name))
     # In-tree, fixture-only conftests already have a selector-independent binding.
     # Include late scoped fixtures outside that tree just like startup fixtures.
     tree = config.stash[_release_conftests]
@@ -482,36 +502,55 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
     if _collection_digest not in config.stash:
         return
     digest = config.stash[_collection_digest]
-    if (_MODE == "execution" and not config.pluginmanager.hasplugin("dsession")
-            and _collection_plugins_digest(config) != digest):
-        raise pytest.UsageError("registered pytest plugins changed during execution")
+    if _MODE == "execution":
+        local_digest = (config.stash[_applied_settings].get("controller_plugins", "")
+                        if config.pluginmanager.hasplugin("dsession") else digest)
+        if _collection_plugins_digest(config) != local_digest:
+            raise pytest.UsageError("registered pytest plugins changed during execution")
     if hasattr(config, "workerinput"):
         return
     if _collected_ids in config.stash:
         settings = config.stash[_applied_settings].copy()
         settings.update({f"worker_{k}": v for k, v in config.stash.get(_worker_settings, {}).items()})
-        _write_observation(configuration_changes=settings, nodeids=config.stash[_collected_ids], collection_plugins_digest=digest,
+        runtime = config.stash.get(_execution_runtime, {})
+        if runtime:
+            runtime["workers"] = config.stash[_worker_inputs]
+        _write_observation(runtime=runtime, configuration_changes=settings, nodeids=config.stash[_collected_ids], collection_plugins_digest=digest,
                            target_files=config.stash[_target_files])
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_load_initial_conftests(early_config: pytest.Config, args: list[str]) -> Iterator[None]:
+    # Keep the live list until parsing finishes, including changes made by
+    # other wrappers as they unwind. Redirect pytest's parse-time debug writer.
+    early_config.stash[_effective_args] = args
+    yield
+    if _MODE != "execution" and early_config._parser.parse_known_args(args).debug:
+        position = args.index("--") if "--" in args else len(args)
+        args.insert(position, _debug_redirect)
 
 
 def pytest_addhooks(pluginmanager: pytest.PytestPluginManager) -> None:
     # The real run records collection inputs and keeps pytest's command,
     # scheduler, output files and test protocol under their usual owners.
-    if _MODE != "execution":
-        pluginmanager.register(_ProbeHooks())
+    pluginmanager.register(_ExecutionHooks() if _MODE == "execution" else _ProbeHooks())
+
+
+class _ExecutionHooks:
+    def pytest_cmdline_main(self, config: pytest.Config) -> None:
+        try:
+            runtime = _runtime_inputs(config)
+        except (ValueError, OSError):
+            # Unreadable launcher inputs prevent reuse but pytest still owns the run.
+            runtime = {}
+        if hasattr(config, "workerinput"):
+            config.workeroutput["evidence_runtime"] = runtime
+        else:
+            config.stash[_execution_runtime] = runtime
+            config.stash[_worker_inputs] = {}
 
 
 class _ProbeHooks:
-    @pytest.hookimpl(wrapper=True, tryfirst=True)
-    def pytest_load_initial_conftests(self, early_config: pytest.Config, args: list[str]) -> Iterator[None]:
-        # Keep the live list until parsing finishes, including changes made by
-        # other wrappers as they unwind. Redirect pytest's parse-time debug writer.
-        early_config.stash[_effective_args] = args
-        yield
-        if early_config._parser.parse_known_args(args).debug:
-            position = args.index("--") if "--" in args else len(args)
-            args.insert(position, _debug_redirect)
-
     @pytest.hookimpl(optionalhook=True, wrapper=True)
     def pytest_xdist_setupnodes(self, config: pytest.Config, specs: Sequence[XSpec]) -> Iterator[None]:
         yield

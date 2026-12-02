@@ -353,7 +353,9 @@ delimiter. A blank line inside a comment, a start tag, or the element body
 preserves that scope across Markdown blocks. Markdown code examples
 retain literal tags. Embedded Markdown references resolve using the label spelling
 in the capture. HTML character references supply display text after link recognition.
-Lead selection skips the same leading transport headers as normalization.
+Lead selection and normalization stop removing transport headers at the
+`Markdown Content:` delimiter. For captures with frontmatter and no delimiter, only standalone
+paragraphs duplicating that metadata count as transport headers.
 Unrecognized notices may still
 qualify as prose. Stored Markdown retains the original wording.
 

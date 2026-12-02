@@ -103,15 +103,6 @@ def _resolved_input_path(vault: Path, path: str | Path) -> Path:
     return (vault / resolved).resolve()
 
 
-def _strip_frontmatter(text: str) -> str:
-    if not text.startswith("---\n"):
-        return text
-    end = text.find("\n---\n", 4)
-    if end == -1:
-        return text
-    return text[end + 5 :]
-
-
 def _is_boilerplate_line(line: str) -> bool:
     stripped = line.strip()
     if not stripped:
@@ -132,7 +123,8 @@ def _lead_paragraphs(body: str) -> Iterator[str]:
 
 def extract_clean_lead(text: str, *, min_chars: int = 80, max_chars: int = 700) -> str:
     fallback = ""
-    body, _ = strip_transport_headers(_strip_frontmatter(text))
+    present, metadata, body = split_frontmatter(text)
+    body, _ = strip_transport_headers(body, frontmatter=metadata if present else None)
     for paragraph in _lead_paragraphs(body):
         normalized = re.sub(r"\s+", " ", paragraph).strip()
         if not normalized:
