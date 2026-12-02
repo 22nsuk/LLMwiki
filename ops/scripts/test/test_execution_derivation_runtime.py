@@ -30,6 +30,7 @@ from ops.scripts.core.source_tree_fingerprint_runtime import (
     release_source_tree_fingerprint,
 )
 from ops.scripts.test.test_execution_command_runtime import (
+    ordered_nodeid_digest,
     recorded_toolchain_fingerprint,
 )
 from ops.scripts.test.test_execution_evidence_runtime import (
@@ -84,8 +85,7 @@ def canonical_nodeids(nodeids: Sequence[str]) -> list[str]:
 
 def nodeids_sha256(nodeids: Sequence[str]) -> str:
     canonical = canonical_nodeids(nodeids)
-    payload = "\n".join(canonical)
-    return sha256_text(f"{payload}\n" if payload else "")
+    return ordered_nodeid_digest(canonical)
 
 
 def build_collection_manifest(
@@ -131,6 +131,7 @@ def build_collection_manifest(
                 **({"pytest_selection": selection_identity} if selection_identity is not None else {}),
                 "semantic_command": semantic_command,
                 "nodeids": "\n".join(canonical),
+                "pytest_nodeids": "".join(f"{item}\n" for item in nodeids),
                 "deselected_tests": json.dumps(
                     deselected_tests, sort_keys=True, separators=(",", ":")
                 ),
@@ -820,7 +821,6 @@ def _derived_input_fingerprints(
     selected_manifest: dict[str, Any],
 ) -> dict[str, str]:
     fingerprints = {
-        "pytest_nodeids": str(selected_manifest["nodeids_sha256"]),
         "parent_summary": canonical_json_sha256(full_summary),
         "junit_xml": str(junit_evidence["sha256"]),
         "full_collection_manifest": canonical_json_sha256(collection_manifest),
@@ -829,9 +829,9 @@ def _derived_input_fingerprints(
             selected_manifest["semantic_command_sha256"]
         ),
     }
-    selection = selected_manifest.get("input_fingerprints", {}).get("pytest_selection")
-    if selection:
-        fingerprints["pytest_selection"] = selection
+    for key in ("pytest_selection", "pytest_nodeids"):
+        if value := selected_manifest.get("input_fingerprints", {}).get(key):
+            fingerprints[key] = value
     # Keep policy binding even without an overlay so its creation invalidates
     # derived evidence through the same freshness checks as direct reports.
     for key in ("policy", "custom_policy_path"):

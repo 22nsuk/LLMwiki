@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from xdist.workermanage import WorkerController
 
 
+_FRAMEWORK_MODULES = {"_pytest", "xdist", "__channelexec__", __name__}
 _MODE = os.environ.get("LLMWIKI_PYTEST_OBSERVATION")
 
 
@@ -49,11 +50,7 @@ def _path_identity(path: Path, invocation_dir: Path) -> str:
     return path.relative_to(invocation_dir).as_posix() if path.is_relative_to(invocation_dir) else path.as_posix()
 
 
-def _plugin_code_digest(plugin: object, distributions: Sequence[metadata.Distribution]) -> str:
-    if isinstance(plugin, ModuleType):
-        module = plugin
-    else:
-        module = sys.modules[getattr(plugin, "__module__", type(plugin).__module__)]
+def _plugin_code_digest(module: ModuleType, distributions: Sequence[metadata.Distribution]) -> str:
 
     # Editable distributions may omit the source from RECORD. Include helpers
     # that fixtures import during execution.
@@ -118,20 +115,32 @@ def _plugin_inputs(
                 inputs.append(("conftest", identity, digest))
             else:
                 scoped_conftests[identity] = digest
-        elif plugin in entry_points:
-            dist = entry_points[plugin]
-            inputs.append((name, getattr(plugin, "__name__", None), dist.project_name, dist.version,
-                           _plugin_code_digest(plugin, [dist])))
-        elif isinstance(plugin, ModuleType):
-            module = plugin.__name__
-            if module == __name__ or module.partition(".")[0] == "_pytest":
+            continue
+        if plugin is None:  # A name blocked with -p no:NAME.
+            continue
+        if isinstance(plugin, ModuleType):
+            module = plugin
+            identity = module.__name__
+        else:
+            plugin_type = plugin if isinstance(plugin, type) else type(plugin)
+            if plugin_type.__module__.partition(".")[0] in _FRAMEWORK_MODULES:
+                # Transient framework objects are covered by pytest/xdist themselves.
                 continue
+            module = sys.modules[plugin_type.__module__]
+            identity = f"{module.__name__}.{plugin_type.__qualname__}"
+            if name == str(id(plugin)):
+                name = identity  # Pluggy's default object name is process-local.
+        if module.__name__ == __name__ or module.__name__.partition(".")[0] == "_pytest":
+            continue
+        if plugin in entry_points:
+            distributions = [entry_points[plugin]]
+        else:
             if owners is None:
                 owners = metadata.packages_distributions()
-            packages = sorted(owners.get(module.partition(".")[0], []))
+            packages = sorted(owners.get(module.__name__.partition(".")[0], []))
             distributions = [metadata.distribution(package) for package in packages]
-            versions = [(dist.name, dist.version) for dist in distributions]
-            inputs.append((name, module, versions, _plugin_code_digest(plugin, distributions)))
+        versions = [(dist.name, dist.version) for dist in distributions]
+        inputs.append((name, identity, versions, _plugin_code_digest(module, distributions)))
     return inputs, scoped_conftests
 
 
@@ -216,9 +225,21 @@ def _isolate_outputs(config: pytest.Config) -> None:
     dispatch = manager._inner_hookexec
 
     def probe_dispatch(name: str, methods: Sequence[HookImpl], kwargs: Mapping[str, object], firstresult: bool) -> Any:
-        if name in {"pytest_sessionfinish", "pytest_terminal_summary"}:
-            framework = {"_pytest", "xdist", "__channelexec__", __name__}
-            methods = [method for method in methods if method.function.__module__.partition(".")[0] in framework]
+        if name == "pytest_sessionstart":
+            # A finish hook can both release resources and overwrite a result.
+            # Decline independent verification before starting such a session.
+            finishing = {impl.plugin for impl in manager.hook.pytest_sessionfinish.get_hookimpls()}
+            paired = {impl.plugin for impl in methods
+                      if impl.plugin in finishing and impl.function.__module__.partition(".")[0] not in _FRAMEWORK_MODULES}
+            if paired and _MODE != "runtime":
+                reason = "independent collection cannot replay a plugin's paired pytest session hooks"
+                Path(__file__).with_suffix(".blocked").write_text(reason, encoding="utf-8")
+                raise pytest.UsageError(reason)
+            # The metadata-only worker probe doesn't collect. Leave the paired
+            # lifecycle to execution, preserving the other worker startup hooks.
+            methods = [impl for impl in methods if impl.plugin not in paired]
+        elif name in {"pytest_sessionfinish", "pytest_terminal_summary"}:
+            methods = [method for method in methods if method.function.__module__.partition(".")[0] in _FRAMEWORK_MODULES]
         return dispatch(name, methods, kwargs, firstresult)
 
     manager._inner_hookexec = probe_dispatch
@@ -325,7 +346,7 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
     if hasattr(config, "workerinput"):
         return
     if _collected_ids in config.stash:
-        _write_observation(nodeids=sorted(config.stash[_collected_ids]), collection_plugins_digest=digest,
+        _write_observation(nodeids=config.stash[_collected_ids], collection_plugins_digest=digest,
                            target_files=config.stash[_target_files])
 
 

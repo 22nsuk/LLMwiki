@@ -7,7 +7,7 @@ import re
 import shlex
 import shutil
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -226,6 +226,10 @@ class _PytestRuntime(NamedTuple):
     junit_legacy_bracket_paths: bool = False
 
 
+class UnsupportedSessionProbe(ValueError):
+    """An independent pytest session would run an unpaired resource hook."""
+
+
 def _observe_pytest(
     vault: Path, launcher: list[str], args: list[str], mode: str, timeout_seconds: int,
     *, runner: Callable[..., TimedProcessResult] = run_with_timeout, **run_options: Any,
@@ -253,10 +257,17 @@ def _observe_pytest(
             env["PYTHONPATH"] = os.pathsep.join(filter(None, (temp, env.get("PYTHONPATH"))))
         result = runner([*probe, "-p", plugin.stem, *args], cwd=vault, env=env,
                                   timeout_seconds=timeout_seconds, **run_options)
+        blocker = plugin.with_suffix(".blocked")
+        if blocker.exists():
+            raise UnsupportedSessionProbe(blocker.read_text(encoding="utf-8"))
         observation = plugin.with_suffix(".json")
         if result.timed_out or not observation.exists():
             return result, {}
         return result, json.loads(observation.read_text(encoding="utf-8"))
+
+
+def ordered_nodeid_digest(nodeids: Sequence[str]) -> str:
+    return hashlib.sha256("".join(f"{item}\n" for item in nodeids).encode()).hexdigest()
 
 
 class CollectedInputs(NamedTuple):
@@ -266,7 +277,7 @@ class CollectedInputs(NamedTuple):
 
     @property
     def nodeids_sha256(self) -> str:
-        return hashlib.sha256("".join(f"{item}\n" for item in self.nodeids).encode()).hexdigest()
+        return ordered_nodeid_digest(sorted(self.nodeids))
 
     @classmethod
     def from_observation(cls, observation: dict[str, Any]) -> CollectedInputs | None:
@@ -449,7 +460,10 @@ def observe_execution_inputs(
     runtime = _pytest_runtime(vault, launcher, pytest_args(command), timeout_seconds)
     current = None
     if collect_inputs and runtime.options_digest:
-        current = probe_collected_inputs(vault, command, timeout_seconds)
+        try:
+            current = probe_collected_inputs(vault, command, timeout_seconds)
+        except UnsupportedSessionProbe:
+            current = None
         if current is None:
             runtime = runtime._replace(options_digest="")
     options = launcher[1:-2]
@@ -519,7 +533,7 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v15|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v16|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}"
            f"|legacy_bracket_paths={execution_environment.get('junit_legacy_bracket_paths')}"
            f"|junit_prefix={execution_environment.get('junit_prefix', '')}")

@@ -256,8 +256,8 @@ uses the execution's selectors and plugins and records pytest's final item IDs
 directly. Plugin fingerprints cover the registered module and package code,
 including fixture helpers in editable installations and namespace packages. They
 also hash installed code listed by the owning distribution, including sibling
-modules imported by single-file plugins. The execution also records module
-plugins registered during collection, including fixtures loaded by a test
+modules imported by single-file plugins. The execution also fingerprints the defining code of registered plugin objects
+and modules loaded during collection, including fixtures loaded by a test
 module's `pytest_plugins` declaration. Reuse repeats collection in the requested
 launcher, including when the original collection registered no additional plugins.
 This detects newly available plugins as well as changes to their code and versions.
@@ -270,8 +270,8 @@ items. The reported Python version and optimization level describe the workers.
 Reuse requires a complete, consistent set of worker observations from the local
 checkout. Worker configurations that require a proxy or synchronization into
 another checkout cannot certify reusable evidence. Direct and
-aggregate reuse compare both the collected file hashes and the digest of the final
-node IDs, including parameter IDs produced from external inputs. This
+aggregate reuse compare the collected file hashes and the node IDs in collection
+order. The manifest also retains its sorted membership digest for JUnit matching. This
 covers implicit discovery, configured `testpaths`, `--pyargs` imports, doctests,
 and nested `@argument-files`. Aggregation validates each shard and hashes the
 same bytes. Reuse verifies those hashes through nested aggregates.
@@ -280,9 +280,14 @@ fingerprints nested conftests loaded from outside the release tree. Conftests
 registering hooks retain their registration phase because it can affect execution.
 Subset derivation checks the selection manifest’s file hashes against the parent
 execution and carries those hashes into the derived report. Collection uses
-a private copy of the pytest cache, including dangling plugin links. JUnit and log output files are reserved for execution. Probe sessions run pytest
-and xdist finalization and leave third-party session-finish and terminal-summary
-reporting hooks to the actual test run. Reports
+a private copy of the pytest cache, including dangling plugin links. The actual
+run owns JUnit, log files and third-party result reporting. When a plugin owns
+both session startup and finalization, an independent collection could acquire
+resources whose cleanup also writes results. The probe stops before startup.
+Run the summary command without `--collect-nodeids` to record a fresh result
+for this configuration. Reuse and independent manifests require a verifiable
+collection. The release manifest accepts Python test node IDs (`.py::`).
+Direct execution can also report text doctests. Reports
 record the effective JUnit classname prefix and how the selected writer encodes
 brackets in file paths so later readers can match each XML case to its node ID.
 

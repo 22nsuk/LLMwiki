@@ -385,17 +385,60 @@ def test_probe_preserves_sessionfinish_result(tmp_path: Path, monkeypatch: pytes
             assert (tmp_path / "tmp" / process).read_text() == "passed"
 
 
-def test_failed_first_cache_order_requires_fresh_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("workers", [0, 1])
+def test_probe_leaves_paired_session_lifecycle_to_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int,
+) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "test_sample.py").write_text("def test_ok(): pass\n")
+    (tmp_path / "conftest.py").write_text(
+        "from pathlib import Path\n"
+        "def lock(session):\n"
+        "    return Path(getattr(session.config, 'workerinput', {}).get('workerid', 'controller') + '.lock')\n"
+        "def pytest_sessionstart(session): lock(session).touch(exist_ok=False)\n"
+        "def pytest_sessionfinish(session): lock(session).unlink()\n"
+    )
+    args = ["--vault", str(tmp_path), "--out", "tmp/report.json"]
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    if workers:
+        cmd.extend(["-p", "xdist.plugin", "-n", str(workers)])
+    assert summary_main([*args, *cmd]) == 0
+    assert not list(tmp_path.glob("*.lock"))
+    assert json.loads((tmp_path / "tmp/report.json").read_bytes())["toolchain_fingerprint"] == "unavailable"
+    assert summary_main([*args, "--reuse-only", *cmd]) == 1
+    assert summary_main(["--vault", str(tmp_path), "--collect-nodeids", "--collection-only",
+                         "--out", "tmp/manifest.json", *cmd]) == 1
+    assert not (tmp_path / "tmp/manifest.json").exists()
+    assert not list(tmp_path.glob("*.lock"))
+    assert subprocess.run(cmd[1:], cwd=tmp_path, capture_output=True, timeout=30).returncode == 0
+
+
+@pytest.mark.parametrize("ordering", ["--failed-first", "plugin"])
+def test_changed_collection_order_requires_fresh_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ordering: str) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     (tmp_path / "test_order.py").write_text(
         "seen = []\ndef test_a(): seen.append('a')\ndef test_b(): assert seen == ['a']\n"
     )
     args = ["--vault", str(tmp_path), "--collect-nodeids", "--out", "tmp/run.json"]
-    command = ["--", sys.executable, "-m", "pytest", "--failed-first"]
+    command = ["--", sys.executable, "-m", "pytest"]
+    if ordering == "plugin":
+        (tmp_path / "conftest.py").write_text(
+            "def pytest_collection_modifyitems(config, items):\n"
+            "    if config.cache.get('cache/lastfailed', {}): items.reverse()\n"
+        )
+    else:
+        command.append(ordering)
     assert summary_main([*args, *command]) == 0
+    aggregate = ["--vault", str(tmp_path), "--out", "tmp/aggregate.json"]
+    if ordering == "plugin":
+        assert summary_main([*aggregate, "--aggregate-from", "tmp/run.json", *command]) == 0
+        assert summary_main([*aggregate, "--aggregate", "--reuse-only", *command]) == 0
     (tmp_path / ".pytest_cache/v/cache/lastfailed").write_text(json.dumps({"test_order.py::test_b": True}))
     assert summary_main([*args, "--reuse-only", *command]) == 1
+    if ordering == "plugin":
+        assert summary_main([*aggregate, "--aggregate", "--reuse-only", *command]) == 1
     assert summary_main([*args, "--reuse-if-current", *command]) == 1
     assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
 
@@ -625,7 +668,7 @@ def test_effective_plugin_autoload_policy_controls_reuse_and_collection(
     assert report["counts"]["failed"] == 1
 
 
-@pytest.mark.parametrize("registration", ["command", "conftest"])
+@pytest.mark.parametrize("registration", ["command", "conftest", "object"])
 def test_explicit_plugin_upgrade_invalidates_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registration: str,
 ) -> None:
@@ -651,11 +694,22 @@ def test_explicit_plugin_upgrade_invalidates_pass(
     command = ["--", sys.executable, "-m", "pytest"]
     if registration == "command":
         command.extend(["-p", "sample_package.plugin"])
+    elif registration == "object":
+        (package / "plugin.py").write_text(
+            "import pytest\nclass Fixtures:\n    @pytest.fixture\n    def release(self): return '1'\n"
+        )
+        (vault / "conftest.py").write_text(
+            "from sample_package.plugin import Fixtures\ndef pytest_configure(config):\n"
+            "    config.pluginmanager.register(Fixtures())\n"
+        )
     else:
         (vault / "conftest.py").write_text("pytest_plugins = ['sample_package.plugin']\n")
     assert summary_main([*args, *command]) == 0
     assert summary_main([*args, "--reuse-only", *command]) == 0
-    (metadata / "METADATA").write_text("Name: sample-dist\nVersion: 2\n")
+    if registration == "object":
+        (package / "plugin.py").write_text((package / "plugin.py").read_text().replace("'1'", "'bad'"))
+    else:
+        (metadata / "METADATA").write_text("Name: sample-dist\nVersion: 2\n")
     assert summary_main([*args, "--reuse-only", *command]) == 1
     assert summary_main([*args, *command]) == 1
     assert json.loads((vault / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
@@ -1411,34 +1465,25 @@ def test_collection_only_rejects_launcher_drift_before_writing_manifest(tmp_path
     assert target.read_bytes() == b"previous manifest"
 
 
-@pytest.mark.parametrize("version", range(1, 15))
-def test_old_fingerprints_require_fresh_execution(tmp_path: Path, version: int) -> None:
+@pytest.mark.parametrize("producer", ["main", "previous-pr"])
+def test_old_fingerprints_require_fresh_execution(tmp_path: Path, producer: str) -> None:
     seed_minimal_vault(tmp_path)
     command = [sys.executable, "-m", "pytest"]
     report = build_report(tmp_path, command=command, suite="unit", duration_ms=1,
                           result=_result(returncode=0, stdout="1 passed"), context=_fixed_context())
     env = report["execution_environment"]
-    env.pop("configured_selection")
-    if version < 4:
-        env.pop("pytest_options_sha256")
-        env["plugin_autoload_policy"].pop("disable_autoload_option")
-    if version < 3:
-        env.pop("python_optimize")
     versions = f"python={env['python_version']}|pytest={env['pytest_version']}"
     plugin = f"plugin_autoload_disabled={env['plugin_autoload_policy']['autoload_disabled']}"
-    if version == 1:
-        env.pop("python_options_sha256")
+    if producer == "main":
+        fields = ("python_version", "pytest_version", "plugin_autoload_policy", "interpreter_path_class", "toolchain_contract")
+        report["execution_environment"] = {key: env[key] for key in fields}
+        env["plugin_autoload_policy"].pop("disable_autoload_option")
         legacy = f"{versions}|{plugin}"
-    elif version >= 4:
-        legacy = (f"pytest-launcher-v{version}|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
-                  f"|pytest_options={env['pytest_options_sha256']}|{plugin}")
     else:
-        prefix = "pytest-launcher-v2" if version == 2 else f"pytest-launcher-v3|optimize={env['python_optimize']}"
-        legacy = f"{prefix}|{versions}|options={env['python_options_sha256']}|{plugin}"
-    if version >= 10:
-        legacy += f"|legacy_bracket_paths={env['junit_legacy_bracket_paths']}"
-    if version >= 8:
-        legacy += f"|junit_prefix={env['junit_prefix']}"
+        # The last writer before collection order and object plugins were bound.
+        legacy = (f"pytest-launcher-v15|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
+                  f"|pytest_options={env['pytest_options_sha256']}|{plugin}"
+                  f"|legacy_bracket_paths={env['junit_legacy_bracket_paths']}|junit_prefix={env['junit_prefix']}")
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]
     diagnostics = reuse_currentness_diagnostics(
         report, vault=tmp_path, command=command, suite="unit",

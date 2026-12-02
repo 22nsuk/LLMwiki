@@ -18,230 +18,120 @@ if TYPE_CHECKING:
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-    from ops.scripts.core.artifact_envelope_runtime import (
-        UNKNOWN_LOCAL_CORPUS_POLICY,
-        artifact_input_fingerprints,
-        local_corpus_policy_is_current,
-        merge_local_corpus_policy_dependencies,
-    )
-    from ops.scripts.core.artifact_freshness_runtime import (
-        build_canonical_report_envelope,
-    )
-    from ops.scripts.core.artifact_io_runtime import (
-        SchemaBackedReportWriteRequest,
-        write_schema_backed_report,
-    )
-    from ops.scripts.core.command_runtime import (
-        CommandHeartbeat,
-        TimedProcessResult,
-        run_with_timeout,
-    )
-    from ops.scripts.core.output_runtime import display_path, sanitize_report_text
-    from ops.scripts.core.policy_runtime import (
-        load_policy,
-        report_path,
-        resolve_policy_path,
-    )
-    from ops.scripts.core.runtime_context import RuntimeContext
-    from ops.scripts.core.schema_constants_runtime import (
-        TEST_EXECUTION_SUMMARY_SCHEMA_PATH,
-    )
-    from ops.scripts.core.source_revision_runtime import resolve_source_revision
-    from ops.scripts.core.source_tree_fingerprint_runtime import (
-        release_source_tree_fingerprint,
-    )
-    from ops.scripts.test.test_execution_command_runtime import (
-        DEFAULT_COLLECT_TIMEOUT_SECONDS,
-        CollectedInputs,
-        build_execution_environment,
-        classify_interpreter_path,
-        classify_status,
-        collect_pytest_ids,
-        collection_semantic_command_text as _collection_semantic_command_text,
-        display_command as _display_command,
-        execute_test_command,
-        observe_execution_inputs,
-        parse_pytest_counts,
-        probe_collected_inputs,
-        pytest_launcher,
-        pytest_selection_identity,
-        recorded_toolchain_fingerprint,
-        semantic_command,
-        semantic_command_text as _semantic_command_text,
-        tail_text as _tail_text,
-        toolchain_fingerprint as _toolchain_fingerprint,
-    )
-    from ops.scripts.test.test_execution_derivation_runtime import (
-        build_collection_manifest,
-        canonical_json_sha256,
-        derive_subset_summary,
-        load_collection_manifest_digest,
-        parse_junit_testcases,
-        rebind_collection_manifest_reference,
-        subset_summary_parity,
-        validate_collection_manifest_payload,
-        validate_collection_manifest_schema,
-        validate_full_suite_evidence_bindings,
-        verify_execution_nodeids,
-        write_collection_manifest,
-    )
-    from ops.scripts.test.test_execution_deselection_runtime import (
-        deselection_lifecycle as _deselection_lifecycle,
-        load_deselection_policy as _load_deselection_policy,
-        load_deselection_policy_payload as _load_deselection_policy_payload,
-        parse_utc_timestamp as _parse_utc_timestamp,
-        pytest_stdout_deselected_count as _pytest_stdout_deselected_count,
-        structured_deselected_tests,
-    )
-    from ops.scripts.test.test_execution_evidence_runtime import (
-        evidence_artifact_consistency as _evidence_artifact_consistency,
-        execution_evidence_failures,
-        failed_nodeids as _failed_nodeids,
-        junit_artifact_identity,
-        nodeid_outcome_consistency as _nodeid_outcome_consistency,
-        sha256_file as _sha256_file,
-        write_execution_log,
-        write_failed_nodeids_artifact,
-    )
-    from ops.scripts.test.test_execution_reuse_runtime import (
-        REUSE_MISMATCH_CODES,
-        REUSE_MISMATCH_COMMAND_IDENTITY,
-        REUSE_MISMATCH_INTERPRETER_TOOLCHAIN,
-        REUSE_MISMATCH_MISSING_SUMMARY,
-        REUSE_MISMATCH_SOURCE_REVISION,
-        REUSE_MISMATCH_SOURCE_TREE,
-        ReuseCurrentnessRequest,
-        reuse_currentness_diagnostics_from_state,
-    )
-    from ops.scripts.test.test_execution_selection_runtime import (
-        FULL_SUITE_COMMAND,
-        FULL_SUITE_SCOPES,
-        FULL_SUITE_SHARD_PREFIX,
-        RELEASE_BUILDER_FULL_SCOPES,
-        REPORT_CONTRACT_SUMMARY_SUITE,
-        apply_toolchain_contract_to_coverage as _apply_toolchain_contract_to_coverage,
-        pytest_args as _pytest_args,
-        pytest_collect_modifiers as _pytest_collect_modifiers,
-        pytest_collection_filter_args as _pytest_collection_filter_args,
-        pytest_deselected_nodeids as _pytest_deselected_nodeids,
-        pytest_selector_args as _pytest_selector_args,
-        suite_coverage as _suite_coverage,
-        suite_scope_for_key as _suite_scope_for_key,
-        without_full_suite_coverage,
-    )
-else:
-    from ops.scripts.core.artifact_envelope_runtime import (
-        UNKNOWN_LOCAL_CORPUS_POLICY,
-        artifact_input_fingerprints,
-        local_corpus_policy_is_current,
-        merge_local_corpus_policy_dependencies,
-    )
-    from ops.scripts.core.artifact_freshness_runtime import (
-        build_canonical_report_envelope,
-    )
-    from ops.scripts.core.artifact_io_runtime import (
-        SchemaBackedReportWriteRequest,
-        write_schema_backed_report,
-    )
-    from ops.scripts.core.command_runtime import (
-        CommandHeartbeat,
-        TimedProcessResult,
-        run_with_timeout,
-    )
-    from ops.scripts.core.output_runtime import display_path, sanitize_report_text
-    from ops.scripts.core.policy_runtime import (
-        load_policy,
-        report_path,
-        resolve_policy_path,
-    )
-    from ops.scripts.core.runtime_context import RuntimeContext
-    from ops.scripts.core.schema_constants_runtime import (
-        TEST_EXECUTION_SUMMARY_SCHEMA_PATH,
-    )
-    from ops.scripts.core.source_revision_runtime import resolve_source_revision
-    from ops.scripts.core.source_tree_fingerprint_runtime import (
-        release_source_tree_fingerprint,
-    )
-    from ops.scripts.test.test_execution_command_runtime import (
-        DEFAULT_COLLECT_TIMEOUT_SECONDS,
-        CollectedInputs,
-        build_execution_environment,
-        classify_interpreter_path,
-        classify_status,
-        collect_pytest_ids,
-        collection_semantic_command_text as _collection_semantic_command_text,
-        display_command as _display_command,
-        execute_test_command,
-        observe_execution_inputs,
-        parse_pytest_counts,
-        probe_collected_inputs,
-        pytest_launcher,
-        pytest_selection_identity,
-        recorded_toolchain_fingerprint,
-        semantic_command,
-        semantic_command_text as _semantic_command_text,
-        tail_text as _tail_text,
-        toolchain_fingerprint as _toolchain_fingerprint,
-    )
-    from ops.scripts.test.test_execution_derivation_runtime import (
-        build_collection_manifest,
-        canonical_json_sha256,
-        derive_subset_summary,
-        load_collection_manifest_digest,
-        parse_junit_testcases,
-        rebind_collection_manifest_reference,
-        subset_summary_parity,
-        validate_collection_manifest_payload,
-        validate_collection_manifest_schema,
-        validate_full_suite_evidence_bindings,
-        verify_execution_nodeids,
-        write_collection_manifest,
-    )
-    from ops.scripts.test.test_execution_deselection_runtime import (
-        deselection_lifecycle as _deselection_lifecycle,
-        load_deselection_policy as _load_deselection_policy,
-        load_deselection_policy_payload as _load_deselection_policy_payload,
-        parse_utc_timestamp as _parse_utc_timestamp,
-        pytest_stdout_deselected_count as _pytest_stdout_deselected_count,
-        structured_deselected_tests,
-    )
-    from ops.scripts.test.test_execution_evidence_runtime import (
-        evidence_artifact_consistency as _evidence_artifact_consistency,
-        execution_evidence_failures,
-        failed_nodeids as _failed_nodeids,
-        junit_artifact_identity,
-        nodeid_outcome_consistency as _nodeid_outcome_consistency,
-        sha256_file as _sha256_file,
-        write_execution_log,
-        write_failed_nodeids_artifact,
-    )
-    from ops.scripts.test.test_execution_reuse_runtime import (
-        REUSE_MISMATCH_CODES,
-        REUSE_MISMATCH_COMMAND_IDENTITY,
-        REUSE_MISMATCH_INTERPRETER_TOOLCHAIN,
-        REUSE_MISMATCH_MISSING_SUMMARY,
-        REUSE_MISMATCH_SOURCE_REVISION,
-        REUSE_MISMATCH_SOURCE_TREE,
-        ReuseCurrentnessRequest,
-        reuse_currentness_diagnostics_from_state,
-    )
-    from ops.scripts.test.test_execution_selection_runtime import (
-        FULL_SUITE_COMMAND,
-        FULL_SUITE_SCOPES,
-        FULL_SUITE_SHARD_PREFIX,
-        RELEASE_BUILDER_FULL_SCOPES,
-        REPORT_CONTRACT_SUMMARY_SUITE,
-        apply_toolchain_contract_to_coverage as _apply_toolchain_contract_to_coverage,
-        pytest_args as _pytest_args,
-        pytest_collect_modifiers as _pytest_collect_modifiers,
-        pytest_collection_filter_args as _pytest_collection_filter_args,
-        pytest_deselected_nodeids as _pytest_deselected_nodeids,
-        pytest_selector_args as _pytest_selector_args,
-        suite_coverage as _suite_coverage,
-        suite_scope_for_key as _suite_scope_for_key,
-        without_full_suite_coverage,
-    )
 
+from ops.scripts.core.artifact_envelope_runtime import (
+    UNKNOWN_LOCAL_CORPUS_POLICY,
+    artifact_input_fingerprints,
+    local_corpus_policy_is_current,
+    merge_local_corpus_policy_dependencies,
+)
+from ops.scripts.core.artifact_freshness_runtime import (
+    build_canonical_report_envelope,
+)
+from ops.scripts.core.artifact_io_runtime import (
+    SchemaBackedReportWriteRequest,
+    write_schema_backed_report,
+)
+from ops.scripts.core.command_runtime import (
+    CommandHeartbeat,
+    TimedProcessResult,
+    run_with_timeout,
+)
+from ops.scripts.core.output_runtime import display_path, sanitize_report_text
+from ops.scripts.core.policy_runtime import (
+    load_policy,
+    report_path,
+    resolve_policy_path,
+)
+from ops.scripts.core.runtime_context import RuntimeContext
+from ops.scripts.core.schema_constants_runtime import (
+    TEST_EXECUTION_SUMMARY_SCHEMA_PATH,
+)
+from ops.scripts.core.source_revision_runtime import resolve_source_revision
+from ops.scripts.core.source_tree_fingerprint_runtime import (
+    release_source_tree_fingerprint,
+)
+from ops.scripts.test.test_execution_command_runtime import (
+    DEFAULT_COLLECT_TIMEOUT_SECONDS,
+    CollectedInputs,
+    UnsupportedSessionProbe,
+    build_execution_environment,
+    classify_interpreter_path,
+    classify_status,
+    collect_pytest_ids,
+    collection_semantic_command_text as _collection_semantic_command_text,
+    display_command as _display_command,
+    execute_test_command,
+    observe_execution_inputs,
+    ordered_nodeid_digest,
+    parse_pytest_counts,
+    probe_collected_inputs,
+    pytest_launcher,
+    pytest_selection_identity,
+    recorded_toolchain_fingerprint,
+    semantic_command,
+    semantic_command_text as _semantic_command_text,
+    tail_text as _tail_text,
+    toolchain_fingerprint as _toolchain_fingerprint,
+)
+from ops.scripts.test.test_execution_derivation_runtime import (
+    build_collection_manifest,
+    canonical_json_sha256,
+    derive_subset_summary,
+    load_collection_manifest_digest,
+    parse_junit_testcases,
+    rebind_collection_manifest_reference,
+    subset_summary_parity,
+    validate_collection_manifest_payload,
+    validate_collection_manifest_schema,
+    validate_full_suite_evidence_bindings,
+    verify_execution_nodeids,
+    write_collection_manifest,
+)
+from ops.scripts.test.test_execution_deselection_runtime import (
+    deselection_lifecycle as _deselection_lifecycle,
+    load_deselection_policy as _load_deselection_policy,
+    load_deselection_policy_payload as _load_deselection_policy_payload,
+    parse_utc_timestamp as _parse_utc_timestamp,
+    pytest_stdout_deselected_count as _pytest_stdout_deselected_count,
+    structured_deselected_tests,
+)
+from ops.scripts.test.test_execution_evidence_runtime import (
+    evidence_artifact_consistency as _evidence_artifact_consistency,
+    execution_evidence_failures,
+    failed_nodeids as _failed_nodeids,
+    junit_artifact_identity,
+    nodeid_outcome_consistency as _nodeid_outcome_consistency,
+    sha256_file as _sha256_file,
+    write_execution_log,
+    write_failed_nodeids_artifact,
+)
+from ops.scripts.test.test_execution_reuse_runtime import (
+    REUSE_MISMATCH_CODES,
+    REUSE_MISMATCH_COMMAND_IDENTITY,
+    REUSE_MISMATCH_INTERPRETER_TOOLCHAIN,
+    REUSE_MISMATCH_MISSING_SUMMARY,
+    REUSE_MISMATCH_SOURCE_REVISION,
+    REUSE_MISMATCH_SOURCE_TREE,
+    ReuseCurrentnessRequest,
+    reuse_currentness_diagnostics_from_state,
+)
+from ops.scripts.test.test_execution_selection_runtime import (
+    FULL_SUITE_COMMAND,
+    FULL_SUITE_SCOPES,
+    FULL_SUITE_SHARD_PREFIX,
+    RELEASE_BUILDER_FULL_SCOPES,
+    REPORT_CONTRACT_SUMMARY_SUITE,
+    apply_toolchain_contract_to_coverage as _apply_toolchain_contract_to_coverage,
+    pytest_args as _pytest_args,
+    pytest_collect_modifiers as _pytest_collect_modifiers,
+    pytest_collection_filter_args as _pytest_collection_filter_args,
+    pytest_deselected_nodeids as _pytest_deselected_nodeids,
+    pytest_selector_args as _pytest_selector_args,
+    suite_coverage as _suite_coverage,
+    suite_scope_for_key as _suite_scope_for_key,
+    without_full_suite_coverage,
+)
 
 _REUSE_COMPAT_EXPORTS = (
     REUSE_MISMATCH_CODES,
@@ -312,7 +202,8 @@ class TestExecutionReportRequest:
 class TestExecutionObservations:
     counts: dict[str, int]
     target_paths: list[str]
-    nodeids_sha256: str | None
+    collection_order: str | None
+    probe_blocker: str
     test_target_fingerprints: list[dict[str, str]]
     deselected_tests: list[dict[str, Any]]
     deselection_lifecycle: dict[str, Any]
@@ -347,7 +238,7 @@ def execution_environment_and_targets(
 ) -> tuple[dict[str, Any], list[dict[str, str]], str | None]:
     environment, collected = observe_execution_inputs(vault, command, timeout_seconds=timeout_seconds, collect_inputs=collect_inputs)
     if collected is not None:
-        return environment, _target_fingerprints(vault, collected.files), collected.nodeids_sha256
+        return environment, _target_fingerprints(vault, collected.files), ordered_nodeid_digest(collected.nodeids)
     # An unavailable collection cannot authenticate a pass. Keep literal files for diagnostics.
     paths = (vault / selector.split("::", 1)[0] for selector in _pytest_selector_args(command))
     files = {str(path): _sha256_file(path) for path in paths if path.is_file()}
@@ -427,7 +318,12 @@ def collect_pytest_nodeid_digest(
         raise ValueError("cannot verify pytest launcher for collection")
     collect_command = [*launcher, "--collect-only", *command[len(launcher):]]
     started_at = time.monotonic()
-    result, collected = collect_pytest_ids(vault, collect_command, timeout_seconds=timeout_seconds)
+    try:
+        result, collected = collect_pytest_ids(vault, collect_command, timeout_seconds=timeout_seconds)
+    except UnsupportedSessionProbe as exc:
+        return {"status": "failed", "command": _display_command(vault, collect_command), "nodeid_count": 0,
+                "sha256": "", "reason": str(exc)}
+
     elapsed_ms = max(0, round((time.monotonic() - started_at) * 1000))
     command_text = _display_command(vault, collect_command)
     if result.returncode != 0 or result.timed_out or collected is None:
@@ -593,8 +489,9 @@ def _test_execution_observations(
         dict(request.recorded_counts) if request.recorded_counts is not None
         else parse_pytest_counts(request.result.stdout, request.result.stderr)
     )
+    probe_blocker = ""
     if request.executed_inputs is None:
-        execution_environment, test_target_fingerprints, nodeids_sha256 = execution_environment_and_targets(
+        execution_environment, test_target_fingerprints, collection_order = execution_environment_and_targets(
             vault, request.command, timeout_seconds=request.collect_timeout_seconds, collect_inputs=request.result.returncode == 0,
         )
     else:
@@ -602,13 +499,18 @@ def _test_execution_observations(
         if request.executed_inputs.plugins_digest:
             execution_environment["collection_plugins_digest"] = request.executed_inputs.plugins_digest
         test_target_fingerprints = _target_fingerprints(vault, request.executed_inputs.files)
-        nodeids_sha256 = request.executed_inputs.nodeids_sha256
+        collection_order = ordered_nodeid_digest(request.executed_inputs.nodeids)
         if (request.result.returncode == 0 and execution_environment["pytest_options_sha256"]
                 and not execution_environment["cache_dependent_selection"]):
             # A run can create new test files or enable a plugin. Verify the selection
             # that a subsequent invocation would use before publishing a reusable pass.
-            if probe_collected_inputs(vault, request.command, request.collect_timeout_seconds) != request.executed_inputs:
-                raise ValueError("pytest collection inputs changed during the test command")
+            try:
+                current = probe_collected_inputs(vault, request.command, request.collect_timeout_seconds)
+            except UnsupportedSessionProbe as exc:
+                probe_blocker = str(exc)
+            else:
+                if current != request.executed_inputs:
+                    raise ValueError("pytest collection inputs changed during the test command")
         elif any(not Path(path).is_file() or _sha256_file(Path(path)) != digest
                  for path, digest in request.executed_inputs.files.items()):
             raise ValueError("selected pytest targets changed during the test command")
@@ -642,6 +544,8 @@ def _test_execution_observations(
         _suite_coverage(suite=request.suite, command=request.command),
         execution_environment,
     )
+    if probe_blocker:
+        coverage = without_full_suite_coverage(coverage, probe_blocker)
     if coverage["represents_full_suite"] and execution_environment.get("configured_selection"):
         coverage = without_full_suite_coverage(coverage, "configured pytest options limit full-suite evidence")
     if (coverage["represents_full_suite"] and nodeid_outcome_consistency["status"] == "pass"
@@ -657,7 +561,7 @@ def _test_execution_observations(
                     nodeid_outcome_consistency.update(status="fail", reason=str(exc))
                     break
     if (request.executed_inputs is not None and nodeid_outcome_consistency["status"] == "pass"
-            and nodeids_sha256 != collect_nodeid_digest.get("sha256")):
+            and request.executed_inputs.nodeids_sha256 != collect_nodeid_digest.get("sha256")):
         nodeid_outcome_consistency.update(status="fail", reason="executed pytest node IDs differ from collection")
     failures = execution_evidence_failures(collect_nodeid_digest, nodeid_outcome_consistency, evidence_artifact_consistency)
     status = classify_status(request.result, counts)
@@ -669,7 +573,8 @@ def _test_execution_observations(
     return TestExecutionObservations(
         counts=counts,
         target_paths=target_paths,
-        nodeids_sha256=nodeids_sha256,
+        collection_order=collection_order,
+        probe_blocker=probe_blocker,
         test_target_fingerprints=test_target_fingerprints,
         deselected_tests=deselected_tests,
         deselection_lifecycle=deselection_lifecycle,
@@ -760,8 +665,8 @@ def _render_test_execution_summary(inputs: TestExecutionRenderInputs) -> dict[st
         file_inputs=_test_execution_file_inputs(request),
         path_group_inputs={"test_targets": observations.target_paths} if observations.target_paths else None,
     )
-    if observations.nodeids_sha256:
-        envelope["input_fingerprints"]["pytest_nodeids"] = observations.nodeids_sha256
+    if observations.collection_order:
+        envelope["input_fingerprints"]["pytest_nodeids"] = observations.collection_order
     envelope["input_fingerprints"]["local_corpus_policy"] = _test_policy_dependency(
         vault, envelope["input_fingerprints"], observations.collect_nodeid_digest,
     )
@@ -777,7 +682,7 @@ def _render_test_execution_summary(inputs: TestExecutionRenderInputs) -> dict[st
         "status": observations.status,
         "command": _display_command(vault, request.command),
         "semantic_command": _semantic_command_text(vault, request.command),
-        "toolchain_fingerprint": _toolchain_fingerprint(observations.execution_environment),
+        "toolchain_fingerprint": "unavailable" if observations.probe_blocker else _toolchain_fingerprint(observations.execution_environment),
         "returncode": request.result.returncode,
         "timed_out": request.result.timed_out,
         "timeout_seconds": request.result.timeout_seconds,
