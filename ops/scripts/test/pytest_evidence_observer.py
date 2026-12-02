@@ -24,6 +24,7 @@ import pytest
 from _pytest import logging as pytest_logging
 from _pytest.junitxml import mangle_test_address, xml_key
 from _pytest.main import pytest_ignore_collect as _default_ignore, wrap_session
+from _pytest.unittest import TestCaseFunction
 
 if TYPE_CHECKING:
     from execnet import XSpec
@@ -281,11 +282,19 @@ def _runtime_inputs(config: pytest.Config) -> dict[str, Any]:
 
 
 def _snapshot_cache(cache: Path, snapshot: Path) -> None:
-    def copy_file(source: str, destination: str) -> str:
-        path = Path(source)
-        if path.is_symlink() and not path.exists():
-            # Preserve dangling links without letting writes through a snapshot
-            # link create files in the original cache or an external directory.
+    def copy_entry(path: Path, destination: Path, ancestors: dict[Path, Path]) -> None:
+        if path.is_dir():
+            target = path.resolve(strict=True)
+            if target in ancestors:
+                destination.symlink_to(ancestors[target], target_is_directory=True)
+                return
+            destination.mkdir(parents=True)
+            parents = {**ancestors, target: destination}
+            for entry in path.iterdir():
+                copy_entry(entry, destination / entry.name, parents)
+            shutil.copystat(path, destination)
+        elif path.is_symlink() and not path.exists():
+            # Keep writes through dangling links inside the private copy.
             target = path.resolve()
             if target.is_relative_to(cache):
                 private_target = snapshot / target.relative_to(cache)
@@ -293,14 +302,17 @@ def _snapshot_cache(cache: Path, snapshot: Path) -> None:
                 missing = snapshot.parent / "missing-targets"
                 missing.mkdir(exist_ok=True)
                 private_target = missing / hashlib.sha256(os.fsencode(target)).hexdigest()
-            Path(destination).symlink_to(private_target)
-            return destination
-        return shutil.copy2(source, destination)
+            destination.symlink_to(private_target)
+        else:
+            shutil.copy2(path, destination)
 
     # Cache.get/set and Cache.mkdir own these two directories.
-    for prefix in ("v", "d"):
-        if (cache / prefix).is_dir():
-            shutil.copytree(cache / prefix, snapshot / prefix, copy_function=copy_file)
+    try:
+        for prefix in ("v", "d"):
+            if (cache / prefix).is_dir():
+                copy_entry(cache / prefix, snapshot / prefix, {cache: snapshot})
+    except (OSError, RuntimeError) as exc:
+        _block_probe(f"cannot snapshot pytest cache: {exc}")
 
 
 def _probe_safe_startup(impl: HookImpl) -> bool:
@@ -326,15 +338,25 @@ class _ProbeLoggingPlugin(pytest_logging.LoggingPlugin):
         pass
 
 
-def _install_probe_dispatch(manager: pytest.PytestPluginManager) -> None:
+def _install_observer_dispatch(manager: pytest.PytestPluginManager) -> None:
     # Keep collection hooks and their registration intact. Only the execution
     # owns result reporting. Filter at dispatch so late plugins, specname aliases
     # and wrappers follow the same rule. execnet loads xdist.remote as __channelexec__.
     dispatch = manager._inner_hookexec
 
-    def probe_dispatch(name: str, methods: Sequence[HookImpl], kwargs: Mapping[str, object], firstresult: bool) -> Any:
+    def observe_dispatch(name: str, methods: Sequence[HookImpl], kwargs: Mapping[str, Any], firstresult: bool) -> Any:
         if name == "pytest_cmdline_main":
-            _check_probe_startup(name, methods)
+            if _MODE != "execution":
+                _check_probe_startup(name, methods)
+            if _MODE != "runtime":
+                config = kwargs["config"]
+                if _MODE != "execution":
+                    _isolate_outputs(config)
+                config.stash[_release_conftests] = json.loads(Path(__file__).with_suffix(".inputs.json").read_bytes())
+                config.stash[_startup_plugins] = dict(manager.list_name_plugin())
+                config.stash[_parsed_settings] = _collection_settings(config)
+        if _MODE == "execution":
+            return dispatch(name, methods, kwargs, firstresult)
         if name in {"pytest_configure", "pytest_terminal_summary", "pytest_unconfigure"}:
             # A configure hook can enable either writer after CLI parsing.
             # Keep the options visible and isolate the writers themselves.
@@ -350,7 +372,7 @@ def _install_probe_dispatch(manager: pytest.PytestPluginManager) -> None:
             methods = [method for method in methods if method.function.__module__.partition(".")[0] in _FRAMEWORK_MODULES]
         return dispatch(name, methods, kwargs, firstresult)
 
-    manager._inner_hookexec = probe_dispatch
+    manager._inner_hookexec = observe_dispatch
 
 
 def _isolate_outputs(config: pytest.Config) -> None:
@@ -421,7 +443,7 @@ _parsed_settings = pytest.StashKey[dict[str, str]]()
 _applied_settings = pytest.StashKey[dict[str, str]]()
 _worker_settings = pytest.StashKey[dict[str, str]]()
 _collection_digest = pytest.StashKey[str]()
-_skip_marked = pytest.StashKey[list[str]]()
+_outcome_marks = pytest.StashKey[dict[str, str]]()
 _target_files = pytest.StashKey[dict[str, str]]()
 _collected_ids = pytest.StashKey[list[str]]()
 _release_conftests = pytest.StashKey[dict[str, str]]()
@@ -442,9 +464,9 @@ def pytest_testnodedown(node: WorkerController, error: object) -> None:
         settings = node.workeroutput["configuration_changes"]
         if settings != node.config.stash.setdefault(_worker_settings, settings):
             raise pytest.UsageError("workers applied different pytest configuration during collection")
-        skipped = node.workeroutput["skip_marked"]
-        if skipped != node.config.stash.setdefault(_skip_marked, skipped):
-            raise pytest.UsageError("workers collected different skip marks")
+        marks = node.workeroutput["outcome_marks"]
+        if marks != node.config.stash.setdefault(_outcome_marks, marks):
+            raise pytest.UsageError("workers collected different outcome marks")
         digest = node.workeroutput["collection_plugins_digest"]
         targets = node.workeroutput["evidence_target_files"]
         if targets != node.config.stash.setdefault(_target_files, targets):
@@ -466,16 +488,6 @@ def _worker_lifecycle(config: pytest.Config, session: pytest.Session) -> int:
     # xdist owns startup, transport and shutdown; the runtime probe assigns no items.
     config.hook.pytest_runtestloop(session=session)
     return 0
-
-
-@pytest.hookimpl(tryfirst=True)
-def pytest_cmdline_main(config: pytest.Config) -> None:
-    if _MODE != "runtime":
-        if _MODE != "execution":
-            _isolate_outputs(config)
-        config.stash[_release_conftests] = json.loads(Path(__file__).with_suffix(".inputs.json").read_bytes())
-        config.stash[_startup_plugins] = dict(config.pluginmanager.list_name_plugin())
-        config.stash[_parsed_settings] = _collection_settings(config)
 
 
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
@@ -511,39 +523,65 @@ def pytest_collection(session: pytest.Session) -> Iterator[None]:
         if controller_plugins:
             changes["controller_plugins"] = controller_plugins
     else:
-        skipped = []
+        marks = {}
         for item in session.items:
-            marked = _collection_skip(item)
+            marked = _collection_outcome(item)
             if marked is None:
-                reason = "cannot independently evaluate a deferred skipif condition"
+                reason = "cannot independently evaluate a deferred pytest outcome mark"
                 if _MODE != "execution":
                     _block_probe(reason)
                 changes["unverifiable"] = reason
             elif marked:
-                skipped.append(item.nodeid)
-        config.stash[_skip_marked] = skipped
+                marks[item.nodeid] = marked
+        config.stash[_outcome_marks] = marks
         if hasattr(config, "workerinput"):
-            config.workeroutput["skip_marked"] = skipped
+            config.workeroutput["outcome_marks"] = marks
     config.stash[_applied_settings] = changes
     if hasattr(config, "workerinput"):
         config.workeroutput["configuration_changes"] = changes
 
 
-def _collection_skip(item: pytest.Item) -> bool | None:
-    # Boolean skipif expressions have already run during module import. String
-    # expressions and custom truth tests belong to setup and may have effects.
-    if item.get_closest_marker("skip") is not None:
-        return True
-    for mark in item.iter_markers("skipif"):
-        conditions = (mark.kwargs["condition"],) if "condition" in mark.kwargs else mark.args
-        if not conditions:
+def _mark_active(mark: pytest.Mark) -> bool | None:
+    # Module-level boolean expressions have already run. Deferred expressions
+    # and user-defined truth tests belong to pytest setup.
+    conditions = (mark.kwargs["condition"],) if "condition" in mark.kwargs else mark.args
+    for condition in conditions:
+        if type(condition) not in (bool, int, float, type(None)):
+            return None
+        if condition:
             return True
-        for condition in conditions:
-            if type(condition) not in (bool, int, float, type(None)):
+    return not conditions
+
+
+def _collection_outcome(item: pytest.Item) -> str | None:
+    for mark in item.iter_markers("skipif"):
+        active = _mark_active(mark)
+        if active is None or active:
+            return "skip" if active else None
+    if item.get_closest_marker("skip") is not None:
+        return "skip"
+    disposition = ""
+    if isinstance(item, TestCaseFunction) and (
+        getattr(item.cls, "__unittest_skip__", False) or getattr(item.obj, "__unittest_skip__", False)
+    ):
+        disposition = "unittest_skip"
+    if getattr(item.config.option, "runxfail", False):
+        return disposition
+    for mark in item.iter_markers("xfail"):
+        active = _mark_active(mark)
+        if active is None:
+            return None
+        if active:
+            run, strict = mark.kwargs.get("run", True), mark.kwargs.get("strict")
+            raises = mark.kwargs.get("raises")
+            exceptions = raises if isinstance(raises, tuple) else () if raises is None else (raises,)
+            if type(run) is not bool or type(strict) not in (bool, type(None)) or not all(
+                isinstance(exc, type) and issubclass(exc, BaseException) for exc in exceptions
+            ):
                 return None
-            if condition:
-                return True
-    return False
+            # Match pytest's first active xfail. Opaque exception matchers need a fresh run.
+            return json.dumps([disposition, "xfail", run, strict, [(exc.__module__, exc.__qualname__) for exc in exceptions]])
+    return disposition
 
 
 def _collection_plugins_digest(config: pytest.Config) -> str:
@@ -611,7 +649,7 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
         if runtime:
             runtime["workers"] = config.stash[_worker_inputs]
         writer = config.stash.get(xml_key, None)
-        _write_observation(skip_marked=config.stash[_skip_marked], junit_writer_prefix=(writer.prefix or "") if writer else None,
+        _write_observation(outcome_marks=config.stash[_outcome_marks], junit_writer_prefix=(writer.prefix or "") if writer else None,
                            runtime=runtime, configuration_changes=settings, nodeids=config.stash[_collected_ids], collection_plugins_digest=digest,
                            target_files=config.stash[_target_files])
 
@@ -628,15 +666,9 @@ def pytest_load_initial_conftests(early_config: pytest.Config, args: list[str]) 
 
 
 def pytest_addhooks(pluginmanager: pytest.PytestPluginManager) -> None:
-    # The real run records collection inputs and keeps pytest's command,
-    # scheduler, output files and test protocol under their usual owners.
-    if _MODE == "execution":
-        pluginmanager.register(_ExecutionHooks())
-        return
-    # Install before cmdline_main is dispatched, including on xdist workers.
-    # A wrapper is already active by the time any regular implementation runs.
-    _install_probe_dispatch(pluginmanager)
-    pluginmanager.register(_ProbeHooks())
+    # Observe the parsed settings before any cmdline hook or wrapper can mutate them.
+    _install_observer_dispatch(pluginmanager)
+    pluginmanager.register(_ExecutionHooks() if _MODE == "execution" else _ProbeHooks())
 
 
 class _ExecutionHooks:

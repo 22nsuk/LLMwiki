@@ -54,7 +54,8 @@
     },
     "nodeid_count": { "type": "integer", "minimum": 0 },
     "nodeids_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-    "skip_marked": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+    "skip_marked": { "description": "Legacy skip-only observation from earlier producers.", "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+    "outcome_marks": { "type": "object", "additionalProperties": { "type": "string" } },
     "nodeids": {
       "description": "Node IDs in observed pytest collection order. nodeids_sha256 hashes sorted membership.",
       "type": "array",

@@ -72,6 +72,15 @@ pytestmark = [pytest.mark.report_contract, pytest.mark.report_contract_core]
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+def _symlink(link: Path, target: Path, *, directory: bool = False) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=directory)
+    except OSError as exc:
+        if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+            pytest.skip("symlink creation requires Windows privileges")
+        raise
+
+
 def _result(
     *,
     returncode: int,
@@ -451,6 +460,75 @@ def test_skipif_change_invalidates_execution_evidence(tmp_path: Path, monkeypatc
     assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
 
 
+@pytest.mark.parametrize(("decoration", "outcome"), [
+    ("unittest.skipUnless(enabled, 'optional')", "skipped"),
+    ("pytest.mark.xfail(not enabled, run=False, reason='optional')", "xfailed"),
+    ("pytest.mark.xfail(not enabled, raises=AssertionError, reason='optional')", "xfailed"),
+], ids=["unittest-skip", "xfail-not-run", "xfail-raises"])
+def test_conditional_outcome_change_requires_fresh_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decoration: str, outcome: str,
+) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.delenv("OPTIONAL_TEST", raising=False)
+    (tmp_path / "test_optional.py").write_text(
+        "import os, pytest, unittest\nenabled = bool(os.getenv('OPTIONAL_TEST'))\ndef test_ok(): pass\n"
+        f"class TestOptional(unittest.TestCase):\n    @{decoration}\n    def test_optional(self): assert False\n"
+    )
+    run = ["--vault", str(tmp_path), "--suite", "full", "--out", "tmp/run.json"]
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    assert summary_main([*run, *cmd]) == 0
+    counts = json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]
+    assert counts["passed"] == counts[outcome] == 1
+    assert summary_main([*run, "--reuse-only", *cmd]) == 0
+    monkeypatch.setenv("OPTIONAL_TEST", "1")
+    assert summary_main([*run, "--reuse-only", *cmd]) == 1
+    assert summary_main([*run, "--reuse-if-current", *cmd]) == 1
+    assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
+
+
+def test_aggregate_rechecks_collected_symlink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    green, red = tmp_path / "green.py", tmp_path / "red.py"
+    green.write_text("def test_value(): pass\n")
+    red.write_text("def test_value(): assert False\n")
+    link = tmp_path / "test_link.py"
+    _symlink(link, green)
+    common = ["--vault", str(tmp_path), "--suite", "full"]
+    run = [*common, "--out", "tmp/run.json"]
+    aggregate = [*common, "--aggregate-from", "tmp/run.json", "--out", "tmp/aggregate.json"]
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    assert summary_main([*run, *cmd]) == 0
+    assert summary_main(aggregate) == 0
+    link.unlink()
+    _symlink(link, red)
+    assert summary_main(aggregate) == 1
+    report = json.loads((tmp_path / "tmp/aggregate.json").read_bytes())
+    assert report["status"] == "fail" and not report["represents_full_suite"]
+    assert summary_main([*run, *cmd]) == 1
+
+
+def test_cache_directory_cycle_preserves_execution_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    cache = tmp_path / ".pytest_cache/d/plugin"
+    cache.mkdir(parents=True)
+    _symlink(cache / "alias", cache.parent, directory=True)
+    (tmp_path / "conftest.py").write_text(
+        "def pytest_generate_tests(metafunc):\n"
+        "    directory = metafunc.config.cache.mkdir('plugin')\n"
+        "    assert (directory / 'alias' / 'plugin').samefile(directory)\n"
+    )
+    (tmp_path / "test_ok.py").write_text("def test_ok(): pass\n")
+    run = ["--vault", str(tmp_path), "--out", "tmp/run.json"]
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    assert summary_main([*run, *cmd]) == 0
+    assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["passed"] == 1
+    assert summary_main([*run, "--reuse-only", *cmd]) == 0
+    assert (cache / "alias").resolve() == cache.parent
+
+
 def test_configured_result_files_belong_to_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
@@ -740,7 +818,7 @@ def test_opaque_plugin_setting_allows_execution_but_prevents_reuse(tmp_path: Pat
 
 
 @pytest.mark.parametrize("workers", [0, 1], ids=["serial", "xdist"])
-@pytest.mark.parametrize("hook", ["configure", "ignore_collect", "deselected"])
+@pytest.mark.parametrize("hook", ["cmdline_main", "configure", "ignore_collect", "deselected"])
 def test_configured_targets_cannot_certify_full_suite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int, hook: str) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
@@ -748,6 +826,9 @@ def test_configured_targets_cannot_certify_full_suite(tmp_path: Path, monkeypatc
     (tmp_path / "test_red.py").write_text("def test_red(): assert False\n")
     monkeypatch.setenv("QUICK_TESTS", "1")
     hooks = {
+        "cmdline_main": "import os, pytest\n@pytest.hookimpl(tryfirst=True)\ndef pytest_cmdline_main(config):\n"
+                        "    if os.getenv('QUICK_TESTS'): config.args[:] = ['test_green.py']\n"
+                        "pytest_cmdline_main.llmwiki_probe_safe = True\n",
         "configure": "def pytest_configure(config): config.args[:] = ['test_green.py']\npytest_configure.llmwiki_probe_safe = True\n",
         "deselected": "import os\ndef pytest_collection_modifyitems(config, items):\n"
                       "    if os.getenv('QUICK_TESTS'): config.hook.pytest_deselected(items=[items.pop()])\n",
@@ -1102,13 +1183,8 @@ def test_collection_keeps_dangling_cache_links_private(tmp_path: Path) -> None:
     cache = tmp_path / ".pytest_cache/d/plugin"
     cache.mkdir(parents=True)
     external = tmp_path / "previous-run"
-    try:
-        (cache / "relative").symlink_to("missing")
-        (cache / "external").symlink_to(external)
-    except OSError as exc:
-        if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
-            pytest.skip("symlink creation requires Windows privileges")
-        raise
+    _symlink(cache / "relative", Path("missing"))
+    _symlink(cache / "external", external)
     (tmp_path / "conftest.py").write_text(
         "def pytest_generate_tests(metafunc):\n"
         "    directory = metafunc.config.cache.mkdir('plugin')\n"
@@ -1596,13 +1672,8 @@ def test_plugin_sibling_invalidates_reuse(tmp_path: Path, monkeypatch: pytest.Mo
         (namespace / "__init__.py").touch()
         helpers = tmp_path / "external"
         helpers.mkdir()
-        try:
-            (namespace / "helpers").symlink_to(helpers, target_is_directory=True)
-            (helpers / "cycle").symlink_to(namespace, target_is_directory=True)
-        except OSError:
-            if os.name == "nt":
-                pytest.skip("symlink creation requires Windows privileges")
-            raise
+        _symlink(namespace / "helpers", helpers, directory=True)
+        _symlink(helpers / "cycle", namespace, directory=True)
         helper = helpers / "__init__.py"
     else:
         helper = namespace / "helpers.py"
@@ -1970,8 +2041,8 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, producer: str)
         env["plugin_autoload_policy"].pop("disable_autoload_option")
         legacy = f"{versions}|{plugin}"
     else:
-        # The preceding writer did not bind conditional skip marks.
-        legacy = (f"pytest-launcher-v23|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
+        # The preceding writer only observed native pytest skip marks.
+        legacy = (f"pytest-launcher-v24|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
                   f"|pytest_options={env['pytest_options_sha256']}|{plugin}"
                   f"|legacy_bracket_paths={env['junit_legacy_bracket_paths']}|junit_prefix={env['junit_prefix']}")
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]

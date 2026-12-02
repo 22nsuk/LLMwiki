@@ -31,6 +31,8 @@ from ops.scripts.core.source_tree_fingerprint_runtime import (
 )
 from ops.scripts.test.test_execution_command_runtime import (
     ordered_nodeid_digest,
+    outcome_marks_digest,
+    outcome_marks_text,
     recorded_collection_fingerprints,
     recorded_toolchain_fingerprint,
 )
@@ -100,7 +102,7 @@ def build_collection_manifest(
     toolchain_fingerprint: str,
     nodeids: Sequence[str],
     selection_kind: str,
-    skip_marked: Sequence[str] = (),
+    outcome_marks: dict[str, str] | None = None,
     selection_identity: str | None = None,
     test_target_fingerprints: list[dict[str, str]] | None = None,
     deselected_tests: list[dict[str, Any]],
@@ -136,7 +138,7 @@ def build_collection_manifest(
                 **({"pytest_selection": selection_identity} if selection_identity is not None else {}),
                 "semantic_command": semantic_command,
                 "nodeids": "\n".join(sorted(ordered)),
-                **({"pytest_skip_marks": "".join(f"{item}\n" for item in skip_marked)} if skip_marked else {}),
+                **({"pytest_outcome_marks": outcome_marks_text(outcome_marks)} if outcome_marks else {}),
                 "pytest_nodeids": "".join(f"{item}\n" for item in ordered),
                 "deselected_tests": json.dumps(
                     deselected_tests, sort_keys=True, separators=(",", ":")
@@ -155,7 +157,7 @@ def build_collection_manifest(
         "nodeid_count": len(ordered),
         "nodeids_sha256": nodeids_sha256(ordered),
         "nodeids": ordered,
-        **({"skip_marked": list(skip_marked)} if skip_marked else {}),
+        **({"outcome_marks": dict(outcome_marks)} if outcome_marks else {}),
         "deselected_tests": deepcopy(deselected_tests),
         "deselection_lifecycle": deepcopy(deselection_lifecycle),
     }
@@ -173,7 +175,7 @@ def _collection_manifest_identity(
         "manifest_schema": COLLECTION_MANIFEST_SCHEMA_PATH,
         "manifest_nodeids_sha256": str(manifest["nodeids_sha256"]),
         "ordered_nodeids_sha256": ordered_nodeid_digest(manifest["nodeids"]),
-        **({"skip_marks_sha256": ordered_nodeid_digest(manifest["skip_marked"])} if manifest.get("skip_marked") else {}),
+        **({"outcome_marks_sha256": marks_digest} if (marks_digest := outcome_marks_digest(manifest.get("outcome_marks", {}))) else {}),
         "source_tree_fingerprint": str(manifest["source_tree_fingerprint"]),
         "source_revision": str(manifest["source_revision"]),
         "local_corpus_policy": merge_local_corpus_policy_dependencies(vault, [manifest]),
@@ -306,8 +308,8 @@ def validate_summary_collection_digest(
     order = ordered_nodeid_digest(collection["nodeids"])
     if order != summary.get("input_fingerprints", {}).get("pytest_nodeids") or order != digest.get("ordered_nodeids_sha256", order):
         raise ValueError("full collection order differs from parent execution; regenerate the full evidence")
-    if summary.get("input_fingerprints", {}).get("pytest_skip_marks") != collection.get("input_fingerprints", {}).get("pytest_skip_marks"):
-        raise ValueError("full collection skip marks differ from parent execution")
+    if summary.get("input_fingerprints", {}).get("pytest_outcome_marks") != collection.get("input_fingerprints", {}).get("pytest_outcome_marks"):
+        raise ValueError("full collection outcome marks differ from parent execution")
     if digest.get("status") != "collected":
         raise ValueError("full summary collection digest must be collected")
     if digest.get("sha256") != collection.get("nodeids_sha256"):
@@ -369,14 +371,13 @@ def validate_collection_manifest_payload(manifest: dict[str, Any]) -> list[str]:
         return [str(exc)]
     if nodeids != manifest.get("nodeids"):
         blockers.append("collection manifest nodeids are not canonical")
-    skipped = manifest.get("skip_marked", [])
-    if not isinstance(skipped, list) or not all(isinstance(nodeid, str) for nodeid in skipped):
-        return [*blockers, "collection manifest skip marks must be a list of node IDs"]
-    skipped_set = set(skipped)
-    if skipped != [nodeid for nodeid in nodeids if nodeid in skipped_set] or (
-        manifest.get("input_fingerprints", {}).get("pytest_skip_marks") != (ordered_nodeid_digest(skipped) if skipped else None)
-    ):
-        blockers.append("collection manifest skip marks differ from recorded collection")
+    if "skip_marked" in manifest:
+        blockers.append("legacy skip-only evidence; regenerate the collection manifest")
+    marks = manifest.get("outcome_marks", {})
+    if not isinstance(marks, dict) or not all(isinstance(value, str) for value in marks.values()):
+        return [*blockers, "collection manifest outcome marks must map node IDs to dispositions"]
+    if marks.keys() - set(nodeids) or manifest.get("input_fingerprints", {}).get("pytest_outcome_marks") != outcome_marks_digest(marks):
+        blockers.append("collection manifest outcome marks differ from recorded collection")
     recorded_order = manifest.get("input_fingerprints", {}).get("pytest_nodeids")
     if recorded_order is not None and recorded_order != ordered_nodeid_digest(nodeids):
         blockers.append("collection manifest does not preserve its recorded node ID order; regenerate it")
@@ -1073,13 +1074,13 @@ def derive_subset_summary(
     full_set = set(collection_manifest["nodeids"])
     selected = selected_manifest["nodeids"]
     selected_set = set(selected)
-    parent_skips = [nodeid for nodeid in collection_manifest.get("skip_marked", []) if nodeid in selected_set]
+    parent_marks = {nodeid: value for nodeid, value in collection_manifest.get("outcome_marks", {}).items() if nodeid in selected_set}
     if isinstance(selected_nodeids, dict):
-        if selected_manifest.get("skip_marked", []) != parent_skips:
-            raise ValueError("selected collection skip marks differ from parent execution")
-    elif parent_skips:
-        selected_manifest["skip_marked"] = parent_skips
-        selected_manifest.setdefault("input_fingerprints", {})["pytest_skip_marks"] = ordered_nodeid_digest(parent_skips)
+        if selected_manifest.get("outcome_marks", {}) != parent_marks:
+            raise ValueError("selected collection outcome marks differ from parent execution")
+    elif parent_marks:
+        selected_manifest["outcome_marks"] = parent_marks
+        selected_manifest.setdefault("input_fingerprints", {})["pytest_outcome_marks"] = outcome_marks_digest(parent_marks)
     extra_selected = sorted(selected_set - full_set)
     if extra_selected:
         raise ValueError(

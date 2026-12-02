@@ -273,9 +273,17 @@ def ordered_nodeid_digest(nodeids: Sequence[str]) -> str:
     return hashlib.sha256("".join(f"{item}\n" for item in nodeids).encode()).hexdigest()
 
 
+def outcome_marks_text(marks: dict[str, str]) -> str:
+    return json.dumps(marks, sort_keys=True, separators=(",", ":"))
+
+
+def outcome_marks_digest(marks: dict[str, str]) -> str | None:
+    return hashlib.sha256(outcome_marks_text(marks).encode()).hexdigest() if marks else None
+
+
 def recorded_collection_fingerprints(summary: dict[str, Any]) -> dict[str, str]:
     fingerprints = summary.get("input_fingerprints", {})
-    return {key: fingerprints[key] for key in ("pytest_nodeids", "pytest_skip_marks") if key in fingerprints}
+    return {key: fingerprints[key] for key in ("pytest_nodeids", "pytest_outcome_marks") if key in fingerprints}
 
 
 @dataclass(frozen=True)
@@ -287,12 +295,12 @@ class CollectedInputs:
     # Only the real run supplies this independent check on the launcher probes.
     execution_environment: dict[str, Any] | None = field(default=None, compare=False)
 
-    skip_marked: list[str] = field(default_factory=list)
+    outcome_marks: dict[str, str] = field(default_factory=dict)
     junit_writer_prefix: str | None = field(default=None, compare=False)
 
     @property
-    def skip_marks_sha256(self) -> str | None:
-        return ordered_nodeid_digest(self.skip_marked) if self.skip_marked else None
+    def outcome_marks_sha256(self) -> str | None:
+        return outcome_marks_digest(self.outcome_marks)
 
     def bind_environment(self, environment: dict[str, Any]) -> None:
         if (self.execution_environment is not None and environment.get("pytest_options_sha256")
@@ -316,8 +324,8 @@ class CollectedInputs:
     @property
     def fingerprints(self) -> dict[str, str]:
         result = {"pytest_nodeids": ordered_nodeid_digest(self.nodeids)}
-        if digest := self.skip_marks_sha256:
-            result["pytest_skip_marks"] = digest
+        if digest := self.outcome_marks_sha256:
+            result["pytest_outcome_marks"] = digest
         return result
 
     @property
@@ -330,7 +338,7 @@ class CollectedInputs:
             return None
         return cls(observation["collection_plugins_digest"], observation["target_files"], observation["nodeids"],
                    observation["configuration_changes"] or None, execution_environment,
-                   observation["skip_marked"], observation.get("junit_writer_prefix"))
+                   observation["outcome_marks"], observation.get("junit_writer_prefix"))
 
 
 def execute_test_command(
@@ -596,7 +604,7 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v24|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v25|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}"
            f"|legacy_bracket_paths={execution_environment.get('junit_legacy_bracket_paths')}"
            f"|junit_prefix={execution_environment.get('junit_prefix', '')}")

@@ -233,12 +233,12 @@ class TestExecutionRenderInputs:
 def _target_fingerprints(vault: Path, files: dict[str, str]) -> list[dict[str, str]]:
     # Consumers reopen these paths. Display normalization can alias distinct files.
     root = vault.resolve()
-    targets = {}
+    targets = []
     for path, digest in files.items():
-        resolved = (root / path).resolve()
-        target = resolved.relative_to(root) if resolved.is_relative_to(root) else resolved
-        targets[target.as_posix()] = digest
-    return [{"path": path, "sha256": digest} for path, digest in sorted(targets.items())]
+        collected = root / path
+        target = collected.relative_to(root) if collected.is_relative_to(root) else collected
+        targets.append({"path": target.as_posix(), "sha256": digest})
+    return sorted(targets, key=lambda item: item["path"])
 
 
 def execution_environment_and_targets(
@@ -359,8 +359,8 @@ def collect_pytest_nodeid_digest(
         "duration_ms": elapsed_ms,
         "local_corpus_policy": policy_inputs["local_corpus_policy"],
     }
-    if skip_digest := collected.skip_marks_sha256:
-        digest["skip_marks_sha256"] = skip_digest
+    if marks_digest := collected.outcome_marks_sha256:
+        digest["outcome_marks_sha256"] = marks_digest
     if plugin_digest := collected.plugins_digest:
         digest["collection_plugins_digest"] = plugin_digest
     if collection_manifest_out:
@@ -378,7 +378,7 @@ def collect_pytest_nodeid_digest(
             selection_identity=pytest_selection_identity(command),
             test_target_fingerprints=targets,
             nodeids=nodeids,
-            skip_marked=collected.skip_marked,
+            outcome_marks=collected.outcome_marks,
             selection_kind=(
                 "selector_subset"
                 if environment["configured_selection"] or not _suite_coverage(suite="full", command=command)["represents_full_suite"]
@@ -574,8 +574,8 @@ def _test_execution_observations(
                     nodeid_outcome_consistency.update(status="fail", reason=str(exc))
                     break
     if (nodeid_outcome_consistency["status"] == "pass"
-            and collect_nodeid_digest.get("skip_marks_sha256") != collection_fingerprints.get("pytest_skip_marks")):
-        nodeid_outcome_consistency.update(status="fail", reason="collected pytest skip marks differ from execution")
+            and collect_nodeid_digest.get("outcome_marks_sha256") != collection_fingerprints.get("pytest_outcome_marks")):
+        nodeid_outcome_consistency.update(status="fail", reason="collected pytest outcome marks differ from execution")
     expected_order = collect_nodeid_digest.get("ordered_nodeids_sha256")
     if expected_order and nodeid_outcome_consistency["status"] == "pass" and expected_order != collection_fingerprints.get("pytest_nodeids"):
         nodeid_outcome_consistency.update(status="fail", reason="executed pytest node ID order differs from collection")
@@ -993,7 +993,7 @@ def build_reused_report(
     if report["test_target_fingerprints"] != existing["test_target_fingerprints"]:
         raise ValueError("reused summary pytest target fingerprint mismatch")
     if recorded_collection_fingerprints(report) != recorded_collection_fingerprints(existing):
-        raise ValueError("reused summary pytest node IDs or skip marks changed")
+        raise ValueError("reused summary pytest node IDs or outcome marks changed")
     dependency = merge_local_corpus_policy_dependencies(vault, [report, existing])
     if dependency == UNKNOWN_LOCAL_CORPUS_POLICY:
         raise ValueError("reused summary local corpus policy drift or missing binding")
@@ -1467,8 +1467,8 @@ def _executed_report_for_args(
     if manifest is not None:
         if manifest.get("toolchain_fingerprint") != _toolchain_fingerprint(initial_environment):
             raise ValueError("collection pytest launcher fingerprint mismatch; regenerate the collection manifest")
-        if initial_inputs is not None and initial_inputs.skip_marks_sha256 != manifest.get("skip_marks_sha256"):
-            raise ValueError("pytest skip marks changed; regenerate the collection manifest")
+        if initial_inputs is not None and initial_inputs.outcome_marks_sha256 != manifest.get("outcome_marks_sha256"):
+            raise ValueError("pytest outcome marks changed; regenerate the collection manifest")
         expected_targets = manifest.get("test_targets_sha256")
         if expected_targets and (
             initial_inputs is None or canonical_json_sha256(_target_fingerprints(vault, initial_inputs.files)) != expected_targets

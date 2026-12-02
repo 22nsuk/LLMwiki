@@ -272,18 +272,18 @@ after parsing and the repository's `LLMWIKI_HYPOTHESIS_MAX_EXAMPLES` setting.
 The launcher fingerprint also includes an explicit `PYTHONHASHSEED` when Python honors it.
 The controller and each worker fingerprint the effective initial options and ini
 settings, including defaults supplied by plugins. Explicit selectors and reporting
-paths remain independently verifiable across subset runs. The observer also captures
-changes before and after collection. This covers settings modified in place,
+paths remain independently verifiable across subset runs. The observer captures the parsed settings before command-line hooks run and
+compares them with the settings before and after collection. This covers settings modified in place,
 including required fixtures and doctest flags. An opaque plugin setting requires a
 fresh run and makes the result ineligible for reuse. A hook that rewrites discovery
 targets or filters limits the report to the resulting subset. A path excluded by
 `pytest_ignore_collect` beyond pytest’s normal discovery rules also makes the
 collection manifest and execution report subset evidence. A nonempty
 `pytest_deselected` notification from the controller or a worker also limits
-the run to a subset. Collection records the selected node IDs with active
-`skip` or collection-time `skipif` marks. Direct and aggregate reuse compare
-those IDs, and derived subsets must agree for each selected test. Deferred
-conditions such as string expressions require fresh execution.
+the run to a subset. Collection records active pytest skip and xfail marks and unittest class
+or method skips by node ID. Direct and aggregate reuse compare these decisions,
+and derived subsets must agree for each selected test. Deferred expressions or
+opaque xfail matchers require fresh execution.
 For distributed runs the launcher starts the configured xdist workers, reads
 their runtime inputs, and shuts them down without collecting or executing test
 items. The reported Python version and optimization level describe the workers.
@@ -304,14 +304,14 @@ observed order against the saved manifest. Regenerate older reports and
 manifests together before requesting reuse. This covers implicit discovery, configured `testpaths`, `--pyargs` imports, doctests,
 and nested `@argument-files`. Aggregation validates each shard and hashes the
 same bytes. Collected file paths retain their filesystem spelling so aggregation can
-reopen Unicode filenames. Reuse verifies those hashes through nested aggregates.
+reopen Unicode filenames and follow the current targets of symlinks. Reuse verifies those hashes through nested aggregates.
 The fingerprint binds source-tree conftests by path and contents. Collection also
 fingerprints nested conftests loaded from outside the release tree. Conftests
 registering hooks retain their registration phase because it can affect execution.
 Subset derivation checks the selection manifest’s file hashes against the parent
 execution and verifies that the selected tests retain their relative order in the
 parent collection. A reordered subset needs its own execution. Collection uses
-a private copy of the pytest cache, including dangling plugin links. The actual
+a private copy of the pytest cache, including dangling links and links back to ancestor directories. The actual
 run owns JUnit, log files, Pastebin submissions and third-party result reporting.
 Independent collection suppresses the JUnit writer and routes pytest file logging
 to the null device, including paths set by configuration and session hooks.

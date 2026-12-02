@@ -89,7 +89,7 @@ def _collect_nodeid_digest_matches(
              or current["toolchain_fingerprint"] == existing.get("toolchain_fingerprint"))
         and ("ordered_nodeids_sha256" not in current
              or current["ordered_nodeids_sha256"] == existing.get("input_fingerprints", {}).get("pytest_nodeids"))
-        and current.get("skip_marks_sha256") == existing.get("input_fingerprints", {}).get("pytest_skip_marks")
+        and current.get("outcome_marks_sha256") == existing.get("input_fingerprints", {}).get("pytest_outcome_marks")
         and existing_digest.get("test_targets_sha256") == current.get("test_targets_sha256")
         and existing_digest.get("nodeid_count") == current.get("nodeid_count")
         and existing_digest.get("sha256") == current.get("sha256")
