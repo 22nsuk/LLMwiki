@@ -82,6 +82,7 @@ def load_test_execution_summary(vault: Path, path_value: str | Path) -> dict[str
 class AggregateRequest:
     toolchain: str
     selection: str
+    nodeids_sha256: str | None
     targets: frozenset[tuple[str, str]]
 
     def checks(self, report: dict[str, Any]) -> dict[str, bool]:
@@ -90,6 +91,7 @@ class AggregateRequest:
         return {
             "test_target_fingerprints": recorded == self.targets,
             "toolchain_fingerprint": recorded_toolchain_fingerprint(report) == self.toolchain,
+            "collected_nodeids": self.nodeids_sha256 is not None and self.nodeids_sha256 == report["input_fingerprints"].get("pytest_nodeids"),
             "pytest_selection": report["input_fingerprints"].get("pytest_selection") == self.selection,
         }
 
@@ -98,12 +100,12 @@ def requested_aggregate_inputs(
     vault: Path, command: list[str], suite: str, *, timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
 ) -> AggregateRequest:
     command = command or [sys.executable, "-m", "pytest"]
-    environment, targets = execution_environment_and_targets(vault, command, timeout_seconds=timeout_seconds)
+    environment, targets, nodeids_sha256 = execution_environment_and_targets(vault, command, timeout_seconds=timeout_seconds)
     limited_full_suite = suite.strip().lower().replace("_", "-") in FULL_SUITE_SCOPES and (
         environment["configured_selection"] or not _suite_coverage(suite=suite, command=command)["represents_full_suite"]
     )
     toolchain = "unavailable" if limited_full_suite or environment["cache_dependent_selection"] else _toolchain_fingerprint(environment)
-    return AggregateRequest(toolchain, _sha256_text(pytest_selection_identity(command)),
+    return AggregateRequest(toolchain, _sha256_text(pytest_selection_identity(command)), nodeids_sha256,
                             frozenset((item["path"], item["sha256"]) for item in targets))
 
 
@@ -570,9 +572,10 @@ def build_aggregate_report(
     envelope["input_fingerprints"].update({
         f"shard_{index}": digest for index, (_, digest) in enumerate(snapshots, start=1)
     })
-    selections = {shard["input_fingerprints"].get("pytest_selection") for shard in shards}
-    if len(selections) == 1 and (selection := selections.pop()):
-        envelope["input_fingerprints"]["pytest_selection"] = selection
+    for key in ("pytest_selection", "pytest_nodeids"):
+        values = {shard["input_fingerprints"].get(key) for shard in shards}
+        if len(values) == 1 and (value := values.pop()):
+            envelope["input_fingerprints"][key] = value
     dependency = merge_local_corpus_policy_dependencies(vault, [envelope, *shards])
     envelope["input_fingerprints"]["local_corpus_policy"] = dependency
     if dependency == UNKNOWN_LOCAL_CORPUS_POLICY:

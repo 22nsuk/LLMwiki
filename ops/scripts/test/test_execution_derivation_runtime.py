@@ -820,6 +820,7 @@ def _derived_input_fingerprints(
     selected_manifest: dict[str, Any],
 ) -> dict[str, str]:
     fingerprints = {
+        "pytest_nodeids": str(selected_manifest["nodeids_sha256"]),
         "parent_summary": canonical_json_sha256(full_summary),
         "junit_xml": str(junit_evidence["sha256"]),
         "full_collection_manifest": canonical_json_sha256(collection_manifest),

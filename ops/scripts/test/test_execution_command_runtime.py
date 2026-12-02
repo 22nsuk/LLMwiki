@@ -262,12 +262,17 @@ def _observe_pytest(
 class CollectedInputs(NamedTuple):
     plugins_digest: str
     files: dict[str, str]
+    nodeids: list[str]
+
+    @property
+    def nodeids_sha256(self) -> str:
+        return hashlib.sha256("".join(f"{item}\n" for item in self.nodeids).encode()).hexdigest()
 
     @classmethod
     def from_observation(cls, observation: dict[str, Any]) -> CollectedInputs | None:
         if not observation:
             return None
-        return cls(observation["collection_plugins_digest"], observation["target_files"])
+        return cls(observation["collection_plugins_digest"], observation["target_files"], observation["nodeids"])
 
 
 def execute_test_command(
@@ -292,10 +297,10 @@ def probe_collected_inputs(vault: Path, command: list[str], timeout_seconds: int
 
 def collect_pytest_ids(
     vault: Path, command: list[str], *, timeout_seconds: int,
-) -> tuple[TimedProcessResult, list[str] | None, CollectedInputs | None]:
+) -> tuple[TimedProcessResult, CollectedInputs | None]:
     result, observation = _observe_pytest(vault, pytest_launcher(command), pytest_args(command),
                                           "collection", timeout_seconds)
-    return result, observation.get("nodeids"), CollectedInputs.from_observation(observation)
+    return result, CollectedInputs.from_observation(observation)
 
 
 def _observed_runtime(vault: Path, observation: dict[str, Any]) -> _PytestRuntime:
@@ -437,19 +442,16 @@ def _toolchain_contract(python_version: str, pytest_version: str) -> dict[str, A
 def observe_execution_inputs(
     vault: Path, command: list[str], *, timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
     collect_inputs: bool = False,
-) -> tuple[dict[str, Any], dict[str, str] | None]:
+) -> tuple[dict[str, Any], CollectedInputs | None]:
     env_value = os.environ.get(PYTEST_PLUGIN_AUTOLOAD_ENV, "")
     command_executable = str(command[0]) if command else ""
     launcher = pytest_launcher(command)
     runtime = _pytest_runtime(vault, launcher, pytest_args(command), timeout_seconds)
-    plugin_digest = ""
-    target_files = None
+    current = None
     if collect_inputs and runtime.options_digest:
         current = probe_collected_inputs(vault, command, timeout_seconds)
         if current is None:
             runtime = runtime._replace(options_digest="")
-        else:
-            plugin_digest, target_files = current
     options = launcher[1:-2]
     options_hash = hashlib.sha256(json.dumps(options).encode()).hexdigest()
     outcome_settings = [runtime.options_digest, _outcome_options(command)]
@@ -458,7 +460,7 @@ def observe_execution_inputs(
         "python_options_sha256": options_hash,
         "python_optimize": runtime.optimize,
         "pytest_options_sha256": hashlib.sha256(json.dumps(outcome_settings).encode()).hexdigest() if runtime.options_digest else None,
-        **({"collection_plugins_digest": plugin_digest} if plugin_digest else {}),
+        **({"collection_plugins_digest": current.plugins_digest} if current and current.plugins_digest else {}),
         "cache_dependent_selection": runtime.cache_dependent_selection,
         "junit_prefix": runtime.junit_prefix,
         "junit_legacy_bracket_paths": runtime.junit_legacy_bracket_paths,
@@ -473,7 +475,7 @@ def observe_execution_inputs(
         },
         "interpreter_path_class": classify_interpreter_path(vault, command_executable),
         "toolchain_contract": _toolchain_contract(runtime.python_version, runtime.pytest_version),
-    }, target_files
+    }, current
 
 
 def build_execution_environment(
@@ -517,7 +519,7 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v14|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v15|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}"
            f"|legacy_bracket_paths={execution_environment.get('junit_legacy_bracket_paths')}"
            f"|junit_prefix={execution_environment.get('junit_prefix', '')}")

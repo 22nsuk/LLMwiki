@@ -366,6 +366,15 @@ def _derived_fixture(
         "tests/test_sample.py::test_function[value-a]",
         "tests/test_sample.py::TestGroup::test_method[value-b]",
     ]
+    test_file = vault / "tests/test_sample.py"
+    test_file.parent.mkdir(exist_ok=True)
+    test_file.write_text(
+        "import pytest\n"
+        "@pytest.mark.report_contract_core\n@pytest.mark.parametrize('value', ['value-a'])\n"
+        "def test_function(value): pass\n"
+        "class TestGroup:\n    @pytest.mark.parametrize('value', ['value-b'])\n"
+        "    def test_method(self, value): pass\n"
+    )
     full_manifest = build_collection_manifest(
         vault,
         suite="full-shard-1",

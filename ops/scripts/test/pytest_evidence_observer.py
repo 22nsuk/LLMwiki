@@ -22,6 +22,7 @@ from _pytest.main import wrap_session
 
 if TYPE_CHECKING:
     from execnet import XSpec
+    from pluggy import HookImpl
     from xdist.scheduler import LoadScheduling
     from xdist.workermanage import WorkerController
 
@@ -175,7 +176,7 @@ def _runtime_inputs(config: pytest.Config) -> dict[str, Any]:
         "disable_autoload_option": option,
         "options_digest": hashlib.sha256(json.dumps(settings).encode()).hexdigest(),
         "cache_dependent_selection": any(getattr(options, key, False)
-                                      for key in ("lf", "stepwise", "stepwise_skip", "stepwise_reset")),
+                                      for key in ("lf", "failedfirst", "newfirst", "stepwise", "stepwise_skip", "stepwise_reset")),
         "selectors": options.file_or_dir,
         "scoped_conftests": scoped_conftests,
         "configured_args": configured_before + configured_after,
@@ -208,6 +209,19 @@ def _snapshot_cache(cache: Path, snapshot: Path) -> None:
 
 
 def _isolate_outputs(config: pytest.Config) -> None:
+    # Keep collection hooks and their registration intact. Only the execution
+    # owns result reporting. Filter at dispatch so late plugins, specname aliases
+    # and wrappers follow the same rule. execnet loads xdist.remote as __channelexec__.
+    manager = config.pluginmanager
+    dispatch = manager._inner_hookexec
+
+    def probe_dispatch(name: str, methods: Sequence[HookImpl], kwargs: Mapping[str, object], firstresult: bool) -> Any:
+        if name in {"pytest_sessionfinish", "pytest_terminal_summary"}:
+            framework = {"_pytest", "xdist", "__channelexec__", __name__}
+            methods = [method for method in methods if method.function.__module__.partition(".")[0] in framework]
+        return dispatch(name, methods, kwargs, firstresult)
+
+    manager._inner_hookexec = probe_dispatch
     config.option.xmlpath = None
     config.option.log_file = os.devnull
     private = Path(__file__).parent / str(os.getpid())
@@ -227,6 +241,12 @@ _collected_ids = pytest.StashKey[list[str]]()
 _release_conftests = pytest.StashKey[dict[str, str]]()
 _startup_plugins = pytest.StashKey[set[object]]()
 _worker_inputs = pytest.StashKey[dict[str, dict[str, Any]]]()
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_node_collection_finished(node: WorkerController, ids: list[str]) -> None:
+    if _MODE != "runtime" and ids != node.config.stash.setdefault(_collected_ids, ids):
+        raise pytest.UsageError("pytest workers collected different node IDs")
 
 
 @pytest.hookimpl(optionalhook=True)
@@ -291,8 +311,7 @@ def pytest_collection_finish(session: pytest.Session) -> Iterator[None]:
             config.workeroutput["collection_plugins_digest"] = digest
         elif not config.pluginmanager.hasplugin("dsession"):
             config.stash[_collection_digest] = digest
-            if _MODE == "collection":
-                config.stash[_collected_ids] = sorted(item.nodeid for item in session.items)
+            config.stash[_collected_ids] = [item.nodeid for item in session.items]
 
 
 def pytest_sessionfinish(session: pytest.Session) -> None:
@@ -305,10 +324,9 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
         raise pytest.UsageError("registered pytest plugins changed during execution")
     if hasattr(config, "workerinput"):
         return
-    if _MODE in {"execution", "inputs"}:
-        _write_observation(collection_plugins_digest=digest, target_files=config.stash[_target_files])
-    elif _MODE == "collection" and _collected_ids in config.stash:
-        _write_observation(nodeids=config.stash[_collected_ids], collection_plugins_digest=digest, target_files=config.stash[_target_files])
+    if _collected_ids in config.stash:
+        _write_observation(nodeids=sorted(config.stash[_collected_ids]), collection_plugins_digest=digest,
+                           target_files=config.stash[_target_files])
 
 
 def pytest_addhooks(pluginmanager: pytest.PytestPluginManager) -> None:
@@ -388,12 +406,8 @@ class _ProbeHooks:
 
         class CollectionScheduler(LoadScheduling):
             def schedule(self) -> None:
-                collections = iter(self.node2collection.values())
-                nodeids = next(collections)
-                if any(other != nodeids for other in collections):
-                    raise pytest.UsageError("pytest workers collected different node IDs")
-                config.stash[_collected_ids] = sorted(nodeids)
-                # No pending items: xdist will shut down the workers normally.
+                # Worker collections were observed above. Assign no tests and let xdist shut down.
+                pass
 
         return CollectionScheduler(config)
 

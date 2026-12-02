@@ -39,6 +39,7 @@ class ReuseCurrentnessRequest:
     collect_nodeid_digest: dict[str, Any] | None
     local_corpus_policy_current: bool = True
     evidence_artifacts_current: bool = True
+    current_nodeids_sha256: str | None = None
     cache_dependent_selection: bool = False
 
 
@@ -178,6 +179,8 @@ def _command_identity_checks(
             or existing.get("nodeid_outcome_consistency", {}).get("status") == "pass"
         ),
     }
+    if request.current_nodeids_sha256 is not None:
+        checks["collected_nodeids"] = request.current_nodeids_sha256 == existing.get("input_fingerprints", {}).get("pytest_nodeids")
     if request.cache_dependent_selection:
         checks["selection_independent_of_pytest_cache"] = False
     if not request.local_corpus_policy_current:

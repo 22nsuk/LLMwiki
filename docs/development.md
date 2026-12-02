@@ -270,7 +270,8 @@ items. The reported Python version and optimization level describe the workers.
 Reuse requires a complete, consistent set of worker observations from the local
 checkout. Worker configurations that require a proxy or synchronization into
 another checkout cannot certify reusable evidence. Direct and
-aggregate reuse compare the hashes of the files pytest actually collected. This
+aggregate reuse compare both the collected file hashes and the digest of the final
+node IDs, including parameter IDs produced from external inputs. This
 covers implicit discovery, configured `testpaths`, `--pyargs` imports, doctests,
 and nested `@argument-files`. Aggregation validates each shard and hashes the
 same bytes. Reuse verifies those hashes through nested aggregates.
@@ -279,7 +280,9 @@ fingerprints nested conftests loaded from outside the release tree. Conftests
 registering hooks retain their registration phase because it can affect execution.
 Subset derivation checks the selection manifest’s file hashes against the parent
 execution and carries those hashes into the derived report. Collection uses
-a private copy of the pytest cache, including dangling plugin links. JUnit and log output files are reserved for execution. Reports
+a private copy of the pytest cache, including dangling plugin links. JUnit and log output files are reserved for execution. Probe sessions run pytest
+and xdist finalization and leave third-party session-finish and terminal-summary
+reporting hooks to the actual test run. Reports
 record the effective JUnit classname prefix and how the selected writer encodes
 brackets in file paths so later readers can match each XML case to its node ID.
 
@@ -290,7 +293,7 @@ with `-p no:NAME` can remove collectors and produces subset evidence. The
 repository's cache isolation option `-p no:cacheprovider` preserves full-suite
 scope. An explicitly selected config file
 (`-c` or `--config-file`) also produces subset evidence. Unrecognized ini overrides produce
-subset evidence because plugins can use them to narrow discovery. Last-failed and stepwise selections
+subset evidence because plugins can use them to narrow discovery. Last-failed and stepwise selections, as well as failed-first and new-first ordering,
 depend on mutable pytest cache entries. These commands require fresh execution
 and recheck the selected node IDs when consuming a saved manifest.
 
