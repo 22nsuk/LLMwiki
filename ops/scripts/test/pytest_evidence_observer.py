@@ -345,16 +345,15 @@ def _install_observer_dispatch(manager: pytest.PytestPluginManager) -> None:
     dispatch = manager._inner_hookexec
 
     def observe_dispatch(name: str, methods: Sequence[HookImpl], kwargs: Mapping[str, Any], firstresult: bool) -> Any:
-        if name == "pytest_cmdline_main":
+        if _MODE != "execution" and name in {"pytest_load_initial_conftests", "pytest_cmdline_main"}:
+            _check_probe_startup(name, methods)
+        if name == "pytest_cmdline_main" and _MODE != "runtime":
+            config = kwargs["config"]
             if _MODE != "execution":
-                _check_probe_startup(name, methods)
-            if _MODE != "runtime":
-                config = kwargs["config"]
-                if _MODE != "execution":
-                    _isolate_outputs(config)
-                config.stash[_release_conftests] = json.loads(Path(__file__).with_suffix(".inputs.json").read_bytes())
-                config.stash[_startup_plugins] = dict(manager.list_name_plugin())
-                config.stash[_parsed_settings] = _collection_settings(config)
+                _isolate_outputs(config)
+            config.stash[_release_conftests] = json.loads(Path(__file__).with_suffix(".inputs.json").read_bytes())
+            config.stash[_startup_plugins] = dict(manager.list_name_plugin())
+            config.stash[_parsed_settings] = _collection_settings(config)
         if _MODE == "execution":
             return dispatch(name, methods, kwargs, firstresult)
         if name in {"pytest_configure", "pytest_terminal_summary", "pytest_unconfigure"}:
@@ -500,6 +499,10 @@ def pytest_collection(session: pytest.Session) -> Iterator[None]:
     manager = config.pluginmanager
     dispatch = manager._inner_hookexec
 
+    # Ask this pytest version for its normal exclusions without project-level
+    # collect_ignore and collect_ignore_glob. The real dispatch uses the live config.
+    defaults = copy.copy(config)
+
     def observe(name: str, methods: Sequence[HookImpl], kwargs: Mapping[str, Any], firstresult: bool) -> Any:
         if name == "pytest_deselected" and kwargs["items"]:
             changes["deselected"] = "true"
@@ -507,11 +510,12 @@ def pytest_collection(session: pytest.Session) -> Iterator[None]:
         # Observe the decision after all wrappers, including path-scoped conftests.
         # Pytest's normal exclusions (e.g. virtualenvs) still allow a full suite.
         if (name == "pytest_ignore_collect" and result and "selection" not in changes
-                and not _default_ignore(kwargs["collection_path"], config)):
+                and not _default_ignore(kwargs["collection_path"], defaults)):
             changes["selection"] = "changed"
         return result
 
     with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(defaults, "_getconftest_pathlist", lambda *args, **kwargs: None)
         patch.setattr(manager, "_inner_hookexec", observe)
         yield
     # Include late conftests before tests or teardown can reset the settings.
@@ -561,10 +565,12 @@ def _collection_outcome(item: pytest.Item) -> str | None:
     if item.get_closest_marker("skip") is not None:
         return "skip"
     disposition = ""
-    if isinstance(item, TestCaseFunction) and (
-        getattr(item.cls, "__unittest_skip__", False) or getattr(item.obj, "__unittest_skip__", False)
-    ):
-        disposition = "unittest_skip"
+    if isinstance(item, TestCaseFunction):
+        owners = (item.cls, item.obj)
+        if any(getattr(owner, "__unittest_skip__", False) for owner in owners):
+            disposition = "unittest_skip"
+        elif any(getattr(owner, "__unittest_expecting_failure__", False) for owner in owners):
+            disposition = "unittest_expected_failure"
     if getattr(item.config.option, "runxfail", False):
         return disposition
     for mark in item.iter_markers("xfail"):

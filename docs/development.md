@@ -276,12 +276,13 @@ paths remain independently verifiable across subset runs. The observer captures 
 compares them with the settings before and after collection. This covers settings modified in place,
 including required fixtures and doctest flags. An opaque plugin setting requires a
 fresh run and makes the result ineligible for reuse. A hook that rewrites discovery
-targets or filters limits the report to the resulting subset. A path excluded by
-`pytest_ignore_collect` beyond pytest’s normal discovery rules also makes the
-collection manifest and execution report subset evidence. A nonempty
+targets or filters limits the report to the resulting subset. When a
+`pytest_ignore_collect` hook or a scoped `collect_ignore` or `collect_ignore_glob`
+rule excludes a path pytest would otherwise discover, the collection manifest
+and execution report both describe a subset. A nonempty
 `pytest_deselected` notification from the controller or a worker also limits
-the run to a subset. Collection records active pytest skip and xfail marks and unittest class
-or method skips by node ID. Direct and aggregate reuse compare these decisions,
+the run to a subset. Collection records active pytest skip and xfail marks,
+alongside unittest skips and expected failures on classes and methods, by node ID. Direct and aggregate reuse compare these decisions,
 and derived subsets must agree for each selected test. Deferred expressions or
 opaque xfail matchers require fresh execution.
 For distributed runs the launcher starts the configured xdist workers, reads
@@ -315,9 +316,9 @@ a private copy of the pytest cache, including dangling links and links back to a
 run owns JUnit, log files, Pastebin submissions and third-party result reporting.
 Independent collection suppresses the JUnit writer and routes pytest file logging
 to the null device, including paths set by configuration and session hooks.
-Independent probes check `pytest_cmdline_main` before its wrappers start, and each
-`pytest_configure` and `pytest_sessionstart` hook
-before dispatch, including configuration hooks registered during collection.
+Independent probes check `pytest_load_initial_conftests`, `pytest_cmdline_main`,
+`pytest_configure` and `pytest_sessionstart` before their wrappers start.
+This includes configuration hooks registered during collection.
 Pytest, xdist and the Hypothesis plugin have supported startup paths. A custom
 hook that only changes process-local settings or registrations can set
 `llmwiki_probe_safe = True` on that hook function. Leave this unset for hooks

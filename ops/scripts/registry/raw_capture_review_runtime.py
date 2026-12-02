@@ -187,7 +187,8 @@ def _source_candidates(token: Token, env: EnvType, lines: list[str], offsets: li
 class _CaptureVisibility:
     """Document source and forward cursor shared by all nested block rules."""
 
-    def __init__(self, body: str) -> None:
+    def __init__(self, body: str, joined_rows: set[int] | None) -> None:
+        self.joined_rows = joined_rows
         self.body = body
         self.lines = body.split("\n")
         self.offsets = [0, *(match.end() for match in re.finditer("\n", body))]
@@ -210,9 +211,13 @@ class _CaptureVisibility:
             # crossed a block boundary; only its line breaks need collapsing.
             replacement = ("<!---->" if tag == "!--" or tag in _RAW_TEXT_CLOSE
                            else self.body[opening:end].replace("\n", " "))
+            if self.joined_rows is not None:
+                # The row classifier reads the projection, but deletes from the
+                # original file. Each collapsed newline joins a physical row.
+                self.joined_rows.update(range(bisect_right(self.offsets, opening), bisect_right(self.offsets, end)))
             self.pieces.extend((self.body[self.cursor:opening], replacement))
             self.cursor = end
-            if heading and end >= self.offsets[token.map[1]]:
+            if self.joined_rows is None and heading and end >= self.offsets[token.map[1]]:
                 self.pieces.append("\n")
 
 
@@ -246,21 +251,20 @@ def _scan_visible_block(state: StateBlock, start: int, stop: int, silent: bool) 
     return True
 
 
-# Keep the visibility probe separate from normal Markdown parsing and from
-# the normalizer, which relies on line maps into the unmodified source.
+# Locate markup in the document before parsing the projection into Markdown blocks.
 _VISIBILITY_MARKDOWN = MarkdownIt("commonmark", {"inline_definitions": True})
 _VISIBILITY_MARKDOWN.inline.ruler.at("html_inline", _locate_inline_markup)
 _VISIBILITY_MARKDOWN.block.ruler.before("code", "capture_visibility", _scan_visible_block)
 
 
-def _visible_capture_source(body: str) -> str:
+def _visible_capture_source(body: str, *, joined_rows: set[int] | None = None) -> str:
     """Project hidden HTML at document scope while respecting Markdown literals."""
     body = body.replace("\r\n", "\n").replace("\r", "\n")
     if not body.endswith("\n"):
         body += "\n"
-    if not _HIDDEN_START.search(body):
+    if not (_HIDDEN_START.search(body) or (joined_rows is not None and _START_TAG.search(body))):
         return body
-    scan = _CaptureVisibility(body)
+    scan = _CaptureVisibility(body, joined_rows)
     _VISIBILITY_MARKDOWN.block.parse(body, _VISIBILITY_MARKDOWN, {"capture_visibility": scan}, [])
     scan.pieces.append(body[scan.cursor:])
     return "".join(scan.pieces)
@@ -434,6 +438,14 @@ def _independent_boundaries(block: Token, env: EnvType, scope: _SourceHTMLScope)
 
 def markdown_row_blocks(body: str, lines: list[str]) -> Iterator[tuple[Token, set[int]]]:
     """Pair each block with the complete source rows of its inline text."""
+    # Parse cross-block HTML with the same source locations used for lead text.
+    # A projected line spanning several physical rows cannot be removed as a row.
+    joined: set[int] = set()
+    projected = _visible_capture_source(body, joined_rows=joined)
+    if joined:
+        source_rows = [i for i in range(len(lines)) if i not in joined] + [len(lines)]
+        lines = projected.split("\n")
+        body = projected
     blocks, env = markdown_blocks(body)
     scope = _SourceHTMLScope()
     for index, block in enumerate(blocks):
@@ -458,6 +470,10 @@ def markdown_row_blocks(body: str, lines: list[str]) -> Iterator[tuple[Token, se
         except (ValueError, AssertionError):
             # After malformed HTML we can only establish the earlier rows.
             break
+        if joined:
+            if block.map:
+                block.map = [source_rows[i] for i in block.map]
+            rows = {source_rows[i] for i in rows if source_rows[i + 1] == source_rows[i] + 1}
         yield block, rows
 
 

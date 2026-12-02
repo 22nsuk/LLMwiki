@@ -432,6 +432,25 @@ def test_unverified_cmdline_wrapper_only_runs_for_execution(tmp_path: Path, monk
     assert (tmp_path / "tmp/result").read_text() == "passed"
 
 
+def test_initial_plugin_hook_keeps_completed_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "test_sample.py").write_text("def test_ok(): pass\n")
+    (tmp_path / "writer.py").write_text(
+        "from pathlib import Path\nimport pytest\nresult = Path('tmp/result')\n"
+        "@pytest.hookimpl(wrapper=True)\ndef pytest_load_initial_conftests():\n"
+        "    result.write_text('started')\n    return (yield)\n"
+        "def pytest_sessionfinish(): result.write_text('finished')\n"
+    )
+    (tmp_path / "tmp").mkdir(exist_ok=True)
+    run = ["--vault", str(tmp_path), "--out", "tmp/run.json"]
+    command = ["--", sys.executable, "-m", "pytest", "-p", "writer"]
+    assert summary_main([*run, *command]) == 0
+    assert (tmp_path / "tmp/result").read_text() == "finished"
+    assert summary_main([*run, "--reuse-only", *command]) == 1
+    assert (tmp_path / "tmp/result").read_text() == "finished"
+
+
 def test_skipif_change_invalidates_execution_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
@@ -460,20 +479,23 @@ def test_skipif_change_invalidates_execution_evidence(tmp_path: Path, monkeypatc
     assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
 
 
-@pytest.mark.parametrize(("decoration", "outcome"), [
-    ("unittest.skipUnless(enabled, 'optional')", "skipped"),
-    ("pytest.mark.xfail(not enabled, run=False, reason='optional')", "xfailed"),
-    ("pytest.mark.xfail(not enabled, raises=AssertionError, reason='optional')", "xfailed"),
-], ids=["unittest-skip", "xfail-not-run", "xfail-raises"])
+@pytest.mark.parametrize(("decoration", "owner", "outcome"), [
+    ("unittest.skipUnless(enabled, 'optional')", "TestOptional.test_optional", "skipped"),
+    ("(unittest.expectedFailure if not enabled else lambda obj: obj)", "TestOptional.test_optional", "xfailed"),
+    ("(unittest.expectedFailure if not enabled else lambda obj: obj)", "TestOptional", "xfailed"),
+    ("pytest.mark.xfail(not enabled, run=False, reason='optional')", "TestOptional.test_optional", "xfailed"),
+    ("pytest.mark.xfail(not enabled, raises=AssertionError, reason='optional')", "TestOptional.test_optional", "xfailed"),
+], ids=["unittest-skip", "expected-failure-method", "expected-failure-class", "xfail-not-run", "xfail-raises"])
 def test_conditional_outcome_change_requires_fresh_execution(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decoration: str, outcome: str,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decoration: str, owner: str, outcome: str,
 ) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     monkeypatch.delenv("OPTIONAL_TEST", raising=False)
     (tmp_path / "test_optional.py").write_text(
         "import os, pytest, unittest\nenabled = bool(os.getenv('OPTIONAL_TEST'))\ndef test_ok(): pass\n"
-        f"class TestOptional(unittest.TestCase):\n    @{decoration}\n    def test_optional(self): assert False\n"
+        "class TestOptional(unittest.TestCase):\n    def test_optional(self): assert False\n"
+        f"{owner} = {decoration}({owner})\n"
     )
     run = ["--vault", str(tmp_path), "--suite", "full", "--out", "tmp/run.json"]
     cmd = ["--", sys.executable, "-m", "pytest"]
@@ -818,7 +840,7 @@ def test_opaque_plugin_setting_allows_execution_but_prevents_reuse(tmp_path: Pat
 
 
 @pytest.mark.parametrize("workers", [0, 1], ids=["serial", "xdist"])
-@pytest.mark.parametrize("hook", ["cmdline_main", "configure", "ignore_collect", "deselected"])
+@pytest.mark.parametrize("hook", ["cmdline_main", "configure", "ignore_collect", "collect_ignore", "collect_ignore_glob", "deselected"])
 def test_configured_targets_cannot_certify_full_suite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int, hook: str) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
@@ -826,6 +848,8 @@ def test_configured_targets_cannot_certify_full_suite(tmp_path: Path, monkeypatc
     (tmp_path / "test_red.py").write_text("def test_red(): assert False\n")
     monkeypatch.setenv("QUICK_TESTS", "1")
     hooks = {
+        "collect_ignore": "import os\ncollect_ignore = ['test_red.py'] if os.getenv('QUICK_TESTS') else ['absent.py']\n",
+        "collect_ignore_glob": "import os\ncollect_ignore_glob = ['*_red.py'] if os.getenv('QUICK_TESTS') else ['*_absent.py']\n",
         "cmdline_main": "import os, pytest\n@pytest.hookimpl(tryfirst=True)\ndef pytest_cmdline_main(config):\n"
                         "    if os.getenv('QUICK_TESTS'): config.args[:] = ['test_green.py']\n"
                         "pytest_cmdline_main.llmwiki_probe_safe = True\n",
@@ -1368,6 +1392,7 @@ def test_startup_hook_selection_binds_full_suite_and_reuse(tmp_path: Path, monke
     seed_minimal_vault(tmp_path)
     (tmp_path / "selector.py").write_text(
         "import os\ndef pytest_load_initial_conftests(args): args.append(os.environ['SELECTED_TEST'])\n"
+        "pytest_load_initial_conftests.llmwiki_probe_safe = True\n"
     )
     (tmp_path / "test_pass.py").write_text("def test_ok(): pass\n")
     (tmp_path / "test_fail.py").write_text("def test_bad(): assert False\n")
@@ -2041,8 +2066,8 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, producer: str)
         env["plugin_autoload_policy"].pop("disable_autoload_option")
         legacy = f"{versions}|{plugin}"
     else:
-        # The preceding writer only observed native pytest skip marks.
-        legacy = (f"pytest-launcher-v24|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
+        # The preceding writer omitted unittest expected failures.
+        legacy = (f"pytest-launcher-v25|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
                   f"|pytest_options={env['pytest_options_sha256']}|{plugin}"
                   f"|legacy_bracket_paths={env['junit_legacy_bracket_paths']}|junit_prefix={env['junit_prefix']}")
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]

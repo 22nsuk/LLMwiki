@@ -282,6 +282,22 @@ Body text.
             self.assertEqual(split_frontmatter(path.read_text())[2], f"\n{examples}\nLiteral `<q>` only.\nArticle.\n")
             self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
 
+    def test_write_preserves_html_spanning_markdown_blocks(self) -> None:
+        banner = "This website uses cookies\nAllow all Customize Allow selection Deny"
+        examples = (
+            f'Code example <code\n\nclass="sample">\n{banner}\n</code> ends.',
+            f"Editorial note <!-- comment\n\n{banner}\n\n--> ends.",
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for example in examples:
+                with self.subTest(example=example):
+                    path.write_text(f"{banner}\n\n{example}\n\n{banner}\n\nArticle.\n")
+                    apply_raw_markdown_normalization(vault, path)
+                    self.assertEqual(split_frontmatter(path.read_text())[2], f"\n{example}\n\n\nArticle.\n")
+                    self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
     def test_date_repair_retains_the_other_fields_explicit_timestamp(self) -> None:
         from tests.minimal_vault_runtime import seed_minimal_vault
 

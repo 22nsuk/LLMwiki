@@ -422,8 +422,8 @@ intervening article prose and code examples. Checkbox-only lists can occur
 between the opening and closing controls. The closing action row may be
 immediately followed by article text in the same paragraph. Blob cleanup
 preserves lines inside multiline code spans and link destinations. Cookie and
-blob cleanup also preserve HTML quotations and code examples, even when
-a quotation spans multiple paragraphs. Metadata repairs retain structured
+blob cleanup preserve HTML quotations, code examples and comments, including
+opening tags and comments that span Markdown blocks. Metadata repairs retain structured
 YAML values and explicit timestamp types. JSON reports show dates in ISO format.
 Body-only cleanup preserves the original frontmatter.
 
