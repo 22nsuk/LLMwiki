@@ -397,28 +397,40 @@ def test_probe_preserves_finalizer_result(tmp_path: Path, monkeypatch: pytest.Mo
             assert (tmp_path / "tmp" / process).read_text() == "passed"
 
 
-def test_configured_junit_path_belongs_to_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_configured_result_files_belong_to_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     (tmp_path / "conftest.py").write_text(
         "import pytest\n@pytest.hookimpl(tryfirst=True)\n"
-        "def pytest_configure(config): config.option.xmlpath = 'tmp/results.xml'\n"
+        "def pytest_configure(config):\n"
+        "    config.option.xmlpath = 'tmp/results.xml'\n"
+        "    config.option.log_file = 'tmp/test.log'\n"
         "pytest_configure.llmwiki_probe_safe = True\n"
+        "def pytest_sessionstart(session):\n"
+        "    session.config.pluginmanager.get_plugin('logging-plugin').set_log_path('tmp/test.log')\n"
+        "pytest_sessionstart.llmwiki_probe_safe = True\n"
     )
-    (tmp_path / "test_sample.py").write_text("def test_ok(): pass\n")
+    (tmp_path / "test_sample.py").write_text("import logging\ndef test_ok(): logging.warning('execution evidence')\n")
     args = ["--vault", str(tmp_path), "--collect-nodeids"]
     cmd = ["--", sys.executable, "-m", "pytest"]
     xml = tmp_path / "tmp/results.xml"
     subprocess.run(cmd[1:], cwd=tmp_path, check=True, capture_output=True, timeout=30)
+    log = tmp_path / "tmp/test.log"
+    original_log = log.read_bytes()
+    assert b"execution evidence" in original_log
     original = xml.read_bytes()
     assert summary_main([*args, "--collection-only", "--out", "tmp/manifest.json", *cmd]) == 0
     assert xml.read_bytes() == original
+    assert log.read_bytes() == original_log
     run = [*args, "--collection-manifest", "tmp/manifest.json", "--out", "tmp/run.json", "--junit-xml-path", "tmp/results.xml"]
     assert summary_main([*run, *cmd]) == 0
     assert [case.get("name") for case in ET.parse(xml).iter("testcase")] == ["test_ok"]
     completed = xml.read_bytes()
+    completed_log = log.read_bytes()
+    assert b"execution evidence" in completed_log
     assert summary_main([*run, "--reuse-only", *cmd]) == 0
     assert xml.read_bytes() == completed
+    assert log.read_bytes() == completed_log
 
 
 @pytest.mark.parametrize("process", ["serial", "xdist-worker", "xdist-controller"])
@@ -619,17 +631,20 @@ def test_configure_output_and_lock_belong_to_execution(tmp_path: Path, monkeypat
      "import pytest\n@pytest.fixture\ndef resource(): raise ValueError('unavailable')\ndef test_ok(): pass\n", "errors"),
     ("config.getini('doctest_optionflags')[:] = ['ELLIPSIS'] if policy == 'ignore' else []", "test_example.txt",
      '>>> print("abcdef")\nabc...\n', "failed"),
-], ids=["warnings", "runxfail", "usefixtures", "doctest"])
+    ("", "test_policy.py", "def test_policy(pytestconfig): assert pytestconfig.getoption('--policy') == 'ignore'\n", "failed"),
+], ids=["warnings", "runxfail", "usefixtures", "doctest", "parsed-default"])
 def test_configured_outcome_policy_controls_reuse(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int, configure: str, filename: str, body: str, outcome: str,
 ) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
-    (tmp_path / "conftest.py").write_text(
-        "import os\ndef pytest_configure(config):\n"
+    hook = (
+        "def pytest_configure(config):\n"
         f"    policy = os.environ['TEST_POLICY']\n    {configure}\n"
-        "pytest_configure.llmwiki_probe_safe = True\n"
+        "pytest_configure.llmwiki_probe_safe = True\n" if configure else
+        "def pytest_addoption(parser): parser.addoption('--policy', default=os.environ['TEST_POLICY'])\n"
     )
+    (tmp_path / "conftest.py").write_text("import os\n" + hook)
     (tmp_path / filename).write_text(body)
     cmd = ["--", sys.executable, "-m", "pytest"]
     if workers:
@@ -1616,6 +1631,23 @@ def test_xdist_worker_launcher_change_invalidates_reuse(tmp_path: Path, monkeypa
     assert report["counts"]["failed"] == 1 and report["execution_environment"]["python_optimize"] == 1
 
 
+@pytest.mark.parametrize("worker_disabled", [False, True])
+def test_xdist_policy_accounts_for_worker_autoload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worker_disabled: bool) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "" if worker_disabled else "1")
+    (tmp_path / "test_policy.py").write_text(
+        f"def test_policy(pytestconfig): assert pytestconfig.pluginmanager.hasplugin('hypothesispytest') is {not worker_disabled}\n"
+    )
+    cmd = ["--", sys.executable, "-m", "pytest", "-p", "xdist", "--dist=load",
+           "--tx=popen//env:PYTEST_DISABLE_PLUGIN_AUTOLOAD=" + ("1" if worker_disabled else "")]
+    args = ["--vault", str(tmp_path), "--out", "tmp/run.json"]
+    assert summary_main([*args, *cmd]) == 0
+    policy = json.loads((tmp_path / "tmp/run.json").read_bytes())["execution_environment"]["plugin_autoload_policy"]
+    assert not policy["autoload_disabled"]
+    assert policy["policy"] == "custom"
+    assert summary_main([*args, "--reuse-only", *cmd]) == 0
+
+
 def test_xdist_resolved_worker_count_binds_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
@@ -1825,8 +1857,8 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, producer: str)
         env["plugin_autoload_policy"].pop("disable_autoload_option")
         legacy = f"{versions}|{plugin}"
     else:
-        # The preceding writer relied on launcher probes outside the actual execution.
-        legacy = (f"pytest-launcher-v20|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
+        # The preceding writer omitted parsed option defaults.
+        legacy = (f"pytest-launcher-v21|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
                   f"|pytest_options={env['pytest_options_sha256']}|{plugin}"
                   f"|legacy_bracket_paths={env['junit_legacy_bracket_paths']}|junit_prefix={env['junit_prefix']}")
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]

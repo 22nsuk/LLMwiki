@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 from ops.scripts.core.command_runtime import TimedProcessResult
 from ops.scripts.test.test_execution_command_runtime import (
+    build_execution_environment,
     classify_interpreter_path,
     classify_status,
     collection_semantic_command,
@@ -74,6 +76,18 @@ class TestExecutionCommandRuntimeTests(unittest.TestCase):
                 classify_interpreter_path(vault, (vault / "tools" / "python").as_posix()),
                 "repo_absolute",
             )
+
+    def test_parsed_pythonpath_is_portable_across_checkouts(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            digests = []
+            for name in ("original", "copy"):
+                vault = Path(temp) / name
+                vault.mkdir()
+                (vault / "pytest.ini").write_text("[pytest]\npythonpath = .\n")
+                env = build_execution_environment(vault, [sys.executable, "-m", "pytest"])
+                digests.append(env["pytest_options_sha256"])
+            self.assertIsNotNone(digests[0])
+            self.assertEqual(*digests)
 
     def test_parse_counts_and_status_share_pytest_outcome_semantics(self) -> None:
         counts = parse_pytest_counts("3 passed, 1 failed, 1 subtest passed, 5 subtests passed, 2 warnings")

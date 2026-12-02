@@ -432,44 +432,47 @@ def _independent_boundaries(block: Token, env: EnvType, scope: _SourceHTMLScope)
     return boundaries
 
 
-def independent_paragraph_rows(body: str, lines: list[str]) -> tuple[set[int], set[int]]:
-    """Locate complete inline rows in top-level paragraphs and direct bullet items."""
+def markdown_row_blocks(body: str, lines: list[str]) -> Iterator[tuple[Token, set[int]]]:
+    """Pair each block with the complete source rows of its inline text."""
     blocks, env = markdown_blocks(body)
-    paragraphs: set[int] = set()
-    bullet_items: set[int] = set()
     scope = _SourceHTMLScope()
-    top = ""
     for index, block in enumerate(blocks):
-        if block.level == 0:
-            top = block.type
+        rows: set[int] = set()
         try:
             if block.type == "html_block":
                 scope.feed(block.content)
-            if block.type != "inline" or block.map is None:
-                continue
-            boundaries = _independent_boundaries(block, env, scope)
+            if block.type in {"heading_open", "paragraph_open"}:
+                inline = blocks[index + 1]
+                assert inline.map is not None
+                boundaries = _independent_boundaries(inline, env, scope)
+                first, end = inline.map
+                # markdown-it trims whitespace from inline content but keeps its block map.
+                while first < end and not lines[first].strip():
+                    first += 1
+                while first < end and not lines[end - 1].strip():
+                    end -= 1
+                offsets = [-1, *(m.start() for m in re.finditer("\n", inline.content)), len(inline.content)]
+                if len(offsets) == end - first + 1:
+                    rows.update(first + i for i in range(end - first)
+                                if offsets[i] in boundaries and offsets[i + 1] in boundaries)
         except (ValueError, AssertionError):
             # After malformed HTML we can only establish the earlier rows.
             break
-        if blocks[index - 1].type != "paragraph_open":
-            continue
-        if top == "paragraph_open":
-            rows = paragraphs
-        elif top == "bullet_list_open" and block.level == 3:
-            rows = bullet_items
-        else:
-            continue
-        first, end = block.map
-        # markdown-it trims whitespace around inline content. Its block map
-        # still includes leading/trailing whitespace-only lines such as NBSP.
-        while first < end and not lines[first].strip():
-            first += 1
-        while first < end and not lines[end - 1].strip():
-            end -= 1
-        offsets = [-1, *(m.start() for m in re.finditer("\n", block.content)), len(block.content)]
-        if len(offsets) == end - first + 1:
-            rows.update(first + i for i in range(end - first)
-                        if offsets[i] in boundaries and offsets[i + 1] in boundaries)
+        yield block, rows
+
+
+def independent_paragraph_rows(body: str, lines: list[str]) -> tuple[set[int], set[int]]:
+    paragraphs: set[int] = set()
+    bullet_items: set[int] = set()
+    top = ""
+    for block, rows in markdown_row_blocks(body, lines):
+        if block.level == 0:
+            top = block.type
+        if block.type == "paragraph_open":
+            if top == "paragraph_open":
+                paragraphs.update(rows)
+            elif top == "bullet_list_open" and block.level == 2:
+                bullet_items.update(rows)
     return paragraphs, bullet_items
 
 

@@ -225,6 +225,8 @@ class _PytestRuntime(NamedTuple):
     cache_dependent_selection: bool = False
     junit_prefix: str = ""
     junit_legacy_bracket_paths: bool = False
+    autoload_env: str = ""
+    mixed_autoload: bool = False
 
 
 class UnsupportedSessionProbe(ValueError):
@@ -361,11 +363,14 @@ def _observed_runtime(vault: Path, observation: dict[str, Any]) -> _PytestRuntim
             observation[key] != worker[key] for key in ("selectors", "configured_args", "cache_dependent_selection")
         ):
             raise ValueError("xdist workers have incompatible execution environments")
-        controller = [observation[key] for key in ("options_digest", "python_version", "pytest_version", "optimize")]
+        controller = [observation[key] for key in ("options_digest", "python_version", "pytest_version", "optimize", "autoload_disabled")]
         # Explicit targets are checked separately so verified subsets can
         # still be derived from a full-suite run under the same toolchain.
         binding = [controller, {key: value for key, value in worker.items() if key != "selectors"}]
         observation["options_digest"] = hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
+        if observation["autoload_disabled"] != worker["autoload_disabled"]:
+            observation["mixed_autoload"] = True
+            observation["autoload_disabled"] = False
         for key in ("python_version", "pytest_version", "optimize"):
             observation[key] = worker[key]
     observation["configured_args"] = tuple(observation["configured_args"])
@@ -381,7 +386,7 @@ def _pytest_runtime(vault: Path, launcher: list[str], args: list[str], timeout_s
                 return _observed_runtime(vault, observation)
         except (OSError, ValueError):
             pass  # Unavailable launchers cannot authenticate past evidence.
-    return _PytestRuntime("unavailable", "unavailable", None, bool(os.getenv(PYTEST_PLUGIN_AUTOLOAD_ENV)), False, "")
+    return _PytestRuntime("unavailable", "unavailable", None, False, False, "", autoload_env=os.getenv(PYTEST_PLUGIN_AUTOLOAD_ENV, ""))
 
 
 def pytest_limits_collection(command: list[str]) -> bool:
@@ -498,7 +503,6 @@ def observe_execution_inputs(
 
 
 def _execution_environment(vault: Path, command: list[str], runtime: _PytestRuntime) -> dict[str, Any]:
-    env_value = os.environ.get(PYTEST_PLUGIN_AUTOLOAD_ENV, "")
     command_executable = str(command[0]) if command else ""
     options = pytest_launcher(command)[1:-2]
     options_hash = hashlib.sha256(json.dumps(options).encode()).hexdigest()
@@ -515,10 +519,10 @@ def _execution_environment(vault: Path, command: list[str], runtime: _PytestRunt
         "pytest_version": runtime.pytest_version,
         "plugin_autoload_policy": {
             "env_var": PYTEST_PLUGIN_AUTOLOAD_ENV,
-            "value": env_value,
+            "value": runtime.autoload_env,
             "autoload_disabled": runtime.autoload_disabled,
             "disable_autoload_option": runtime.disable_autoload_option,
-            "policy": "disabled" if runtime.autoload_disabled else "not_set",
+            "policy": "custom" if runtime.mixed_autoload else ("disabled" if runtime.autoload_disabled else "not_set"),
         },
         "interpreter_path_class": classify_interpreter_path(vault, command_executable),
         "toolchain_contract": _toolchain_contract(runtime.python_version, runtime.pytest_version),
@@ -566,7 +570,7 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v21|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v22|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}"
            f"|legacy_bracket_paths={execution_environment.get('junit_legacy_bracket_paths')}"
            f"|junit_prefix={execution_environment.get('junit_prefix', '')}")

@@ -13,7 +13,7 @@ from ops.scripts.core.yaml_runtime import dump_simple_yaml, parse_simple_yaml
 from ops.scripts.registry.raw_capture_review_runtime import (
     capture_review_reasons,
     independent_paragraph_rows,
-    markdown_blocks,
+    markdown_row_blocks,
 )
 
 FRONTMATTER_FIELD_ORDER = [
@@ -342,13 +342,17 @@ def strip_transport_headers(body: str, *, frontmatter: dict[str, Any] | None = N
     """Remove the leading capture metadata shared by normalization and lead selection."""
     if not body.lstrip().startswith(TRANSPORT_HEADER_PREFIXES):
         return body, False
-    blocks, _ = markdown_blocks(body)
     lines = body.split("\n")
+    end = _transport_header_end(body, lines, frontmatter)
+    return ("\n".join(lines[end:]), True) if end else (body, False)
+
+
+def _transport_header_end(body: str, lines: list[str], frontmatter: dict[str, Any] | None) -> int:
     end = 0
     # Without a delimiter, legacy captures with frontmatter can start with
     # standalone paragraphs duplicating metadata. Keep any other paragraph.
-    matched_prefix = True
-    for block in blocks:
+    duplicate_prefix = True
+    for block, rows in markdown_row_blocks(body, lines):
         if block.level != 0 or block.map is None:
             continue
         setext = block.type == "heading_open" and block.markup in {"=", "-"}
@@ -359,21 +363,24 @@ def strip_transport_headers(body: str, *, frontmatter: dict[str, Any] | None = N
         # Keep its title and underline, even when the title starts with "Title:".
         for i in range(start, stop - 2 if setext else stop):
             label = lines[i].lstrip(" ")
-            if lines[i].startswith("    ") or not label.startswith(TRANSPORT_HEADER_PREFIXES):
-                return ("\n".join(lines[end:]), True) if end else (body, False)
+            if i not in rows or lines[i].startswith("    ") or not label.startswith(TRANSPORT_HEADER_PREFIXES):
+                return end
             if label.rstrip() == "Markdown Content:":
-                return "\n".join(lines[i + 1:]), True
+                return i + 1
             if frontmatter is not None:
                 key, _, value = label.partition(":")
                 field = {"Title": "title", "URL Source": "source", "Published Time": "published"}.get(key)
-                matched_prefix &= field is not None and _string_value(frontmatter.get(field)) == value.strip()
+                stored = _string_value(frontmatter.get(field)) if field else None
+                if stored is not None and stored != value.strip():
+                    return end
+                duplicate_prefix &= stored is not None
             elif not setext:
                 end = i + 1
         if setext:
             break
-        if frontmatter is not None and matched_prefix:
+        if duplicate_prefix:
             end = stop
-    return ("\n".join(lines[end:]), True) if end else (body, False)
+    return end
 
 
 def _strip_capture_noise(body: str) -> tuple[str, list[str]]:

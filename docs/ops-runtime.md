@@ -355,7 +355,9 @@ retain literal tags. Embedded Markdown references resolve using the label spelli
 in the capture. HTML character references supply display text after link recognition.
 Lead selection and normalization stop removing transport headers at the
 `Markdown Content:` delimiter. For captures with frontmatter and no delimiter, only standalone
-paragraphs duplicating that metadata count as transport headers.
+paragraphs duplicating that metadata count as transport headers. A differing
+header value ends the prefix. Lines inside multi-line inline code remain part of
+the article even when they spell `Markdown Content:`.
 Unrecognized notices may still
 qualify as prose. Stored Markdown retains the original wording.
 

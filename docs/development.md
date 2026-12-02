@@ -268,14 +268,19 @@ later hooks. Distributed workers must agree on the collected files and plugin fi
 Launcher checks use the collection timeout and bind startup-hook arguments
 after parsing and the repository's `LLMWIKI_HYPOTHESIS_MAX_EXAMPLES` setting.
 The launcher fingerprint also includes an explicit `PYTHONHASHSEED` when Python honors it.
-The controller and each worker fingerprint changes to parsed options and registered
-ini settings before and after collection. This covers settings modified in place,
+The controller and each worker fingerprint the effective initial options and ini
+settings, including defaults supplied by plugins. Explicit selectors and reporting
+paths remain independently verifiable across subset runs. The observer also captures
+changes before and after collection. This covers settings modified in place,
 including required fixtures and doctest flags. An opaque plugin setting requires a
 fresh run and makes the result ineligible for reuse. A hook that rewrites discovery
 targets or filters limits the report to the resulting subset.
 For distributed runs the launcher starts the configured xdist workers, reads
 their runtime inputs, and shuts them down without collecting or executing test
 items. The reported Python version and optimization level describe the workers.
+The autoload environment value and CLI flag describe the controller. The report
+certifies disabled plugin autoload only when it was disabled on the controller
+and every worker. A controller/worker disagreement is reported as `custom`.
 The real test controller and workers also report their launcher inputs. A mismatch
 with the independent observation prevents publication of the report.
 Reuse requires a complete, consistent set of worker observations from the local
@@ -297,7 +302,8 @@ execution and verifies that the selected tests retain their relative order in th
 parent collection. A reordered subset needs its own execution. Collection uses
 a private copy of the pytest cache, including dangling plugin links. The actual
 run owns JUnit, log files, Pastebin submissions and third-party result reporting.
-Independent collection suppresses the JUnit writer even when a hook sets its output path.
+Independent collection suppresses the JUnit writer and routes pytest file logging
+to the null device, including paths set by configuration and session hooks.
 Independent probes check each `pytest_configure` and `pytest_sessionstart` hook
 before dispatch, including configuration hooks registered during collection.
 Pytest, xdist and the Hypothesis plugin have supported startup paths. A custom

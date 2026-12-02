@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 import pytest
+from _pytest import logging as pytest_logging
 from _pytest.junitxml import mangle_test_address
 from _pytest.main import wrap_session
 
@@ -226,7 +227,7 @@ def _runtime_inputs(config: pytest.Config) -> dict[str, Any]:
             configured_after = args[index + len(invocation):]
             break
     option = getattr(config.known_args_namespace, "disable_plugin_autoload", False)
-    disabled = bool(os.getenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD") or option)
+    autoload_env = os.getenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "")
     config_file = config.inipath
     # A selector path can cause pytest to discover a different config file.
     config_digest = hashlib.sha256(config_file.read_bytes()).hexdigest() if config_file else None
@@ -235,20 +236,28 @@ def _runtime_inputs(config: pytest.Config) -> dict[str, Any]:
     # execnet starts a separate Python command. Bind the worker's actual
     # interpreter options, including flags supplied by an executable wrapper.
     worker_argv = sys.orig_argv[1:] if hasattr(config, "workerinput") else []
-    settings = [tuple(sys.flags), sys.dont_write_bytecode, sys._xoptions, worker_argv, sys.warnoptions,
+    # Selection, output paths and verbosity can differ between a full run, its
+    # manifest and a derived subset. xdist also assigns a private worker basetemp.
+    # Other initial values, including plugin defaults, can determine test outcomes.
+    parsed = _collection_settings(config)
+    for key in ("args", "option.file_or_dir", "option.keyword", "option.markexpr", "option.deselect",
+                "option.ignore", "option.ignore_glob", "option.collectonly", "option.xmlpath",
+                "option.quiet", "option.verbose", "option.basetemp", "option.debug"):
+        parsed.pop(key, None)
+    settings = [parsed, tuple(sys.flags), sys.dont_write_bytecode, sys._xoptions, worker_argv, sys.warnoptions,
                 None if sys.flags.ignore_environment else os.getenv("PYTHONHASHSEED") or "random",
                 configured_before, configured_after, os.getenv("PYTEST_ADDOPTS", ""), os.getenv("PYTEST_PLUGINS", ""),
                 config_digest, _path_identity(config_file, invocation_dir) if config_file else None,
-                _path_identity(config.rootpath, invocation_dir), options.plugins,
-                plugins, _argument_file_inputs(args), getattr(options, "numprocesses", None),
-                getattr(options, "tx", None), os.getenv("LLMWIKI_HYPOTHESIS_MAX_EXAMPLES")]
+                _path_identity(config.rootpath, invocation_dir),
+                plugins, _argument_file_inputs(args), os.getenv("LLMWIKI_HYPOTHESIS_MAX_EXAMPLES")]
     return {
         "python_version": platform.python_version(),
         "pytest_version": pytest.__version__,
         "optimize": sys.flags.optimize,
-        "autoload_disabled": disabled,
+        "autoload_disabled": bool(autoload_env or option),
+        "autoload_env": autoload_env,
         "disable_autoload_option": option,
-        "options_digest": hashlib.sha256(json.dumps(settings).encode()).hexdigest(),
+        "options_digest": hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest(),
         "cache_dependent_selection": any(getattr(options, key, False)
                                       for key in ("lf", "failedfirst", "newfirst", "stepwise", "stepwise_skip", "stepwise_reset")),
         "selectors": options.file_or_dir,
@@ -292,6 +301,19 @@ def _check_probe_startup(name: str, methods: Sequence[HookImpl]) -> None:
         _block_probe(f"independent collection cannot replay an unverified {name} hook")
 
 
+class _ProbeLoggingPlugin(pytest_logging.LoggingPlugin):
+    """Keep pytest logging available to collection without touching run-owned files."""
+
+    def __init__(self, config: pytest.Config) -> None:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(config.option, "log_file", os.devnull)
+            super().__init__(config)
+
+    def set_log_path(self, fname: str) -> None:
+        # A later hook can redirect the handler after construction.
+        pass
+
+
 def _isolate_outputs(config: pytest.Config) -> None:
     # Keep collection hooks and their registration intact. Only the execution
     # owns result reporting. Filter at dispatch so late plugins, specname aliases
@@ -317,7 +339,9 @@ def _isolate_outputs(config: pytest.Config) -> None:
         return dispatch(name, methods, kwargs, firstresult)
 
     manager._inner_hookexec = probe_dispatch
-    config.option.log_file = os.devnull
+    patch = pytest.MonkeyPatch()
+    patch.setattr(pytest_logging, "LoggingPlugin", _ProbeLoggingPlugin)
+    config.add_cleanup(patch.undo)
     private = Path(__file__).parent / str(os.getpid())
     private.mkdir(exist_ok=True)
     config.option.basetemp = str(private / "basetemp")
@@ -341,9 +365,13 @@ def _collection_settings(config: pytest.Config) -> dict[str, str]:
     snapshot._inicache = config._inicache.copy()
     values = {"args": config.args, "known.pythonwarnings": config.known_args_namespace.pythonwarnings}
     values.update((f"option.{key}", value) for key, value in vars(config.option).items())
+    def path_value(value: os.PathLike[str]) -> dict[str, str]:
+        path = Path(value)
+        return {"absolute_path" if path.is_absolute() else "relative_path": _path_identity(path, config.invocation_params.dir)}
+
     try:
         values.update((f"ini.{key}", snapshot.getini(key)) for key in config._parser._inidict)
-        return {key: json.dumps(value, sort_keys=True, default=os.fspath) for key, value in values.items()}
+        return {key: json.dumps(value, sort_keys=True, default=path_value) for key, value in values.items()}
     except (ValueError, TypeError, pytest.UsageError):
         # A plugin may declare an opaque default or an unused invalid option.
         # Execution can still report its actual outcome.
