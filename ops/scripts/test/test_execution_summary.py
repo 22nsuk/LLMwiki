@@ -68,6 +68,7 @@ from ops.scripts.test.test_execution_command_runtime import (
     probe_collected_inputs,
     pytest_launcher,
     pytest_selection_identity,
+    recorded_collection_fingerprints,
     recorded_toolchain_fingerprint,
     semantic_command,
     semantic_command_text as _semantic_command_text,
@@ -82,6 +83,7 @@ from ops.scripts.test.test_execution_derivation_runtime import (
     parse_junit_testcases,
     rebind_collection_manifest_reference,
     subset_summary_parity,
+    summary_junit_prefix,
     validate_collection_manifest_payload,
     validate_collection_manifest_schema,
     validate_full_suite_evidence_bindings,
@@ -202,7 +204,7 @@ class TestExecutionReportRequest:
 class TestExecutionObservations:
     counts: dict[str, int]
     target_paths: list[str]
-    collection_order: str | None
+    collection_fingerprints: dict[str, str]
     probe_blocker: str
     test_target_fingerprints: list[dict[str, str]]
     deselected_tests: list[dict[str, Any]]
@@ -241,14 +243,14 @@ def _target_fingerprints(vault: Path, files: dict[str, str]) -> list[dict[str, s
 
 def execution_environment_and_targets(
     vault: Path, command: list[str], *, timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS, collect_inputs: bool = True,
-) -> tuple[dict[str, Any], list[dict[str, str]], str | None]:
+) -> tuple[dict[str, Any], list[dict[str, str]], dict[str, str]]:
     environment, collected = observe_execution_inputs(vault, command, timeout_seconds=timeout_seconds, collect_inputs=collect_inputs)
     if collected is not None:
-        return environment, _target_fingerprints(vault, collected.files), ordered_nodeid_digest(collected.nodeids)
+        return environment, _target_fingerprints(vault, collected.files), collected.fingerprints
     # An unavailable collection cannot authenticate a pass. Keep literal files for diagnostics.
     paths = (vault / selector.split("::", 1)[0] for selector in _pytest_selector_args(command))
     files = {str(path): _sha256_file(path) for path in paths if path.is_file()}
-    return environment, _target_fingerprints(vault, files), None
+    return environment, _target_fingerprints(vault, files), {}
 
 
 def resolve_pytest_target_paths(vault: Path, command: list[str]) -> list[str]:
@@ -357,6 +359,8 @@ def collect_pytest_nodeid_digest(
         "duration_ms": elapsed_ms,
         "local_corpus_policy": policy_inputs["local_corpus_policy"],
     }
+    if skip_digest := collected.skip_marks_sha256:
+        digest["skip_marks_sha256"] = skip_digest
     if plugin_digest := collected.plugins_digest:
         digest["collection_plugins_digest"] = plugin_digest
     if collection_manifest_out:
@@ -374,6 +378,7 @@ def collect_pytest_nodeid_digest(
             selection_identity=pytest_selection_identity(command),
             test_target_fingerprints=targets,
             nodeids=nodeids,
+            skip_marked=collected.skip_marked,
             selection_kind=(
                 "selector_subset"
                 if environment["configured_selection"] or not _suite_coverage(suite="full", command=command)["represents_full_suite"]
@@ -498,14 +503,14 @@ def _test_execution_observations(
     if request.executed_inputs is None:
         if request.result.returncode and pytest_launcher(request.command):
             probe_blocker = "pytest terminated without a final collection observation"
-        execution_environment, test_target_fingerprints, collection_order = execution_environment_and_targets(
+        execution_environment, test_target_fingerprints, collection_fingerprints = execution_environment_and_targets(
             vault, request.command, timeout_seconds=request.collect_timeout_seconds, collect_inputs=request.result.returncode == 0,
         )
     else:
         execution_environment = build_execution_environment(vault, request.command, timeout_seconds=request.collect_timeout_seconds)
         request.executed_inputs.bind_environment(execution_environment)
         test_target_fingerprints = _target_fingerprints(vault, request.executed_inputs.files)
-        collection_order = ordered_nodeid_digest(request.executed_inputs.nodeids)
+        collection_fingerprints = request.executed_inputs.fingerprints
         changes = request.executed_inputs.configuration_changes or {}
         probe_blocker = changes.get("unverifiable") or changes.get("worker_unverifiable", "")
         if (not probe_blocker and request.result.returncode == 0 and execution_environment["pytest_options_sha256"]
@@ -568,8 +573,11 @@ def _test_execution_observations(
                 except (OSError, ValueError) as exc:
                     nodeid_outcome_consistency.update(status="fail", reason=str(exc))
                     break
+    if (nodeid_outcome_consistency["status"] == "pass"
+            and collect_nodeid_digest.get("skip_marks_sha256") != collection_fingerprints.get("pytest_skip_marks")):
+        nodeid_outcome_consistency.update(status="fail", reason="collected pytest skip marks differ from execution")
     expected_order = collect_nodeid_digest.get("ordered_nodeids_sha256")
-    if expected_order and nodeid_outcome_consistency["status"] == "pass" and expected_order != collection_order:
+    if expected_order and nodeid_outcome_consistency["status"] == "pass" and expected_order != collection_fingerprints.get("pytest_nodeids"):
         nodeid_outcome_consistency.update(status="fail", reason="executed pytest node ID order differs from collection")
     if (request.executed_inputs is not None and nodeid_outcome_consistency["status"] == "pass"
             and request.executed_inputs.nodeids_sha256 != collect_nodeid_digest.get("sha256")):
@@ -584,7 +592,7 @@ def _test_execution_observations(
     return TestExecutionObservations(
         counts=counts,
         target_paths=target_paths,
-        collection_order=collection_order,
+        collection_fingerprints=collection_fingerprints,
         probe_blocker=probe_blocker,
         test_target_fingerprints=test_target_fingerprints,
         deselected_tests=deselected_tests,
@@ -676,8 +684,7 @@ def _render_test_execution_summary(inputs: TestExecutionRenderInputs) -> dict[st
         file_inputs=_test_execution_file_inputs(request),
         path_group_inputs={"test_targets": observations.target_paths} if observations.target_paths else None,
     )
-    if observations.collection_order:
-        envelope["input_fingerprints"]["pytest_nodeids"] = observations.collection_order
+    envelope["input_fingerprints"].update(observations.collection_fingerprints)
     envelope["input_fingerprints"]["local_corpus_policy"] = _test_policy_dependency(
         vault, envelope["input_fingerprints"], observations.collect_nodeid_digest,
     )
@@ -860,7 +867,7 @@ def reuse_currentness_diagnostics(
         generated_at=generated_at,
         policy_payload=_load_deselection_policy_payload(vault, deselection_policy_path),
     )
-    current_execution_environment, current_target_fingerprints, current_nodeids = execution_environment_and_targets(
+    current_execution_environment, current_target_fingerprints, collection_fingerprints = execution_environment_and_targets(
         vault, command, timeout_seconds=collect_timeout_seconds,
     )
     return reuse_currentness_diagnostics_from_state(
@@ -874,7 +881,7 @@ def reuse_currentness_diagnostics(
             cache_dependent_selection=current_execution_environment["cache_dependent_selection"],
             current_display_command=_display_command(vault, command),
             current_target_fingerprints=current_target_fingerprints,
-            current_nodeids_sha256=current_nodeids,
+            current_collection_fingerprints=collection_fingerprints,
             current_deselected_tests=current_deselected_tests,
             current_deselection_lifecycle=current_lifecycle,
             collect_nodeids=collect_nodeids,
@@ -985,8 +992,8 @@ def build_reused_report(
         raise ValueError("reused summary pytest launcher fingerprint mismatch")
     if report["test_target_fingerprints"] != existing["test_target_fingerprints"]:
         raise ValueError("reused summary pytest target fingerprint mismatch")
-    if report["input_fingerprints"].get("pytest_nodeids") != existing["input_fingerprints"].get("pytest_nodeids"):
-        raise ValueError("reused summary pytest node IDs changed")
+    if recorded_collection_fingerprints(report) != recorded_collection_fingerprints(existing):
+        raise ValueError("reused summary pytest node IDs or skip marks changed")
     dependency = merge_local_corpus_policy_dependencies(vault, [report, existing])
     if dependency == UNKNOWN_LOCAL_CORPUS_POLICY:
         raise ValueError("reused summary local corpus policy drift or missing binding")
@@ -1311,7 +1318,7 @@ def _run_derived_subset_cli(vault: Path, args: argparse.Namespace) -> int:
             junit_path = vault / junit_path
         junit_evidence = parse_junit_testcases(
             junit_path.read_bytes(), expected_nodeids=full_manifest["nodeids"],
-            junit_prefix=full_summary["execution_environment"].get("junit_prefix", ""),
+            junit_prefix=summary_junit_prefix(full_summary),
             legacy_bracket_paths=full_summary["execution_environment"].get("junit_legacy_bracket_paths", False),
         )
         report = derive_subset_summary(
@@ -1387,6 +1394,7 @@ def _evidence_artifacts_for_args(
     vault: Path,
     args: argparse.Namespace,
     result: TimedProcessResult,
+    executed_inputs: CollectedInputs | None,
 ) -> list[dict[str, Any]]:
     evidence_artifacts: list[dict[str, Any]] = []
     counts = parse_pytest_counts(result.stdout, result.stderr)
@@ -1398,6 +1406,7 @@ def _evidence_artifacts_for_args(
                 vault,
                 args.junit_xml_path,
                 counts=counts,
+                writer_prefix=executed_inputs.junit_writer_prefix if executed_inputs else None,
             )
         )
     if args.failed_nodeids_out:
@@ -1458,6 +1467,8 @@ def _executed_report_for_args(
     if manifest is not None:
         if manifest.get("toolchain_fingerprint") != _toolchain_fingerprint(initial_environment):
             raise ValueError("collection pytest launcher fingerprint mismatch; regenerate the collection manifest")
+        if initial_inputs is not None and initial_inputs.skip_marks_sha256 != manifest.get("skip_marks_sha256"):
+            raise ValueError("pytest skip marks changed; regenerate the collection manifest")
         expected_targets = manifest.get("test_targets_sha256")
         if expected_targets and (
             initial_inputs is None or canonical_json_sha256(_target_fingerprints(vault, initial_inputs.files)) != expected_targets
@@ -1498,7 +1509,7 @@ def _executed_report_for_args(
             command=args.command, result=result, duration_ms=elapsed_ms, suite=args.suite,
             executed_inputs=executed_inputs,
             policy_path=args.policy, collect_nodeids=args.collect_nodeids, collect_nodeid_digest=collect_nodeid_digest,
-            evidence_artifacts=[] if interrupted else _evidence_artifacts_for_args(vault, args, result),
+            evidence_artifacts=[] if interrupted else _evidence_artifacts_for_args(vault, args, result, executed_inputs),
             collect_timeout_seconds=args.collect_timeout_seconds, deselection_policy_path=args.deselection_policy,
         ),
     )

@@ -403,6 +403,54 @@ def test_probe_preserves_finalizer_result(tmp_path: Path, monkeypatch: pytest.Mo
             assert (tmp_path / "tmp" / process).read_text() == "passed"
 
 
+def test_unverified_cmdline_wrapper_only_runs_for_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "tmp").mkdir(exist_ok=True)
+    (tmp_path / "test_sample.py").write_text("def test_ok(): pass\n")
+    (tmp_path / "conftest.py").write_text(
+        "import pytest\nfrom pathlib import Path\noutcomes = []\n"
+        "def pytest_runtest_logreport(report):\n"
+        "    if report.when == 'call': outcomes.append(report.outcome)\n"
+        "@pytest.hookimpl(wrapper=True)\ndef pytest_cmdline_main():\n"
+        "    result = yield\n    Path('tmp/result').write_text(' '.join(outcomes))\n    return result\n"
+    )
+    run = ["--vault", str(tmp_path), "--out", "tmp/run.json"]
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    assert summary_main([*run, *cmd]) == 0
+    assert (tmp_path / "tmp/result").read_text() == "passed"
+    assert summary_main([*run, "--reuse-only", *cmd]) == 1
+    assert (tmp_path / "tmp/result").read_text() == "passed"
+
+
+def test_skipif_change_invalidates_execution_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    tools_dir = tmp_path / "tmp/bin"
+    tools_dir.mkdir(parents=True)
+    tool = tools_dir / "optional-test-tool.cmd"
+    monkeypatch.setenv("PATH", str(tools_dir) + os.pathsep + os.environ["PATH"])
+    (tmp_path / "test_example.py").write_text(
+        "import shutil, pytest\ndef test_ok(): pass\n"
+        "@pytest.mark.skipif(shutil.which('optional-test-tool.cmd') is None, reason='optional dependency')\n"
+        "def test_optional(): assert False\n"
+    )
+    common = ["--vault", str(tmp_path), "--suite", "unit"]
+    command = ["--", sys.executable, "-m", "pytest", "-p", "xdist.plugin", "-n1"]
+    run = [*common, "--out", "tmp/run.json"]
+    aggregate = [*common, "--out", "tmp/aggregate.json"]
+    assert summary_main([*run, *command]) == 0
+    assert summary_main([*aggregate, "--aggregate-from", "tmp/run.json", *command]) == 0
+    for expected in (0, 1):
+        if expected:
+            tool.touch()
+            tool.chmod(0o755)
+        assert summary_main([*run, "--reuse-only", *command]) == expected
+        assert summary_main([*aggregate, "--aggregate", "--reuse-only", *command]) == expected
+    assert summary_main([*run, *command]) == 1
+    assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
+
+
 def test_configured_result_files_belong_to_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
@@ -410,9 +458,11 @@ def test_configured_result_files_belong_to_execution(tmp_path: Path, monkeypatch
         "import pytest\n@pytest.hookimpl(tryfirst=True)\n"
         "def pytest_configure(config):\n"
         "    config.option.xmlpath = 'tmp/results.xml'\n"
+        "    config.option.junitprefix = 'project'\n"
         "    config.option.log_file = 'tmp/test.log'\n"
         "pytest_configure.llmwiki_probe_safe = True\n"
         "def pytest_sessionstart(session):\n"
+        "    session.config.option.junitprefix = 'after-writer-construction'\n"
         "    session.config.pluginmanager.get_plugin('logging-plugin').set_log_path('tmp/test.log')\n"
         "pytest_sessionstart.llmwiki_probe_safe = True\n"
     )
@@ -431,6 +481,9 @@ def test_configured_result_files_belong_to_execution(tmp_path: Path, monkeypatch
     run = [*args, "--collection-manifest", "tmp/manifest.json", "--out", "tmp/run.json", "--junit-xml-path", "tmp/results.xml"]
     assert summary_main([*run, *cmd]) == 0
     assert [case.get("name") for case in ET.parse(xml).iter("testcase")] == ["test_ok"]
+    assert next(ET.parse(xml).iter("testcase")).get("classname") == "project.test_sample"
+    assert summary_main(["--vault", str(tmp_path), "--validate-full-suite-sidecars", "--full-summary", "tmp/run.json",
+                         "--full-collection-manifest", "tmp/manifest.json", "--junit-xml-path", str(xml)]) == 0
     completed = xml.read_bytes()
     completed_log = log.read_bytes()
     assert b"execution evidence" in completed_log
@@ -687,19 +740,21 @@ def test_opaque_plugin_setting_allows_execution_but_prevents_reuse(tmp_path: Pat
 
 
 @pytest.mark.parametrize("workers", [0, 1], ids=["serial", "xdist"])
-@pytest.mark.parametrize("hook", ["configure", "ignore_collect"])
+@pytest.mark.parametrize("hook", ["configure", "ignore_collect", "deselected"])
 def test_configured_targets_cannot_certify_full_suite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int, hook: str) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     (tmp_path / "test_green.py").write_text("def test_green(): pass\n")
     (tmp_path / "test_red.py").write_text("def test_red(): assert False\n")
     monkeypatch.setenv("QUICK_TESTS", "1")
-    (tmp_path / "conftest.py").write_text(
-        "def pytest_configure(config): config.args[:] = ['test_green.py']\npytest_configure.llmwiki_probe_safe = True\n"
-        if hook == "configure" else
-        "import os\ndef pytest_ignore_collect(collection_path):\n"
-        "    if os.getenv('QUICK_TESTS') and collection_path.name == 'test_red.py': return True\n"
-    )
+    hooks = {
+        "configure": "def pytest_configure(config): config.args[:] = ['test_green.py']\npytest_configure.llmwiki_probe_safe = True\n",
+        "deselected": "import os\ndef pytest_collection_modifyitems(config, items):\n"
+                      "    if os.getenv('QUICK_TESTS'): config.hook.pytest_deselected(items=[items.pop()])\n",
+        "ignore_collect": "import os\ndef pytest_ignore_collect(collection_path):\n"
+                          "    if os.getenv('QUICK_TESTS') and collection_path.name == 'test_red.py': return True\n",
+    }
+    (tmp_path / "conftest.py").write_text(hooks[hook])
     cmd = ["--", sys.executable, "-m", "pytest"]
     if workers:
         cmd.extend(["-p", "xdist.plugin", "-n1"])
@@ -714,7 +769,7 @@ def test_configured_targets_cannot_certify_full_suite(tmp_path: Path, monkeypatc
     assert not report["represents_full_suite"]
     assert summary_main(["--vault", str(tmp_path), "--validate-full-suite-sidecars", "--full-summary", run,
                          "--full-collection-manifest", ids, "--junit-xml-path", xml]) == 1
-    if hook == "ignore_collect":
+    if hook != "configure":
         monkeypatch.delenv("QUICK_TESTS")
         assert summary_main([*args, "--collection-only", "--out", ids, *cmd]) == 0
         assert json.loads((tmp_path / ids).read_bytes())["selection_kind"] == "full_suite"
@@ -1915,8 +1970,8 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, producer: str)
         env["plugin_autoload_policy"].pop("disable_autoload_option")
         legacy = f"{versions}|{plugin}"
     else:
-        # The preceding writer could certify tests excluded by collection hooks.
-        legacy = (f"pytest-launcher-v22|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
+        # The preceding writer did not bind conditional skip marks.
+        legacy = (f"pytest-launcher-v23|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
                   f"|pytest_options={env['pytest_options_sha256']}|{plugin}"
                   f"|legacy_bracket_paths={env['junit_legacy_bracket_paths']}|junit_prefix={env['junit_prefix']}")
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]

@@ -424,9 +424,16 @@ def _strip_capture_noise(body: str) -> tuple[str, list[str]]:
     return "\n".join(line for i, line in enumerate(lines) if i not in removed), classes
 
 
-def _cleanup_body(document: RawMarkdownDocument) -> tuple[str, list[str]]:
+def _cleanup_body(document: RawMarkdownDocument, metadata: dict[str, Any] | None = None) -> tuple[str, list[str]]:
     updated, removed_transport = strip_transport_headers(document.body, frontmatter=document.frontmatter if document.frontmatter_present else None)
     updated, removed_noise_classes = _strip_capture_noise(updated)
+    # Keep one explicit boundary when removing it would make the next write
+    # interpret article text as a second transport header.
+    if updated.lstrip().startswith(TRANSPORT_HEADER_PREFIXES) and strip_transport_headers(
+        updated, frontmatter=metadata if metadata is not None else _build_normalized_metadata(document),
+    )[1]:
+        updated = "Markdown Content:\n\n" + updated.lstrip("\n")
+        removed_transport = removed_transport and not document.body.lstrip("\n").startswith("Markdown Content:\n")
     if removed_transport:
         removed_noise_classes.insert(0, "transport_header")
 
@@ -519,7 +526,7 @@ def _quality_report(
 def normalize_raw_markdown_file(vault: Path, path: Path) -> RawMarkdownNormalizationResult:
     document = load_raw_markdown_document(path)
     metadata = _build_normalized_metadata(document)
-    cleaned_body, removed_noise_classes = _cleanup_body(document)
+    cleaned_body, removed_noise_classes = _cleanup_body(document, metadata)
     quality = _quality_report(vault, document, cleaned_body, removed_noise_classes)
 
     manual_review_reasons: list[str] = []

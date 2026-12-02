@@ -22,7 +22,7 @@ from urllib.request import url2pathname
 
 import pytest
 from _pytest import logging as pytest_logging
-from _pytest.junitxml import mangle_test_address
+from _pytest.junitxml import mangle_test_address, xml_key
 from _pytest.main import pytest_ignore_collect as _default_ignore, wrap_session
 
 if TYPE_CHECKING:
@@ -326,15 +326,15 @@ class _ProbeLoggingPlugin(pytest_logging.LoggingPlugin):
         pass
 
 
-def _isolate_outputs(config: pytest.Config) -> None:
+def _install_probe_dispatch(manager: pytest.PytestPluginManager) -> None:
     # Keep collection hooks and their registration intact. Only the execution
     # owns result reporting. Filter at dispatch so late plugins, specname aliases
     # and wrappers follow the same rule. execnet loads xdist.remote as __channelexec__.
-    manager = config.pluginmanager
-    _check_probe_startup("pytest_configure", manager.hook.pytest_configure.get_hookimpls())
     dispatch = manager._inner_hookexec
 
     def probe_dispatch(name: str, methods: Sequence[HookImpl], kwargs: Mapping[str, object], firstresult: bool) -> Any:
+        if name == "pytest_cmdline_main":
+            _check_probe_startup(name, methods)
         if name in {"pytest_configure", "pytest_terminal_summary", "pytest_unconfigure"}:
             # A configure hook can enable either writer after CLI parsing.
             # Keep the options visible and isolate the writers themselves.
@@ -351,6 +351,10 @@ def _isolate_outputs(config: pytest.Config) -> None:
         return dispatch(name, methods, kwargs, firstresult)
 
     manager._inner_hookexec = probe_dispatch
+
+
+def _isolate_outputs(config: pytest.Config) -> None:
+    _check_probe_startup("pytest_configure", config.hook.pytest_configure.get_hookimpls())
     patch = pytest.MonkeyPatch()
     patch.setattr(pytest_logging, "LoggingPlugin", _ProbeLoggingPlugin)
     config.add_cleanup(patch.undo)
@@ -417,6 +421,7 @@ _parsed_settings = pytest.StashKey[dict[str, str]]()
 _applied_settings = pytest.StashKey[dict[str, str]]()
 _worker_settings = pytest.StashKey[dict[str, str]]()
 _collection_digest = pytest.StashKey[str]()
+_skip_marked = pytest.StashKey[list[str]]()
 _target_files = pytest.StashKey[dict[str, str]]()
 _collected_ids = pytest.StashKey[list[str]]()
 _release_conftests = pytest.StashKey[dict[str, str]]()
@@ -437,6 +442,9 @@ def pytest_testnodedown(node: WorkerController, error: object) -> None:
         settings = node.workeroutput["configuration_changes"]
         if settings != node.config.stash.setdefault(_worker_settings, settings):
             raise pytest.UsageError("workers applied different pytest configuration during collection")
+        skipped = node.workeroutput["skip_marked"]
+        if skipped != node.config.stash.setdefault(_skip_marked, skipped):
+            raise pytest.UsageError("workers collected different skip marks")
         digest = node.workeroutput["collection_plugins_digest"]
         targets = node.workeroutput["evidence_target_files"]
         if targets != node.config.stash.setdefault(_target_files, targets):
@@ -481,6 +489,8 @@ def pytest_collection(session: pytest.Session) -> Iterator[None]:
     dispatch = manager._inner_hookexec
 
     def observe(name: str, methods: Sequence[HookImpl], kwargs: Mapping[str, Any], firstresult: bool) -> Any:
+        if name == "pytest_deselected" and kwargs["items"]:
+            changes["deselected"] = "true"
         result = dispatch(name, methods, kwargs, firstresult)
         # Observe the decision after all wrappers, including path-scoped conftests.
         # Pytest's normal exclusions (e.g. virtualenvs) still allow a full suite.
@@ -500,9 +510,40 @@ def pytest_collection(session: pytest.Session) -> Iterator[None]:
         controller_plugins = _collection_plugins_digest(config)
         if controller_plugins:
             changes["controller_plugins"] = controller_plugins
+    else:
+        skipped = []
+        for item in session.items:
+            marked = _collection_skip(item)
+            if marked is None:
+                reason = "cannot independently evaluate a deferred skipif condition"
+                if _MODE != "execution":
+                    _block_probe(reason)
+                changes["unverifiable"] = reason
+            elif marked:
+                skipped.append(item.nodeid)
+        config.stash[_skip_marked] = skipped
+        if hasattr(config, "workerinput"):
+            config.workeroutput["skip_marked"] = skipped
     config.stash[_applied_settings] = changes
     if hasattr(config, "workerinput"):
         config.workeroutput["configuration_changes"] = changes
+
+
+def _collection_skip(item: pytest.Item) -> bool | None:
+    # Boolean skipif expressions have already run during module import. String
+    # expressions and custom truth tests belong to setup and may have effects.
+    if item.get_closest_marker("skip") is not None:
+        return True
+    for mark in item.iter_markers("skipif"):
+        conditions = (mark.kwargs["condition"],) if "condition" in mark.kwargs else mark.args
+        if not conditions:
+            return True
+        for condition in conditions:
+            if type(condition) not in (bool, int, float, type(None)):
+                return None
+            if condition:
+                return True
+    return False
 
 
 def _collection_plugins_digest(config: pytest.Config) -> str:
@@ -569,7 +610,9 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
         runtime = config.stash.get(_execution_runtime, {})
         if runtime:
             runtime["workers"] = config.stash[_worker_inputs]
-        _write_observation(runtime=runtime, configuration_changes=settings, nodeids=config.stash[_collected_ids], collection_plugins_digest=digest,
+        writer = config.stash.get(xml_key, None)
+        _write_observation(skip_marked=config.stash[_skip_marked], junit_writer_prefix=(writer.prefix or "") if writer else None,
+                           runtime=runtime, configuration_changes=settings, nodeids=config.stash[_collected_ids], collection_plugins_digest=digest,
                            target_files=config.stash[_target_files])
 
 
@@ -587,7 +630,13 @@ def pytest_load_initial_conftests(early_config: pytest.Config, args: list[str]) 
 def pytest_addhooks(pluginmanager: pytest.PytestPluginManager) -> None:
     # The real run records collection inputs and keeps pytest's command,
     # scheduler, output files and test protocol under their usual owners.
-    pluginmanager.register(_ExecutionHooks() if _MODE == "execution" else _ProbeHooks())
+    if _MODE == "execution":
+        pluginmanager.register(_ExecutionHooks())
+        return
+    # Install before cmdline_main is dispatched, including on xdist workers.
+    # A wrapper is already active by the time any regular implementation runs.
+    _install_probe_dispatch(pluginmanager)
+    pluginmanager.register(_ProbeHooks())
 
 
 class _ExecutionHooks:

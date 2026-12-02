@@ -31,6 +31,7 @@ from ops.scripts.core.source_tree_fingerprint_runtime import (
 )
 from ops.scripts.test.test_execution_command_runtime import (
     ordered_nodeid_digest,
+    recorded_collection_fingerprints,
     recorded_toolchain_fingerprint,
 )
 from ops.scripts.test.test_execution_evidence_runtime import (
@@ -99,6 +100,7 @@ def build_collection_manifest(
     toolchain_fingerprint: str,
     nodeids: Sequence[str],
     selection_kind: str,
+    skip_marked: Sequence[str] = (),
     selection_identity: str | None = None,
     test_target_fingerprints: list[dict[str, str]] | None = None,
     deselected_tests: list[dict[str, Any]],
@@ -134,6 +136,7 @@ def build_collection_manifest(
                 **({"pytest_selection": selection_identity} if selection_identity is not None else {}),
                 "semantic_command": semantic_command,
                 "nodeids": "\n".join(sorted(ordered)),
+                **({"pytest_skip_marks": "".join(f"{item}\n" for item in skip_marked)} if skip_marked else {}),
                 "pytest_nodeids": "".join(f"{item}\n" for item in ordered),
                 "deselected_tests": json.dumps(
                     deselected_tests, sort_keys=True, separators=(",", ":")
@@ -152,6 +155,7 @@ def build_collection_manifest(
         "nodeid_count": len(ordered),
         "nodeids_sha256": nodeids_sha256(ordered),
         "nodeids": ordered,
+        **({"skip_marked": list(skip_marked)} if skip_marked else {}),
         "deselected_tests": deepcopy(deselected_tests),
         "deselection_lifecycle": deepcopy(deselection_lifecycle),
     }
@@ -169,6 +173,7 @@ def _collection_manifest_identity(
         "manifest_schema": COLLECTION_MANIFEST_SCHEMA_PATH,
         "manifest_nodeids_sha256": str(manifest["nodeids_sha256"]),
         "ordered_nodeids_sha256": ordered_nodeid_digest(manifest["nodeids"]),
+        **({"skip_marks_sha256": ordered_nodeid_digest(manifest["skip_marked"])} if manifest.get("skip_marked") else {}),
         "source_tree_fingerprint": str(manifest["source_tree_fingerprint"]),
         "source_revision": str(manifest["source_revision"]),
         "local_corpus_policy": merge_local_corpus_policy_dependencies(vault, [manifest]),
@@ -264,6 +269,10 @@ def _junit_summary_identity(summary: dict[str, Any]) -> dict[str, Any]:
     return matches[0]
 
 
+def summary_junit_prefix(summary: dict[str, Any]) -> str:
+    return str(_junit_summary_identity(summary).get("junit_prefix", summary["execution_environment"].get("junit_prefix", "")))
+
+
 def _target_pairs(payload: dict[str, Any]) -> set[tuple[str, str]]:
     return {(item["path"], item["sha256"]) for item in payload.get("test_target_fingerprints", [])}
 
@@ -297,6 +306,8 @@ def validate_summary_collection_digest(
     order = ordered_nodeid_digest(collection["nodeids"])
     if order != summary.get("input_fingerprints", {}).get("pytest_nodeids") or order != digest.get("ordered_nodeids_sha256", order):
         raise ValueError("full collection order differs from parent execution; regenerate the full evidence")
+    if summary.get("input_fingerprints", {}).get("pytest_skip_marks") != collection.get("input_fingerprints", {}).get("pytest_skip_marks"):
+        raise ValueError("full collection skip marks differ from parent execution")
     if digest.get("status") != "collected":
         raise ValueError("full summary collection digest must be collected")
     if digest.get("sha256") != collection.get("nodeids_sha256"):
@@ -342,7 +353,7 @@ def validate_full_suite_evidence_bindings(
     validate_summary_collection_digest(summary, collection, hashlib.sha256(collection_bytes).hexdigest())
     junit_count = _validate_summary_junit_digest(summary, junit_bytes)
     environment = summary["execution_environment"]
-    _match_junit_cases(junit_bytes, collection["nodeids"], environment.get("junit_prefix", ""),
+    _match_junit_cases(junit_bytes, collection["nodeids"], summary_junit_prefix(summary),
                        environment.get("junit_legacy_bracket_paths", False))
     return {
         "collection_count": int(collection["nodeid_count"]),
@@ -358,6 +369,14 @@ def validate_collection_manifest_payload(manifest: dict[str, Any]) -> list[str]:
         return [str(exc)]
     if nodeids != manifest.get("nodeids"):
         blockers.append("collection manifest nodeids are not canonical")
+    skipped = manifest.get("skip_marked", [])
+    if not isinstance(skipped, list) or not all(isinstance(nodeid, str) for nodeid in skipped):
+        return [*blockers, "collection manifest skip marks must be a list of node IDs"]
+    skipped_set = set(skipped)
+    if skipped != [nodeid for nodeid in nodeids if nodeid in skipped_set] or (
+        manifest.get("input_fingerprints", {}).get("pytest_skip_marks") != (ordered_nodeid_digest(skipped) if skipped else None)
+    ):
+        blockers.append("collection manifest skip marks differ from recorded collection")
     recorded_order = manifest.get("input_fingerprints", {}).get("pytest_nodeids")
     if recorded_order is not None and recorded_order != ordered_nodeid_digest(nodeids):
         blockers.append("collection manifest does not preserve its recorded node ID order; regenerate it")
@@ -683,7 +702,7 @@ def verify_execution_nodeids(
     payload = (vault / junit["path"]).read_bytes()
     if hashlib.sha256(payload).hexdigest() != junit.get("sha256"):
         raise ValueError("JUnit file no longer matches its recorded digest")
-    _match_junit_cases(payload, reference[1]["nodeids"], junit_prefix, legacy_bracket_paths)
+    _match_junit_cases(payload, reference[1]["nodeids"], junit.get("junit_prefix", junit_prefix), legacy_bracket_paths)
 
 
 def parse_junit_testcases(
@@ -840,9 +859,9 @@ def _derived_input_fingerprints(
             selected_manifest["semantic_command_sha256"]
         ),
     }
-    for key in ("pytest_selection", "pytest_nodeids"):
-        if value := selected_manifest.get("input_fingerprints", {}).get(key):
-            fingerprints[key] = value
+    fingerprints.update(recorded_collection_fingerprints(selected_manifest))
+    if selection := selected_manifest.get("input_fingerprints", {}).get("pytest_selection"):
+        fingerprints["pytest_selection"] = selection
     # Keep policy binding even without an overlay so its creation invalidates
     # derived evidence through the same freshness checks as direct reports.
     for key in ("policy", "custom_policy_path"):
@@ -1054,6 +1073,13 @@ def derive_subset_summary(
     full_set = set(collection_manifest["nodeids"])
     selected = selected_manifest["nodeids"]
     selected_set = set(selected)
+    parent_skips = [nodeid for nodeid in collection_manifest.get("skip_marked", []) if nodeid in selected_set]
+    if isinstance(selected_nodeids, dict):
+        if selected_manifest.get("skip_marked", []) != parent_skips:
+            raise ValueError("selected collection skip marks differ from parent execution")
+    elif parent_skips:
+        selected_manifest["skip_marked"] = parent_skips
+        selected_manifest.setdefault("input_fingerprints", {})["pytest_skip_marks"] = ordered_nodeid_digest(parent_skips)
     extra_selected = sorted(selected_set - full_set)
     if extra_selected:
         raise ValueError(

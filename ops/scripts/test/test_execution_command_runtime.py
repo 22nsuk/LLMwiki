@@ -273,6 +273,11 @@ def ordered_nodeid_digest(nodeids: Sequence[str]) -> str:
     return hashlib.sha256("".join(f"{item}\n" for item in nodeids).encode()).hexdigest()
 
 
+def recorded_collection_fingerprints(summary: dict[str, Any]) -> dict[str, str]:
+    fingerprints = summary.get("input_fingerprints", {})
+    return {key: fingerprints[key] for key in ("pytest_nodeids", "pytest_skip_marks") if key in fingerprints}
+
+
 @dataclass(frozen=True)
 class CollectedInputs:
     plugins_digest: str
@@ -282,6 +287,13 @@ class CollectedInputs:
     # Only the real run supplies this independent check on the launcher probes.
     execution_environment: dict[str, Any] | None = field(default=None, compare=False)
 
+    skip_marked: list[str] = field(default_factory=list)
+    junit_writer_prefix: str | None = field(default=None, compare=False)
+
+    @property
+    def skip_marks_sha256(self) -> str | None:
+        return ordered_nodeid_digest(self.skip_marked) if self.skip_marked else None
+
     def bind_environment(self, environment: dict[str, Any]) -> None:
         if (self.execution_environment is not None and environment.get("pytest_options_sha256")
                 and self.execution_environment != environment):
@@ -289,11 +301,24 @@ class CollectedInputs:
         if self.plugins_digest:
             environment["collection_plugins_digest"] = self.plugins_digest
         if self.configuration_changes:
-            if options := environment.get("pytest_options_sha256"):
-                payload = json.dumps([options, self.configuration_changes], sort_keys=True)
+            changes = self.configuration_changes.copy()
+            # Actual deselection describes scope, independent of the toolchain
+            # shared by a full run and its explicitly selected subsets.
+            for key in ("deselected", "worker_deselected"):
+                if changes.pop(key, None):
+                    environment["configured_selection"] = True
+            if changes and (options := environment.get("pytest_options_sha256")):
+                payload = json.dumps([options, changes], sort_keys=True)
                 environment["pytest_options_sha256"] = hashlib.sha256(payload.encode()).hexdigest()
             if self.configuration_changes.keys() & {"selection", "worker_selection"}:
                 environment["configured_selection"] = True
+
+    @property
+    def fingerprints(self) -> dict[str, str]:
+        result = {"pytest_nodeids": ordered_nodeid_digest(self.nodeids)}
+        if digest := self.skip_marks_sha256:
+            result["pytest_skip_marks"] = digest
+        return result
 
     @property
     def nodeids_sha256(self) -> str:
@@ -304,7 +329,8 @@ class CollectedInputs:
         if not observation:
             return None
         return cls(observation["collection_plugins_digest"], observation["target_files"], observation["nodeids"],
-                   observation["configuration_changes"] or None, execution_environment)
+                   observation["configuration_changes"] or None, execution_environment,
+                   observation["skip_marked"], observation.get("junit_writer_prefix"))
 
 
 def execute_test_command(
@@ -570,7 +596,7 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v23|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v24|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}"
            f"|legacy_bracket_paths={execution_environment.get('junit_legacy_bracket_paths')}"
            f"|junit_prefix={execution_environment.get('junit_prefix', '')}")

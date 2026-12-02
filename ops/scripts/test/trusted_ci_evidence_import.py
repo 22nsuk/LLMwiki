@@ -29,6 +29,7 @@ from ops.scripts.test.test_execution_command_runtime import (
 from ops.scripts.test.test_execution_derivation_runtime import (
     OUTCOME_LABELS,
     parse_junit_testcases,
+    summary_junit_prefix,
     validate_collection_manifest_payload,
     validate_summary_collection_digest,
 )
@@ -316,7 +317,7 @@ def _junit_check(
     junit_count = junit_test_count(members[JUNIT_MEMBER])
     junit = parse_junit_testcases(
         members[JUNIT_MEMBER], expected_nodeids=collection["nodeids"],
-        junit_prefix=summary["execution_environment"].get("junit_prefix", ""),
+        junit_prefix=summary_junit_prefix(summary),
         legacy_bracket_paths=summary["execution_environment"].get("junit_legacy_bracket_paths", False),
     )
     summary_counts = summary.get("counts", {})

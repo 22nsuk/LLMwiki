@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ops.scripts.test.test_execution_command_runtime import (
+    recorded_collection_fingerprints,
     recorded_toolchain_fingerprint,
 )
 from ops.scripts.test.test_execution_evidence_runtime import execution_evidence_failures
@@ -39,7 +40,7 @@ class ReuseCurrentnessRequest:
     collect_nodeid_digest: dict[str, Any] | None
     local_corpus_policy_current: bool = True
     evidence_artifacts_current: bool = True
-    current_nodeids_sha256: str | None = None
+    current_collection_fingerprints: dict[str, str] | None = None
     cache_dependent_selection: bool = False
 
 
@@ -88,6 +89,7 @@ def _collect_nodeid_digest_matches(
              or current["toolchain_fingerprint"] == existing.get("toolchain_fingerprint"))
         and ("ordered_nodeids_sha256" not in current
              or current["ordered_nodeids_sha256"] == existing.get("input_fingerprints", {}).get("pytest_nodeids"))
+        and current.get("skip_marks_sha256") == existing.get("input_fingerprints", {}).get("pytest_skip_marks")
         and existing_digest.get("test_targets_sha256") == current.get("test_targets_sha256")
         and existing_digest.get("nodeid_count") == current.get("nodeid_count")
         and existing_digest.get("sha256") == current.get("sha256")
@@ -181,8 +183,8 @@ def _command_identity_checks(
             or existing.get("nodeid_outcome_consistency", {}).get("status") == "pass"
         ),
     }
-    if request.current_nodeids_sha256 is not None:
-        checks["collected_nodeids"] = request.current_nodeids_sha256 == existing.get("input_fingerprints", {}).get("pytest_nodeids")
+    if request.current_collection_fingerprints:
+        checks["collected_nodeids"] = request.current_collection_fingerprints == recorded_collection_fingerprints(existing)
     if request.cache_dependent_selection:
         checks["selection_independent_of_pytest_cache"] = False
     if not request.local_corpus_policy_current:

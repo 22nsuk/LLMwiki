@@ -320,8 +320,10 @@ def test_derived_cli_rejects_incompatible_collection(
 def test_derivation_requires_parent_relative_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.delenv("OPTIONAL_TEST", raising=False)
     (tmp_path / "test_order.py").write_text(
-        "seen = []\ndef test_z(): seen.append(1)\ndef test_a(): assert seen\ndef test_m(): pass\n"
+        "import os, pytest\nseen = []\ndef test_z(): seen.append(1)\ndef test_a(): assert seen\n"
+        "@pytest.mark.skipif(not os.getenv('OPTIONAL_TEST'), reason='disabled')\ndef test_m(): assert False\n"
     )
     common = ["--vault", str(tmp_path), "--collect-nodeids"]
     cmd = ["--", sys.executable, "-m", "pytest"]
@@ -337,6 +339,15 @@ def test_derivation_requires_parent_relative_order(tmp_path: Path, monkeypatch: 
                              "--selection-manifest", selected, "--junit-xml-path", junit]) == expected
         assert (tmp_path / "tmp/derived.json").exists() == (expected == 0)
         assert subprocess.run(subset[1:], cwd=tmp_path, capture_output=True, timeout=30).returncode == expected
+    subset = [*cmd, "-k", "test_m"]
+    for enabled in (False, True):
+        if enabled:
+            monkeypatch.setenv("OPTIONAL_TEST", "1")
+        assert summary_main([*common, "--collection-only", "--out", selected, *subset]) == 0
+        assert summary_main(["--vault", str(tmp_path), "--derive-subset-from-full", "--out", "tmp/optional.json",
+                             "--full-summary", parent, "--full-collection-manifest", full,
+                             "--selection-manifest", selected, "--junit-xml-path", junit]) == int(enabled)
+        assert json.loads((tmp_path / "tmp/optional.json").read_bytes())["counts"]["skipped"] == 1
 
 
 @pytest.mark.parametrize("startup_hook", [False, True])
