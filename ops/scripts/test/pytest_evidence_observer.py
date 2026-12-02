@@ -282,12 +282,14 @@ def _snapshot_cache(cache: Path, snapshot: Path) -> None:
             shutil.copytree(cache / prefix, snapshot / prefix, copy_function=copy_file)
 
 
-def _check_probe_configure(methods: Sequence[HookImpl]) -> None:
-    for impl in methods:
-        module = impl.function.__module__.partition(".")[0]
-        if (module not in _FRAMEWORK_MODULES and module != "_hypothesis_pytestplugin"
-                and not getattr(impl.function, "llmwiki_probe_safe", False)):
-            _block_probe("independent collection cannot replay an unverified pytest_configure hook")
+def _probe_safe_startup(impl: HookImpl) -> bool:
+    module = impl.function.__module__.partition(".")[0]
+    return module in _FRAMEWORK_MODULES or module == "_hypothesis_pytestplugin" or getattr(impl.function, "llmwiki_probe_safe", False)
+
+
+def _check_probe_startup(name: str, methods: Sequence[HookImpl]) -> None:
+    if not all(_probe_safe_startup(impl) for impl in methods):
+        _block_probe(f"independent collection cannot replay an unverified {name} hook")
 
 
 def _isolate_outputs(config: pytest.Config) -> None:
@@ -295,7 +297,7 @@ def _isolate_outputs(config: pytest.Config) -> None:
     # owns result reporting. Filter at dispatch so late plugins, specname aliases
     # and wrappers follow the same rule. execnet loads xdist.remote as __channelexec__.
     manager = config.pluginmanager
-    _check_probe_configure(manager.hook.pytest_configure.get_hookimpls())
+    _check_probe_startup("pytest_configure", manager.hook.pytest_configure.get_hookimpls())
     dispatch = manager._inner_hookexec
 
     def probe_dispatch(name: str, methods: Sequence[HookImpl], kwargs: Mapping[str, object], firstresult: bool) -> Any:
@@ -303,22 +305,13 @@ def _isolate_outputs(config: pytest.Config) -> None:
             # This built-in publishes session output. A configure hook can
             # enable it after CLI parsing, so isolate the writer itself.
             methods = [impl for impl in methods if impl.function.__module__ != "_pytest.pastebin"]
-        if name == "pytest_configure":
-            # Configure is historic: pluggy also dispatches it to plugins first
-            # registered during collection. Check before calling any of them.
-            _check_probe_configure(methods)
-        elif name == "pytest_sessionstart":
-            # A finish hook can both release resources and overwrite a result.
-            # Decline independent verification before starting such a session.
-            finishing = {impl.plugin for hook in (manager.hook.pytest_sessionfinish, manager.hook.pytest_unconfigure)
-                         for impl in hook.get_hookimpls()}
-            paired = {impl.plugin for impl in methods
-                      if impl.plugin in finishing and impl.function.__module__.partition(".")[0] not in _FRAMEWORK_MODULES}
-            if paired and _MODE != "runtime":
-                _block_probe("independent collection cannot replay a plugin's paired pytest session hooks")
-            # The metadata-only worker probe doesn't collect. Leave the paired
-            # lifecycle to execution, preserving the other worker startup hooks.
-            methods = [impl for impl in methods if impl.plugin not in paired]
+        if name == "pytest_sessionstart" and _MODE == "runtime":
+            # The metadata probe only needs the framework's worker lifecycle.
+            methods = [impl for impl in methods if _probe_safe_startup(impl)]
+        elif name in {"pytest_configure", "pytest_sessionstart"}:
+            # Check the whole dispatch before the first hook can acquire a
+            # resource or overwrite a result, including late registrations.
+            _check_probe_startup(name, methods)
         elif name in {"pytest_sessionfinish", "pytest_terminal_summary", "pytest_unconfigure"}:
             methods = [method for method in methods if method.function.__module__.partition(".")[0] in _FRAMEWORK_MODULES]
         return dispatch(name, methods, kwargs, firstresult)
@@ -337,30 +330,48 @@ def _isolate_outputs(config: pytest.Config) -> None:
         config._inicache["cache_dir"] = str(snapshot)
 
 
+_SELECTION_SETTINGS = {
+    "args", "option.keyword", "option.markexpr", "option.deselect", "option.ignore", "option.ignore_glob",
+    "ini.testpaths", "ini.norecursedirs", "ini.python_files", "ini.python_classes", "ini.python_functions",
+}
+
+
 def _collection_settings(config: pytest.Config) -> dict[str, str]:
-    # Snapshot values, including lists pytest lets plugins modify in place.
-    # Keep normal CLI selectors out of the toolchain shared by a full run and
-    # its subsets. Only selection changes after parsing constrain full coverage.
-    # Read ini values using a private cache so observation never changes which
-    # configuration a plugin sees on its first getini() call.
+    # Reading through a private cache preserves lazy getini() in the real run.
     snapshot = copy.copy(config)
     snapshot._inicache = config._inicache.copy()
-    options = ("keyword", "markexpr", "deselect", "ignore", "ignore_glob")
-    discovery = ("testpaths", "norecursedirs", "python_files", "python_classes", "python_functions")
-    selection = [
-        config.args,
-        [getattr(config.option, key, None) for key in options],
-        [snapshot.getini(key) for key in discovery if key in config._parser._inidict],
-    ]
-    filters = [snapshot.getini("filterwarnings"), config.known_args_namespace.pythonwarnings, config.option.pythonwarnings]
-    xfail = [getattr(config.option, "runxfail", None),
-             [snapshot.getini(key) for key in ("strict_xfail", "xfail_strict", "strict") if key in config._parser._inidict]]
-    return {"selection": json.dumps(selection, default=os.fspath), "warnings": json.dumps(filters), "xfail": json.dumps(xfail)}
+    values = {"args": config.args, "known.pythonwarnings": config.known_args_namespace.pythonwarnings}
+    values.update((f"option.{key}", value) for key, value in vars(config.option).items())
+    try:
+        values.update((f"ini.{key}", snapshot.getini(key)) for key in config._parser._inidict)
+        return {key: json.dumps(value, sort_keys=True, default=os.fspath) for key, value in values.items()}
+    except (ValueError, TypeError, pytest.UsageError):
+        # A plugin may declare an opaque default or an unused invalid option.
+        # Execution can still report its actual outcome.
+        reason = "cannot fingerprint effective pytest configuration"
+        if _MODE != "execution":
+            _block_probe(reason)
+        return {"unverifiable": reason}
 
 
-def _configuration_changes(config: pytest.Config) -> dict[str, str]:
+def _configuration_changes(config: pytest.Config, phase: str) -> dict[str, str]:
     initial = config.stash[_parsed_settings]
-    return {key: value for key, value in _collection_settings(config).items() if value != initial[key]}
+    current = _collection_settings(config)
+    if "unverifiable" in initial or "unverifiable" in current:
+        return initial if "unverifiable" in initial else current
+    # Bind only mutations, keeping ordinary selectors out of the toolchain
+    # shared by full-suite evidence and its derived subsets.
+    changes = {key: current.get(key, "<removed>") for key in initial.keys() | current.keys()
+               if current.get(key) != initial.get(key)}
+    if not changes:
+        return {}
+    # Keep plugin option values private and retain both observations even if a
+    # collection hook rewrites a setting that setup already consumed.
+    digest = hashlib.sha256(json.dumps(changes, sort_keys=True).encode()).hexdigest()
+    result = {phase: digest}
+    if changes.keys() & _SELECTION_SETTINGS:
+        result["selection"] = "changed"
+    return result
 
 
 _parsed_settings = pytest.StashKey[dict[str, str]]()
@@ -407,6 +418,8 @@ def _worker_lifecycle(config: pytest.Config, session: pytest.Session) -> int:
 @pytest.hookimpl(tryfirst=True)
 def pytest_cmdline_main(config: pytest.Config) -> None:
     if _MODE != "runtime":
+        if _MODE != "execution":
+            _isolate_outputs(config)
         config.stash[_release_conftests] = json.loads(Path(__file__).with_suffix(".inputs.json").read_bytes())
         config.stash[_startup_plugins] = config.pluginmanager.get_plugins()
         config.stash[_parsed_settings] = _collection_settings(config)
@@ -418,10 +431,10 @@ def pytest_collection(session: pytest.Session) -> Iterator[None]:
     if _parsed_settings not in config.stash:
         yield
         return
-    changes = _configuration_changes(config)
+    changes = _configuration_changes(config, "before_collection")
     yield
     # Include late conftests before tests or teardown can reset the settings.
-    changes.update(_configuration_changes(config))
+    changes.update(_configuration_changes(config, "after_collection"))
     config.stash[_applied_settings] = changes
     if hasattr(config, "workerinput"):
         config.workeroutput["configuration_changes"] = changes
@@ -510,7 +523,6 @@ class _ProbeHooks:
         if _MODE in {"collection", "inputs"}:
             if _MODE == "collection" and not config.option.collectonly:
                 raise pytest.UsageError("the evidence observer requires --collect-only")
-            _isolate_outputs(config)
             return None
 
         runtime = _runtime_inputs(config)
@@ -542,6 +554,8 @@ class _ProbeHooks:
         distributed = getattr(config.option, "dist", "no") != "no" and config.option.tx
         if distributed or hasattr(config, "workerinput"):
             config.option.collectonly = False
+            if _parsed_settings in config.stash:
+                config.stash[_parsed_settings]["option.collectonly"] = "false"
 
     @pytest.hookimpl(optionalhook=True, tryfirst=True)
     def pytest_xdist_make_scheduler(self, config: pytest.Config) -> LoadScheduling:

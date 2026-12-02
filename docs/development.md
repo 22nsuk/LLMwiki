@@ -267,8 +267,10 @@ Distributed workers must agree on the collected files and plugin fingerprint.
 Launcher checks use the collection timeout and bind startup-hook arguments
 after parsing and the repository's `LLMWIKI_HYPOTHESIS_MAX_EXAMPLES` setting.
 The launcher fingerprint also includes an explicit `PYTHONHASHSEED` when Python honors it.
-Collection records changes to pytest warning filters, expected-failure policy and discovery settings
-after configuration, including on xdist workers. A hook that rewrites discovery
+The controller and each worker fingerprint changes to parsed options and registered
+ini settings before and after collection. This covers settings modified in place,
+including required fixtures and doctest flags. An opaque plugin setting requires a
+fresh run and makes the result ineligible for reuse. A hook that rewrites discovery
 targets or filters limits the report to the resulting subset.
 For distributed runs the launcher starts the configured xdist workers, reads
 their runtime inputs, and shuts them down without collecting or executing test
@@ -291,17 +293,14 @@ Subset derivation checks the selection manifest’s file hashes against the pare
 execution and verifies that the selected tests retain their relative order in the
 parent collection. A reordered subset needs its own execution. Collection uses
 a private copy of the pytest cache, including dangling plugin links. The actual
-run owns JUnit, log files, Pastebin submissions and third-party result reporting. When a plugin owns
-both session startup and finalization, an independent collection could acquire
-resources whose cleanup also writes results. The probe stops before startup.
-The real run owns third-party result writers in `pytest_sessionfinish`,
-`pytest_terminal_summary`, and `pytest_unconfigure`.
-Independent probes also stop before calling third-party `pytest_configure`
-hooks, including hooks registered during collection. Pytest, xdist and the
-Hypothesis plugin have supported configuration paths. A custom configuration
-hook that only changes process-local settings or registrations can declare
-`pytest_configure.llmwiki_probe_safe = True`. Leave this unset for hooks that
-open result files, acquire locks, or register cleanup that changes external state.
+run owns JUnit, log files, Pastebin submissions and third-party result reporting.
+Independent probes check each `pytest_configure` and `pytest_sessionstart` hook
+before dispatch, including configuration hooks registered during collection.
+Pytest, xdist and the Hypothesis plugin have supported startup paths. A custom
+hook that only changes process-local settings or registrations can set
+`llmwiki_probe_safe = True` on that hook function. Leave this unset for hooks
+that open result files, acquire locks, or register cleanup that changes external
+state. Such hooks and third-party result finalizers belong to the real run.
 Run the summary command without `--collect-nodeids` to record a fresh result
 for this configuration. Reuse and independent manifests require a verifiable
 collection. The release manifest accepts Python test node IDs (`.py::`).

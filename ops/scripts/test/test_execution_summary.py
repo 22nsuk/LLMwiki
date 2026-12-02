@@ -504,7 +504,9 @@ def _test_execution_observations(
         request.executed_inputs.bind_environment(execution_environment)
         test_target_fingerprints = _target_fingerprints(vault, request.executed_inputs.files)
         collection_order = ordered_nodeid_digest(request.executed_inputs.nodeids)
-        if (request.result.returncode == 0 and execution_environment["pytest_options_sha256"]
+        changes = request.executed_inputs.configuration_changes or {}
+        probe_blocker = changes.get("unverifiable") or changes.get("worker_unverifiable", "")
+        if (not probe_blocker and request.result.returncode == 0 and execution_environment["pytest_options_sha256"]
                 and not execution_environment["cache_dependent_selection"]):
             # A run can create new test files or enable a plugin. Verify the selection
             # that a subsequent invocation would use before publishing a reusable pass.

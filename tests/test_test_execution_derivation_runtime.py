@@ -24,7 +24,7 @@ from ops.scripts.core.policy_runtime import (
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
 from ops.scripts.test.test_execution_command_runtime import (
-    build_execution_environment,
+    observe_execution_inputs,
     ordered_nodeid_digest,
     toolchain_fingerprint,
 )
@@ -347,7 +347,7 @@ def test_derive_nested_fixture_with_opaque_parameter_id(tmp_path: Path, startup_
     conftest = nested / "conftest.py"
     fixture = "import pytest\nvalue = 42\n@pytest.fixture\ndef answer(): return value\n"
     if startup_hook:
-        fixture += "def pytest_sessionstart(session):\n    global value\n    value = 0\n"
+        fixture += "def pytest_sessionstart(session):\n    global value\n    value = 0\npytest_sessionstart.llmwiki_probe_safe = True\n"
     conftest.write_text(fixture)
     (nested / "test_nested.py").write_text(
         "import pytest\n@pytest.mark.parametrize('n', [42], ids=[']::part'])\n"
@@ -398,11 +398,13 @@ def _derived_fixture(
         "class TestGroup:\n    @pytest.mark.parametrize('value', ['value-b'])\n"
         "    def test_method(self, value): pass\n"
     )
+    environment, inputs = observe_execution_inputs(vault, [sys.executable, "-m", "pytest"], collect_inputs=True)
+    assert inputs is not None and inputs.nodeids == nodeids
     full_manifest = build_collection_manifest(
         vault,
         suite="full-shard-1",
         semantic_command="-m pytest",
-        toolchain_fingerprint=toolchain_fingerprint(build_execution_environment(vault, [sys.executable, "-m", "pytest"])),
+        toolchain_fingerprint=toolchain_fingerprint(environment),
         nodeids=nodeids,
         selection_kind="full_suite",
         deselected_tests=[],
