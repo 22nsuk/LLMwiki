@@ -15,13 +15,14 @@ from collections.abc import Iterator, Mapping, Sequence
 from importlib.machinery import EXTENSION_SUFFIXES
 from importlib.util import find_spec
 from pathlib import Path
-from types import FunctionType, MethodType, ModuleType
+from types import FunctionType, ModuleType
 from typing import TYPE_CHECKING, Any, NoReturn, TypeVar
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 import pytest
 from _pytest import logging as pytest_logging
+from _pytest.doctest import DoctestItem
 from _pytest.junitxml import mangle_test_address, xml_key
 from _pytest.main import pytest_ignore_collect as _default_ignore, wrap_session
 from _pytest.python import get_direct_param_fixture_func
@@ -38,7 +39,7 @@ _FRAMEWORK_MODULES = {"_pytest", "xdist", "__channelexec__", __name__}
 _MODE = os.environ.get("LLMWIKI_PYTEST_OBSERVATION")
 # Snapshot the launcher's effective search order before target-specific conftests
 # and test modules add their directories. Python has already applied -E/-I.
-_LAUNCHER_PATH = tuple(Path(entry) for entry in sys.path if Path(entry) != Path(__file__).parent)
+_launcher_path = pytest.StashKey[tuple[Path, ...]]()
 
 
 def _write_observation(**fields: object) -> None:
@@ -193,7 +194,7 @@ def _registered_hook_sources(
         for impl in caller.get_hookimpls():
             if impl.plugin is not plugin:
                 continue
-            func = impl.function.__func__ if isinstance(impl.function, MethodType) else impl.function
+            func = impl.function
             try:
                 if not isinstance(func, FunctionType):
                     raise ValueError("opaque hook callable")
@@ -302,7 +303,7 @@ def _runtime_inputs(config: pytest.Config) -> dict[str, Any]:
                 "option.ignore", "option.ignore_glob", "option.collectonly", "option.xmlpath",
                 "option.quiet", "option.verbose", "option.basetemp", "option.debug"):
         parsed.pop(key, None)
-    search_path = [_path_identity(invocation_dir / entry, invocation_dir) for entry in _LAUNCHER_PATH]
+    search_path = [_path_identity(invocation_dir / entry, invocation_dir) for entry in config.stash[_launcher_path]]
     settings = [parsed, search_path, tuple(sys.flags), sys.dont_write_bytecode, sys._xoptions, worker_argv, sys.warnoptions,
                 None if sys.flags.ignore_environment else os.getenv("PYTHONHASHSEED") or "random",
                 configured_before, configured_after, os.getenv("PYTEST_ADDOPTS", ""), os.getenv("PYTEST_PLUGINS", ""),
@@ -489,6 +490,7 @@ _parsed_settings = pytest.StashKey[dict[str, str]]()
 _applied_settings = pytest.StashKey[dict[str, str]]()
 _worker_settings = pytest.StashKey[dict[str, str]]()
 _collection_digest = pytest.StashKey[str]()
+_fixture_plan = pytest.StashKey[frozenset[str]]()
 _outcome_marks = pytest.StashKey[dict[str, str]]()
 _target_files = pytest.StashKey[dict[str, str]]()
 _collected_ids = pytest.StashKey[list[str]]()
@@ -667,10 +669,18 @@ def _item_evidence(
     if disposition is None or any(type(arg) is not str for arg in filters):
         return None
     fixtures = getattr(item, "fixturenames", ())
-    if callspec is None and not filters and not fixtures:
-        return disposition
     fixture_info = getattr(item, "_fixtureinfo", None)
     definitions = getattr(fixture_info, "name2fixturedefs", {})
+    if isinstance(item, DoctestItem) and "doctest_namespace" not in fixtures:
+        # DoctestItem.setup always requests this fixture, including local overrides.
+        # Resolve its dependencies without changing pytest's actual setup order.
+        extra, defs = item.session._fixturemanager.getfixtureclosure(item, ("doctest_namespace",), set())
+        fixtures = [*fixtures, *(name for name in extra if name not in fixtures)]
+        definitions = {**defs, **definitions}
+    if _MODE == "execution":
+        item.stash[_fixture_plan] = frozenset(fixtures)
+    if callspec is None and not filters and not fixtures:
+        return disposition
     inputs: dict[str, Any] = {"outcome": disposition, "warning_filters": filters}
     if callspec is not None:
         if not isinstance(item, pytest.Function):
@@ -835,6 +845,7 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
 def pytest_load_initial_conftests(early_config: pytest.Config, args: list[str]) -> Iterator[None]:
     # Keep the live list until parsing finishes, including changes made by
     # other wrappers as they unwind. Redirect pytest's parse-time debug writer.
+    early_config.stash[_launcher_path] = tuple(Path(entry) for entry in sys.path if Path(entry) != Path(__file__).parent)
     early_config.stash[_effective_args] = args
     yield
     if _MODE != "execution" and early_config._parser.parse_known_args(args).debug:
@@ -854,6 +865,20 @@ class _ExecutionHooks:
         if session.config.option.collectonly:
             session.config.stash[_execution_blocker] = "pytest collected tests without executing them"
 
+    def pytest_sessionstart(self, session: pytest.Session) -> None:
+        # Only the running item knows which optional fixtures test code requests.
+        getfixturevalue = pytest.FixtureRequest.getfixturevalue
+
+        def observe(request: pytest.FixtureRequest, argname: str) -> Any:
+            if (request.session is session and argname != "request"
+                    and argname not in request._pyfuncitem.stash.get(_fixture_plan, ())):
+                session.config.stash[_execution_blocker] = "pytest requested a fixture outside the collected fixture plan"
+            return getfixturevalue(request, argname)
+
+        patch = pytest.MonkeyPatch()
+        patch.setattr(pytest.FixtureRequest, "getfixturevalue", observe)
+        session.config.add_cleanup(patch.undo)
+
     def pytest_cmdline_main(self, config: pytest.Config) -> None:
         try:
             runtime = _runtime_inputs(config)
@@ -868,6 +893,14 @@ class _ExecutionHooks:
 
 
 class _ProbeHooks:
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_configure_node(self, node: WorkerController) -> None:
+        # xdist starts another pytest parser in its gateway interpreter.
+        # Register the observer before that parser processes configured plugins.
+        node.gateway.remote_exec(
+            f"from _pytest import config\nconfig.default_plugins += ({__name__!r},)"
+        ).waitclose()
+
     @pytest.hookimpl(optionalhook=True, wrapper=True)
     def pytest_xdist_setupnodes(self, config: pytest.Config, specs: Sequence[XSpec]) -> Iterator[None]:
         yield

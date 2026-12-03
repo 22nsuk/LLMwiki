@@ -293,6 +293,7 @@ Body text.
             cases = [
                 ("extra: {!!timestamp 2025-01-02: first, '2025-01-02': second}", "duplicate JSON key"),
                 ("extra: {42: first, '42': second}", "duplicate JSON key"),
+                ("extra: {true: boolean case, 1: integer case}", "colliding YAML keys"),
                 ("samples: !!set {.inf}", "JSON compliant"),
                 (r'extra: "\uD800"', "surrogates not allowed"),
             ]

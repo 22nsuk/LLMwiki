@@ -83,12 +83,29 @@ for _tag in ("tag:yaml.org,2002:omap", "tag:yaml.org,2002:pairs"):
 WikiDumper.add_representer(_TaggedPairs, _dump_pairs)
 
 
+class YamlKeyCollision(ValueError):
+    """Distinct YAML key types that Python would collapse into one entry."""
+
+
+class _RoundTripLoader(WikiLoader):
+    def flatten_mapping(self, node: yaml.MappingNode) -> None:
+        # PyYAML flattens merge aliases before constructing the mapping. An
+        # override of the same typed key is valid; e.g. true and 1 are distinct.
+        super().flatten_mapping(node)
+        tags: dict[Any, str] = {}
+        for key_node, _ in node.value:
+            if isinstance(key_node, yaml.ScalarNode):
+                key = self.construct_object(key_node)
+                if tags.setdefault(key, key_node.tag) != key_node.tag:
+                    raise YamlKeyCollision(f"colliding YAML keys at line {key_node.start_mark.line + 1}")
+
+
 def dump_simple_yaml(data: dict[str, Any]) -> str:
     return yaml.dump(data, Dumper=WikiDumper, allow_unicode=True, sort_keys=False)
 
 
-def parse_simple_yaml(text: str) -> dict[str, Any]:
-    data = yaml.load(text, Loader=WikiLoader)
+def parse_simple_yaml(text: str, *, for_rewrite: bool = False) -> dict[str, Any]:
+    data = yaml.load(text, Loader=_RoundTripLoader if for_rewrite else WikiLoader)
     if data is None:
         return {}
     if not isinstance(data, dict):

@@ -426,7 +426,7 @@ preserves lines inside multiline code spans and link destinations. Cookie and
 blob cleanup preserve HTML quotations, code examples and comments, including
 opening tags and comments that span Markdown blocks. Metadata repairs retain structured
 YAML values and explicit timestamp types. The JSON report represents dates as ISO text, binary values as Base64 text,
-and sets as sorted arrays. If two keys in a YAML mapping produce the same JSON object name,
+and sets as sorted arrays. If distinct YAML keys compare equal in Python (such as `true` and `1`) or produce the same JSON object name,
 normalization reports an error. Write mode checks that the complete report is valid UTF-8 JSON before editing any source.
 Non-finite numeric values and unpaired Unicode surrogates cause this check to fail.
 Body-only cleanup preserves the original frontmatter.

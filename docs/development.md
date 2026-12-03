@@ -287,9 +287,12 @@ its exit status and is ineligible for full-suite coverage or reuse. Collection r
 ordered per-test warning filters, and unittest skips and expected failures by node ID.
 Each item's record binds its ordered fixture names, resolved scopes and the functions
 pytest registered for those names, including overridden fixtures and `usefixtures`.
+For doctests this includes the namespace fixture pytest requests during setup.
 Each user fixture binds its implementation file's contents, including files imported
 from outside the release tree. Unreadable implementations require fresh execution.
 Fixture factories also bind plain captured values. Opaque captures and fixtures bound to an instance or class require fresh execution.
+If a test requests a fixture outside its collected plan with `request.getfixturevalue()`,
+the report records the execution outcome and requires a fresh run for verification.
 For parametrized tests the per-node record also binds a digest of the collected values,
 including nested plain lists, tuples and dictionaries, their direct or indirect fixture bindings, scopes, and fixture parameter indices. Each record tracks shared containers across parameters and fixture captures.
 When several items share a mutable container, their records bind the group of items that can modify it.
@@ -344,7 +347,7 @@ registering hooks retain their registration phase because it can affect executio
 The launcher and collection fingerprints include each registered project or plugin hook's
 implementation file, including functions imported from outside the plugin package.
 Hooks and fixtures share the same checks for readable implementation files and captured values.
-An opaque capture, such as another callable held by a decorator, requires fresh execution.
+Bound hook receivers and opaque captures, such as a callable held by a decorator, require fresh execution.
 Subset derivation checks the selection manifest’s file hashes against the parent
 execution and verifies that the selected tests retain their relative order in the
 parent collection. A reordered subset needs its own execution. Collection uses
@@ -357,7 +360,7 @@ including wrappers, late registrations and plugin-defined hooks. Pytest, xdist, 
 the observer have supported probe paths. To allow a custom hook that only reads inputs or
 changes process-local settings, set `llmwiki_probe_safe = True` on its implementation.
 This applies to collection callbacks such as `pytest_collect_file` and `pytest_generate_tests`
-as well as startup callbacks. Hooks that open result files or acquire external resources
+as well as startup callbacks from plugins selected through CLI, environment or ini options. Hooks that open result files or acquire external resources
 belong to the real run. The declaration covers the hook and the code it calls.
 Independent probes also skip third-party `pytest_runtestloop` implementations
 and wrappers so they cannot overwrite the results when the loop exits.

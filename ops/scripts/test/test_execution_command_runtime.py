@@ -243,23 +243,43 @@ def _observe_pytest(
         if mode != "runtime":
             plugin.with_suffix(".inputs.json").write_text(json.dumps(release_source_file_digests(vault, "conftest.py")), encoding="utf-8")
         env = {**os.environ, "LLMWIKI_PYTEST_OBSERVATION": mode}
+        args = ["-p", plugin.stem, *args]
         if launcher[-2:] == ["-m", "pytest"]:
-            # -I and -E ignore PYTHONPATH. Inject only the probe directory.
+            # -I and -E ignore PYTHONPATH. Inject only the observer directory.
             # -m fixes its import root at startup; -c uses the live cwd ("").
-            # Preserve -I/-P safe-path behavior while loading the observer.
             bootstrap = (
-                "import os, runpy, sys\n"
+                "import os, sys\n"
                 "if not sys.flags.safe_path:\n"
                 "    sys.path[0] = os.getcwd()\n"
                 "sys.path.insert(0, sys.argv.pop(1))\n"
-                "runpy.run_module('pytest', run_name='__main__', alter_sys=True)"
             )
-            probe = [*launcher[:-2], "-c", bootstrap, temp]
+            if mode == "execution":
+                bootstrap += "import runpy\nrunpy.run_module('pytest', run_name='__main__', alter_sys=True)"
+            else:
+                bootstrap += f"import pytest\nraise SystemExit(pytest.main(plugins=[{plugin.stem!r}]))"
+            probe = [*launcher[:-2], "-c", bootstrap, temp, *args]
         else:
-            probe = launcher
             env["PYTHONPATH"] = os.pathsep.join(filter(None, (temp, env.get("PYTHONPATH"))))
-        result = runner([*probe, "-p", plugin.stem, *args], cwd=vault, env=env,
-                                  timeout_seconds=timeout_seconds, **run_options)
+            probe = [*launcher, *args]
+            if mode != "execution":
+                # Keep the console launcher's interpreter and flags. Bootstrap
+                # through a private config, before its first configured -p hook.
+                ini = Path(temp) / "pytest.ini"
+                ini.write_text("[pytest]\n", encoding="utf-8")
+                bootstrap_plugin = Path(temp) / "_llmwiki_probe_bootstrap.py"
+                # A configured "--" can end option parsing even for the private
+                # invocation. Give the original options only to the guarded parser.
+                addopts = env.pop("PYTEST_ADDOPTS", None)
+                restore = f"os.environ.setdefault('PYTEST_ADDOPTS', {addopts!r})\n" if addopts is not None else ""
+                bootstrap_plugin.write_text(
+                    f"import os, sys, pytest\n{restore}"
+                    f"i = sys.argv.index({str(ini)!r}) - 1\n"
+                    f"sys.argv[i:i + 4] = {args!r}\n"
+                    f"raise SystemExit(pytest.main(plugins=[{plugin.stem!r}]))\n",
+                    encoding="utf-8",
+                )
+                probe = [*launcher, "-c", str(ini), "-o", f"addopts=-p {bootstrap_plugin.stem}"]
+        result = runner(probe, cwd=vault, env=env, timeout_seconds=timeout_seconds, **run_options)
         blocker = plugin.with_suffix(".blocked")
         if blocker.exists():
             raise UnsupportedSessionProbe(blocker.read_text(encoding="utf-8"))
@@ -604,7 +624,7 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v38|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v39|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}"
            f"|legacy_bracket_paths={execution_environment.get('junit_legacy_bracket_paths')}"
            f"|junit_prefix={execution_environment.get('junit_prefix', '')}")

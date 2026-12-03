@@ -45,6 +45,10 @@ class YamlRuntimeTest(unittest.TestCase):
         self.assertEqual(parse_simple_yaml(serialized), data)
         self.assertEqual(yaml.safe_load(serialized), data)
 
+    def test_rewrite_keeps_typed_keys_and_same_key_merge_overrides(self) -> None:
+        text = "base: &base {true: old}\nextra: {<<: *base, true: new, 'true': text}\n"
+        self.assertEqual(parse_simple_yaml(text, for_rewrite=True)["extra"], {True: "new", "true": "text"})
+
     def test_unquoted_date_like_scalar_stays_string(self) -> None:
         data = parse_simple_yaml("created: 2026-04-13\n")
         self.assertEqual(data["created"], "2026-04-13")

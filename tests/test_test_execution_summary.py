@@ -534,21 +534,37 @@ def test_item_settings_with_stable_ids_invalidate_full_evidence(
         assert counts["passed"] == 1
 
 
-def test_bound_fixture_receiver_requires_fresh_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("binding", ["fixture", "hook", "dynamic-fixture", "worker-dynamic-fixture"])
+def test_unverifiable_binding_requires_fresh_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binding: str) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     monkeypatch.setenv("SERVICE_ENABLED", "yes")
-    (tmp_path / "conftest.py").write_text(
-        "import os, pytest\nclass Service:\n"
-        "    def __init__(self, enabled): self.enabled = enabled\n"
-        "    @pytest.fixture\n    def available(self): return self.enabled\n"
-        "def pytest_configure(config): config.pluginmanager.register(Service(os.environ['SERVICE_ENABLED'] == 'yes'))\n"
-        "pytest_configure.llmwiki_probe_safe = True\n"
-    )
-    (tmp_path / "test_service.py").write_text("def test_service(available): assert available\n")
+    if "dynamic" in binding:
+        plugin = (
+            "def make_fixture(value):\n    @pytest.fixture\n    def available(): return value\n    return available\n"
+            "available = make_fixture(os.environ['SERVICE_ENABLED'] == 'yes')\n"
+        )
+        test = "def test_service(request): assert request.getfixturevalue('available')\n"
+    else:
+        method = ("    def pytest_runtest_setup(self): assert self.enabled\n" if binding == "hook" else
+                  "    @pytest.fixture\n    def available(self): return self.enabled\n")
+        plugin = ("class Service:\n    def __init__(self, enabled): self.enabled = enabled\n" + method +
+                  "def pytest_configure(config): config.pluginmanager.register(Service(os.environ['SERVICE_ENABLED'] == 'yes'))\n"
+                  "pytest_configure.llmwiki_probe_safe = True\n")
+        test = "def test_service(): pass\n" if binding == "hook" else "def test_service(available): assert available\n"
+    (tmp_path / "conftest.py").write_text("import os, pytest\n" + plugin)
+    (tmp_path / "test_service.py").write_text(test)
     common = ["--vault", str(tmp_path), "--suite", "full"]
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    if binding.startswith("worker"):
+        cmd.extend(["-p", "xdist.plugin", "-n1"])
+    manifest = "tmp/manifest.json"
+    collected = summary_main([*common, "--collection-only", "--collect-nodeids", "--out", manifest, *cmd])
+    assert collected == (0 if "dynamic" in binding else 1)
     run = [*common, "--out", "tmp/run.json", "--junit-xml-path", "tmp/results.xml"]
-    cmd = ["--", sys.executable, "-m", "pytest", "--junitxml", "tmp/results.xml"]
+    if collected == 0:
+        run.extend(["--collection-manifest", manifest])
+    cmd.extend(["--junitxml", "tmp/results.xml"])
     assert summary_main([*run, *cmd]) == 0
     passing = json.loads((tmp_path / "tmp/run.json").read_bytes())
     assert passing["counts"]["passed"] == 1
@@ -556,9 +572,11 @@ def test_bound_fixture_receiver_requires_fresh_execution(tmp_path: Path, monkeyp
     assert passing["toolchain_fingerprint"] == "unavailable"
     monkeypatch.setenv("SERVICE_ENABLED", "no")
     assert summary_main([*run, "--reuse-only", *cmd]) == 1
-    assert summary_main([*common, "--out", "tmp/agg.json", "--aggregate-from", "tmp/run.json", *cmd]) == 1
-    assert summary_main([*run, *cmd]) == 1
-    assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
+    aggregate = [*common, "--out", "tmp/agg.json", "--aggregate-from", "tmp/run.json"]
+    assert summary_main([*aggregate, *cmd]) == 1
+    assert summary_main([*aggregate, "--reuse-only", *cmd]) == 1
+    assert summary_main([*common, "--out", "tmp/fresh.json", *cmd]) == 1
+    assert json.loads((tmp_path / "tmp/fresh.json").read_bytes())["counts"]["errors" if binding == "hook" else "failed"] == 1
 
 
 @pytest.mark.parametrize("distributed", [False, True], ids=["opaque-object", "worker-specific-value"])
@@ -719,19 +737,36 @@ def test_unverified_collection_hook_preserves_execution_result(
     assert result.read_text() == "passed"
 
 
-def test_initial_plugin_hook_keeps_completed_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("source", ["cli", "environment", "ini", "console-ini", "console-environment", "worker-environment"])
+def test_initial_plugin_hook_keeps_completed_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     (tmp_path / "test_sample.py").write_text("def test_ok(): pass\n")
-    (tmp_path / "writer.py").write_text(
-        "from pathlib import Path\nimport pytest\nresult = Path('tmp/result')\n"
+    start = (
         "@pytest.hookimpl(wrapper=True)\ndef pytest_load_initial_conftests():\n"
         "    result.write_text('started')\n    return (yield)\n"
-        "def pytest_sessionfinish(): result.write_text('finished')\n"
+        if source == "cli" else "def pytest_addhooks(): result.write_text('started')\n"
+    )
+    (tmp_path / "writer.py").write_text(
+        "from pathlib import Path\nimport pytest\nresult = Path('tmp/result')\n"
+        + start + "def pytest_sessionfinish(): result.write_text('finished')\n"
     )
     (tmp_path / "tmp").mkdir(exist_ok=True)
     run = ["--vault", str(tmp_path), "--out", "tmp/run.json"]
-    command = ["--", sys.executable, "-m", "pytest", "-p", "writer"]
+    command = ["--", "pytest"] if source.startswith("console-") else ["--", sys.executable, "-m", "pytest"]
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    if source == "cli":
+        command.extend(["-p", "writer"])
+    elif source == "worker-environment":
+        command.extend(["-p", "xdist.plugin", "--dist=load", "--max-worker-restart=0", "--tx=popen//env:PYTEST_ADDOPTS=-p writer"])
+    elif source.endswith("environment"):
+        monkeypatch.setenv("PYTEST_ADDOPTS", "-p writer")
+    else:
+        (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -p writer\n")
+    result = tmp_path / "tmp/result"
+    result.write_text("previous")
+    assert summary_main([*run, "--collection-only", "--collect-nodeids", *command]) == 1
+    assert result.read_text() == "previous"
     assert summary_main([*run, *command]) == 0
     assert (tmp_path / "tmp/result").read_text() == "finished"
     assert summary_main([*run, "--reuse-only", *command]) == 1
@@ -1519,7 +1554,7 @@ def test_explicit_plugin_upgrade_invalidates_pass(
         command.extend(["-p", "sample_package.plugin"])
     elif registration == "object":
         (package / "plugin.py").write_text(
-            "class Checks:\n    def pytest_runtest_setup(self, item): item.release = '1'\n"
+            "class Checks:\n    @staticmethod\n    def pytest_runtest_setup(item): item.release = '1'\n"
         )
         (vault / "test_version.py").write_text("def test_version(request): assert request.node.release == '1'\n")
         (vault / "conftest.py").write_text(
@@ -1722,7 +1757,7 @@ def test_changed_pytest11_registration_invalidates_pass(
     monkeypatch.setenv("PYTHONPATH", str(plugins))
     monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
     (vault / "test_plugin.py").write_text(
-        "def test_plugin(request): assert request.config.pluginmanager.hasplugin('fixture-plugin') and request.getfixturevalue('enabled')\n"
+        "def test_plugin(request, enabled): assert request.config.pluginmanager.hasplugin('fixture-plugin') and enabled\n"
     )
     args = ["--vault", str(vault), "--collect-nodeids", "--out", "tmp/run.json"]
     command = ["--", sys.executable, "-m", "pytest"]
@@ -1737,7 +1772,7 @@ def test_changed_pytest11_registration_invalidates_pass(
     assert summary_main([*args, "--reuse-only", *command]) == 1
     assert out.read_bytes() == passing
     assert summary_main([*args, *command]) == 1
-    assert json.loads(out.read_bytes())["counts"]["failed"] == 1
+    assert json.loads(out.read_bytes())["counts"]["errors" if change == "unregister" else "failed"] == 1
 
 
 def test_console_probe_respects_noconftest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2136,12 +2171,19 @@ def test_execution_cannot_certify_a_newly_changed_collection(tmp_path: Path) -> 
     assert not (tmp_path / "tmp/run.json").exists()
 
 
-@pytest.mark.parametrize("pattern", ["test_examples.txt", "examples.rst"])
-def test_directory_doctest_changes_invalidate_reuse(tmp_path: Path, pattern: str) -> None:
+@pytest.mark.parametrize("pattern", ["test_examples.txt", "examples.rst", "test_namespace.txt"])
+def test_directory_doctest_changes_invalidate_reuse(tmp_path: Path, pattern: str, monkeypatch: pytest.MonkeyPatch) -> None:
     seed_minimal_vault(tmp_path)
     target = tmp_path / "tmp/cases" / pattern
     target.parent.mkdir(parents=True)
-    target.write_text(">>> 6 * 7\n42\n")
+    namespace = pattern == "test_namespace.txt"
+    if namespace:
+        monkeypatch.setenv("ANSWER", "42")
+        (target.parent / "conftest.py").write_text(
+            "import os, pytest\ndef factory(value):\n    @pytest.fixture\n    def answer(): return value\n    return answer\n"
+            "answer = factory(int(os.environ['ANSWER']))\n@pytest.fixture\ndef doctest_namespace(answer): return {'answer': answer}\n"
+        )
+    target.write_text(">>> answer\n42\n" if namespace else ">>> 6 * 7\n42\n")
     command = ["--", sys.executable, "-m", "pytest", "tmp/cases"]
     if pattern.endswith(".rst"):
         command.append("--doctest-glob=*.rst")
@@ -2151,7 +2193,10 @@ def test_directory_doctest_changes_invalidate_reuse(tmp_path: Path, pattern: str
     assert summary_main([*direct, *command]) == 0
     assert summary_main([*aggregate, "--aggregate-from", "tmp/run.json", *command]) == 0
     assert summary_main([*aggregate, "--aggregate", "--reuse-only", *command]) == 0
-    target.write_text(">>> 6 * 7\n41\n")
+    if namespace:
+        monkeypatch.setenv("ANSWER", "41")
+    else:
+        target.write_text(">>> 6 * 7\n41\n")
     assert summary_main([*direct, "--reuse-only", *command]) == 1
     assert summary_main([*aggregate, "--aggregate", "--reuse-only", *command]) == 1
     assert summary_main([*direct, *command]) == 1
@@ -2681,8 +2726,8 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, producer: str)
         env["plugin_autoload_policy"].pop("disable_autoload_option")
         legacy = f"{versions}|{plugin}"
     else:
-        # The preceding writer omitted the sources of imported plugin hooks.
-        legacy = (f"pytest-launcher-v37|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
+        # The preceding writer could certify an unobserved fixture or hook receiver.
+        legacy = (f"pytest-launcher-v38|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
                   f"|pytest_options={env['pytest_options_sha256']}|{plugin}"
                   f"|legacy_bracket_paths={env['junit_legacy_bracket_paths']}|junit_prefix={env['junit_prefix']}")
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]

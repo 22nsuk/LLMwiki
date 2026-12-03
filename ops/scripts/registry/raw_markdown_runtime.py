@@ -9,7 +9,11 @@ from pathlib import Path
 from typing import Any
 
 from ops.scripts.core.policy_runtime import report_path
-from ops.scripts.core.yaml_runtime import dump_simple_yaml, parse_simple_yaml
+from ops.scripts.core.yaml_runtime import (
+    YamlKeyCollision,
+    dump_simple_yaml,
+    parse_simple_yaml,
+)
 from ops.scripts.registry.raw_capture_review_runtime import (
     capture_review_reasons,
     independent_paragraph_rows,
@@ -128,7 +132,7 @@ def _normalized_newlines(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def split_frontmatter(text: str, *, preserve_invalid_header: bool = True) -> tuple[bool, dict[str, Any], str]:
+def split_frontmatter(text: str, *, preserve_invalid_header: bool = True, for_rewrite: bool = False) -> tuple[bool, dict[str, Any], str]:
     normalized = _normalized_newlines(text)
     if not normalized.startswith("---\n"):
         return False, {}, normalized
@@ -140,7 +144,9 @@ def split_frontmatter(text: str, *, preserve_invalid_header: bool = True) -> tup
     frontmatter_text = normalized[4:closing.start()]
     body = normalized[closing.end():]
     try:
-        frontmatter = parse_simple_yaml(frontmatter_text)
+        frontmatter = parse_simple_yaml(frontmatter_text, for_rewrite=for_rewrite)
+    except YamlKeyCollision:
+        raise
     except Exception:  # broad-exception: tolerant_parse_boundary
         # Writers retain malformed metadata verbatim. Body analysis can still
         # use the delimited body independently of the YAML values.
@@ -148,9 +154,9 @@ def split_frontmatter(text: str, *, preserve_invalid_header: bool = True) -> tup
     return True, frontmatter, body
 
 
-def load_raw_markdown_document(path: Path) -> RawMarkdownDocument:
+def load_raw_markdown_document(path: Path, *, for_rewrite: bool = False) -> RawMarkdownDocument:
     text = _normalized_newlines(path.read_text(encoding="utf-8"))
-    frontmatter_present, frontmatter, body = split_frontmatter(text)
+    frontmatter_present, frontmatter, body = split_frontmatter(text, for_rewrite=for_rewrite)
     return RawMarkdownDocument(
         path=path,
         text=text,
@@ -532,7 +538,7 @@ def _quality_report(
 
 
 def normalize_raw_markdown_file(vault: Path, path: Path) -> RawMarkdownNormalizationResult:
-    document = load_raw_markdown_document(path)
+    document = load_raw_markdown_document(path, for_rewrite=True)
     metadata = _build_normalized_metadata(document)
     cleaned_body, removed_noise_classes = _cleanup_body(document, metadata)
     quality = _quality_report(vault, document, cleaned_body, removed_noise_classes)
