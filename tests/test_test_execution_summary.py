@@ -494,6 +494,33 @@ def test_item_settings_with_stable_ids_invalidate_full_evidence(
         assert counts["passed"] == 1
 
 
+def test_bound_fixture_receiver_requires_fresh_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.setenv("SERVICE_ENABLED", "yes")
+    (tmp_path / "conftest.py").write_text(
+        "import os, pytest\nclass Service:\n"
+        "    def __init__(self, enabled): self.enabled = enabled\n"
+        "    @pytest.fixture\n    def available(self): return self.enabled\n"
+        "def pytest_configure(config): config.pluginmanager.register(Service(os.environ['SERVICE_ENABLED'] == 'yes'))\n"
+        "pytest_configure.llmwiki_probe_safe = True\n"
+    )
+    (tmp_path / "test_service.py").write_text("def test_service(available): assert available\n")
+    common = ["--vault", str(tmp_path), "--suite", "full"]
+    run = [*common, "--out", "tmp/run.json", "--junit-xml-path", "tmp/results.xml"]
+    cmd = ["--", sys.executable, "-m", "pytest", "--junitxml", "tmp/results.xml"]
+    assert summary_main([*run, *cmd]) == 0
+    passing = json.loads((tmp_path / "tmp/run.json").read_bytes())
+    assert passing["counts"]["passed"] == 1
+    assert not passing["represents_full_suite"]
+    assert passing["toolchain_fingerprint"] == "unavailable"
+    monkeypatch.setenv("SERVICE_ENABLED", "no")
+    assert summary_main([*run, "--reuse-only", *cmd]) == 1
+    assert summary_main([*common, "--out", "tmp/agg.json", "--aggregate-from", "tmp/run.json", *cmd]) == 1
+    assert summary_main([*run, *cmd]) == 1
+    assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
+
+
 @pytest.mark.parametrize("distributed", [False, True], ids=["opaque-object", "worker-specific-value"])
 def test_unverifiable_parameter_allows_fresh_execution_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, distributed: bool,
@@ -594,8 +621,11 @@ def test_unverified_cmdline_wrapper_only_runs_for_execution(tmp_path: Path, monk
     assert (tmp_path / "tmp/result").read_text() == "passed"
 
 
-@pytest.mark.parametrize("distributed", [False, True], ids=["serial", "xdist"])
-@pytest.mark.parametrize("hook", ["pytest_collection_finish", "pytest_collection_modifyitems"])
+@pytest.mark.parametrize(("hook", "distributed"), [
+    (hook, distributed)
+    for hook in ("pytest_collection_finish", "pytest_collection_modifyitems", "pytest_collectreport")
+    for distributed in (False, True)
+] + [("pytest_report_collectionfinish", False)])  # The terminal reporter runs this hook in serial collection.
 def test_unverified_collection_hook_preserves_execution_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, distributed: bool, hook: str,
 ) -> None:
@@ -605,10 +635,11 @@ def test_unverified_collection_hook_preserves_execution_result(
     result.parent.mkdir(exist_ok=True)
     result.write_text("previous run")
     (tmp_path / "test_sample.py").write_text("def test_ok(): pass\n")
-    guard = "if not session.config.option.collectonly: " if hook == "pytest_collection_modifyitems" else ""
+    argument = "session" if hook == "pytest_collection_modifyitems" else ""
+    guard = "if not session.config.option.collectonly: " if argument else ""
     (tmp_path / "conftest.py").write_text(
         "from pathlib import Path\nresult = Path('tmp/result')\n"
-        f"def {hook}(session):\n    {guard}result.write_text('pending')\n"
+        f"def {hook}({argument}):\n    {guard}result.write_text('pending')\n"
         "def pytest_runtest_logreport(report):\n    if report.when == 'call': result.write_text(report.outcome)\n"
     )
     run = ["--vault", str(tmp_path), "--out", "tmp/run.json"]
@@ -1407,11 +1438,12 @@ def test_explicit_plugin_upgrade_invalidates_pass(
         command.extend(["-p", "sample_package.plugin"])
     elif registration == "object":
         (package / "plugin.py").write_text(
-            "import pytest\nclass Fixtures:\n    @pytest.fixture\n    def release(self): return '1'\n"
+            "class Checks:\n    def pytest_runtest_setup(self, item): item.release = '1'\n"
         )
+        (vault / "test_version.py").write_text("def test_version(request): assert request.node.release == '1'\n")
         (vault / "conftest.py").write_text(
-            "from sample_package.plugin import Fixtures\ndef pytest_configure(config):\n"
-            "    config.pluginmanager.register(Fixtures())\npytest_configure.llmwiki_probe_safe = True\n"
+            "from sample_package.plugin import Checks\ndef pytest_configure(config):\n"
+            "    config.pluginmanager.register(Checks())\npytest_configure.llmwiki_probe_safe = True\n"
         )
     else:
         (vault / "conftest.py").write_text("pytest_plugins = ['sample_package.plugin']\n")

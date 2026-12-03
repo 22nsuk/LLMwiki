@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -229,13 +233,15 @@ Body text.
                 "signature: !!binary SGVsbG8=\nlabels: !!set {red: null, blue: null}\n"
                 "credits: !!omap [{lead: Alice}, {review: Bob}]\n"
                 "roles: !!pairs [{role: author}, {role: editor}]\n"
-                "history: [!!timestamp 2025-12-03, 2025-12-04]\n---\n\n" + body,
+                "history: [!!timestamp 2025-12-03, 2025-12-04]\n"
+                "provenance:\n  sample: |\n    first\n    second\n---\n\n" + body,
                 encoding="utf-8",
             )
             main(["--vault", str(vault), "--path", path.name, "--write", "--report-out", "report.json"])
             _, metadata, written_body = split_frontmatter(path.read_text(encoding="utf-8"))
             self.assertEqual(written_body, "\n" + body)
             self.assertEqual(metadata["history"], [dt.date(2025, 12, 3), "2025-12-04"])
+            self.assertEqual(metadata["provenance"]["sample"], "first\nsecond\n")
             self.assertEqual(metadata["credits"], [("lead", "Alice"), ("review", "Bob")])
             self.assertEqual(metadata["roles"], [("role", "author"), ("role", "editor")])
             self.assertIn("!!omap", path.read_text())
@@ -248,6 +254,26 @@ Body text.
             self.assertEqual(rendered["results"][0]["metadata"]["labels"], ["blue", "red"])
             self.assertEqual(rendered["results"][0]["metadata"]["history"], ["2025-12-03", "2025-12-04"])
             self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
+    def test_preview_hash_matches_write_across_hash_seeds(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            source = vault / "article.md"
+            source.write_text("---\nlabels: !!set {cyan, green, blue, red, white, 42, '42'}\n---\nBody.\n")
+            command = [sys.executable, "-m", "ops.scripts.registry.raw_markdown_normalize",
+                       "--vault", str(vault), "--path", source.name]
+            for seed, args in [("1", []), ("2", ["--write"])]:
+                subprocess.run([*command, "--report-out", f"{seed}.json", *args], check=True,
+                               env={**os.environ, "PYTHONHASHSEED": seed}, cwd=REPO_ROOT, timeout=30)
+            written = hashlib.sha256(source.read_bytes()).hexdigest()
+            for seed in ("1", "2"):
+                report = json.loads((vault / f"{seed}.json").read_bytes())
+                self.assertEqual(report["results"][0]["post_sha256"], written)
+            self.assertEqual(split_frontmatter(source.read_text())[1]["labels"],
+                             {"cyan", "green", "blue", "red", "white", 42, "42"})
 
     def test_report_serialization_failure_preserves_all_sources(self) -> None:
         from tests.minimal_vault_runtime import seed_minimal_vault

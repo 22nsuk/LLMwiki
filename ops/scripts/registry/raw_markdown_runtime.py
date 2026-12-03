@@ -117,7 +117,7 @@ class RawMarkdownNormalizationResult:
         if self.changed:
             if _sha256_text(path.read_text(encoding="utf-8")) != self.pre_sha256:
                 raise ValueError(f"source changed since normalization: {self.path}")
-            path.write_text(self.text, encoding="utf-8")
+            path.write_text(self.text, encoding="utf-8", newline="\n")
 
 
 def _sha256_text(text: str) -> str:
@@ -137,7 +137,7 @@ def split_frontmatter(text: str, *, preserve_invalid_header: bool = True) -> tup
     if closing is None:
         return False, {}, normalized
 
-    frontmatter_text = normalized[4:closing.start()].removesuffix("\n")
+    frontmatter_text = normalized[4:closing.start()]
     body = normalized[closing.end():]
     try:
         frontmatter = parse_simple_yaml(frontmatter_text)

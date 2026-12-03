@@ -70,6 +70,14 @@ def _dump_pairs(dumper: WikiDumper, pairs: _TaggedPairs) -> yaml.SequenceNode:
     return sequence
 
 
+def _dump_set(dumper: WikiDumper, values: set[Any]) -> yaml.MappingNode:
+    node = dumper.represent_set(values)
+    # SafeLoader set members are hashable YAML scalars, possibly of different types.
+    node.value.sort(key=lambda entry: (entry[0].tag, entry[0].value))
+    return node
+
+
+WikiDumper.add_representer(set, _dump_set)
 for _tag in ("tag:yaml.org,2002:omap", "tag:yaml.org,2002:pairs"):
     WikiLoader.add_constructor(_tag, _load_pairs)
 WikiDumper.add_representer(_TaggedPairs, _dump_pairs)

@@ -15,7 +15,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from importlib.machinery import EXTENSION_SUFFIXES
 from importlib.util import find_spec
 from pathlib import Path
-from types import FunctionType, MethodType, ModuleType
+from types import FunctionType, ModuleType
 from typing import TYPE_CHECKING, Any, NoReturn
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -368,7 +368,10 @@ def _install_observer_dispatch(manager: pytest.PytestPluginManager) -> None:
         if name == "pytest_sessionstart" and _MODE == "runtime":
             # The metadata probe only needs the framework's worker lifecycle.
             methods = [impl for impl in methods if _probe_safe_hook(impl)]
-        elif name in {"pytest_configure", "pytest_sessionstart", "pytest_collection_modifyitems", "pytest_collection_finish"}:
+        elif name in {
+            "pytest_configure", "pytest_sessionstart", "pytest_collection_modifyitems",
+            "pytest_collectreport", "pytest_collection_finish", "pytest_report_collectionfinish",
+        }:
             # Check the whole dispatch before the first hook can acquire a
             # resource or overwrite a result, including late registrations.
             _check_probe_hooks(name, methods)
@@ -589,8 +592,7 @@ def _parameter_value(value: Any, containers: dict[int, tuple[int, Any]]) -> Any:
 
 def _fixture_binding(definition: Any, invocation_dir: Path, files: dict[str, str]) -> tuple:
     func = definition.func
-    if isinstance(func, MethodType):
-        func = func.__func__
+    # Bound methods depend on receiver state that the function cannot describe.
     if not isinstance(func, FunctionType):
         raise ValueError("opaque fixture callable")
     code = func.__code__

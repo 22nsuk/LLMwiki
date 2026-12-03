@@ -287,7 +287,7 @@ Each item's record binds its ordered fixture names, resolved scopes and the func
 pytest registered for those names, including overridden fixtures and `usefixtures`.
 Each user fixture binds its implementation file's contents, including files imported
 from outside the release tree. Unreadable implementations require fresh execution.
-Fixture factories also bind plain captured values. Opaque captures require fresh execution.
+Fixture factories also bind plain captured values. Opaque captures and fixtures bound to an instance or class require fresh execution.
 For parametrized tests the per-node record also binds a digest of the collected values,
 including nested plain lists, tuples and dictionaries, their direct or indirect fixture bindings, and parameter scopes. When items share a mutable container, their records bind the group of items
 that can modify it. Opaque parameters require a fresh run.
@@ -346,7 +346,8 @@ run owns JUnit, log files, Pastebin submissions and third-party result reporting
 Independent collection suppresses the JUnit writer and routes pytest file logging
 to the null device, including paths set by configuration and session hooks.
 Independent probes check `pytest_load_initial_conftests`, `pytest_cmdline_main`,
-`pytest_configure`, `pytest_sessionstart`, `pytest_collection_modifyitems`, and `pytest_collection_finish` before their wrappers start.
+`pytest_configure`, `pytest_sessionstart`, `pytest_collection_modifyitems`, `pytest_collectreport`,
+`pytest_collection_finish`, and `pytest_report_collectionfinish` before their wrappers start.
 This includes configuration hooks registered during collection.
 Pytest, xdist and the Hypothesis plugin have supported startup paths. A custom
 hook that only changes process-local settings or registrations can set
