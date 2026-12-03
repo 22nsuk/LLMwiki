@@ -24,6 +24,7 @@ import pytest
 from _pytest import logging as pytest_logging
 from _pytest.junitxml import mangle_test_address, xml_key
 from _pytest.main import pytest_ignore_collect as _default_ignore, wrap_session
+from _pytest.python import get_direct_param_fixture_func
 from _pytest.unittest import TestCaseFunction
 
 if TYPE_CHECKING:
@@ -319,13 +320,13 @@ def _snapshot_cache(cache: Path, snapshot: Path) -> None:
         _block_probe(f"cannot snapshot pytest cache: {exc}")
 
 
-def _probe_safe_startup(impl: HookImpl) -> bool:
+def _probe_safe_hook(impl: HookImpl) -> bool:
     module = impl.function.__module__.partition(".")[0]
     return module in _FRAMEWORK_MODULES or module == "_hypothesis_pytestplugin" or getattr(impl.function, "llmwiki_probe_safe", False)
 
 
-def _check_probe_startup(name: str, methods: Sequence[HookImpl]) -> None:
-    if not all(_probe_safe_startup(impl) for impl in methods):
+def _check_probe_hooks(name: str, methods: Sequence[HookImpl]) -> None:
+    if not all(_probe_safe_hook(impl) for impl in methods):
         _block_probe(f"independent collection cannot replay an unverified {name} hook")
 
 
@@ -350,7 +351,7 @@ def _install_observer_dispatch(manager: pytest.PytestPluginManager) -> None:
 
     def observe_dispatch(name: str, methods: Sequence[HookImpl], kwargs: Mapping[str, Any], firstresult: bool) -> Any:
         if _MODE != "execution" and name in {"pytest_load_initial_conftests", "pytest_cmdline_main"}:
-            _check_probe_startup(name, methods)
+            _check_probe_hooks(name, methods)
         if name == "pytest_cmdline_main" and _MODE != "runtime":
             config = kwargs["config"]
             if _MODE != "execution":
@@ -366,11 +367,11 @@ def _install_observer_dispatch(manager: pytest.PytestPluginManager) -> None:
             methods = [impl for impl in methods if impl.function.__module__ not in {"_pytest.pastebin", "_pytest.junitxml"}]
         if name == "pytest_sessionstart" and _MODE == "runtime":
             # The metadata probe only needs the framework's worker lifecycle.
-            methods = [impl for impl in methods if _probe_safe_startup(impl)]
-        elif name in {"pytest_configure", "pytest_sessionstart"}:
+            methods = [impl for impl in methods if _probe_safe_hook(impl)]
+        elif name in {"pytest_configure", "pytest_sessionstart", "pytest_collection_finish"}:
             # Check the whole dispatch before the first hook can acquire a
             # resource or overwrite a result, including late registrations.
-            _check_probe_startup(name, methods)
+            _check_probe_hooks(name, methods)
         elif name in {"pytest_runtestloop", "pytest_sessionfinish", "pytest_terminal_summary", "pytest_unconfigure"}:
             methods = [method for method in methods if method.function.__module__.partition(".")[0] in _FRAMEWORK_MODULES]
         return dispatch(name, methods, kwargs, firstresult)
@@ -379,7 +380,7 @@ def _install_observer_dispatch(manager: pytest.PytestPluginManager) -> None:
 
 
 def _isolate_outputs(config: pytest.Config) -> None:
-    _check_probe_startup("pytest_configure", config.hook.pytest_configure.get_hookimpls())
+    _check_probe_hooks("pytest_configure", config.hook.pytest_configure.get_hookimpls())
     patch = pytest.MonkeyPatch()
     patch.setattr(pytest_logging, "LoggingPlugin", _ProbeLoggingPlugin)
     config.add_cleanup(patch.undo)
@@ -577,14 +578,32 @@ def _parameter_value(value: Any, containers: dict[int, int]) -> Any:
 def _item_evidence(item: pytest.Item) -> str | None:
     disposition = _collection_outcome(item)
     callspec = getattr(item, "callspec", None)
-    if disposition is None or callspec is None:
+    filters = [arg for mark in item.iter_markers("filterwarnings") for arg in mark.args]
+    if disposition is None or any(type(arg) is not str for arg in filters):
+        return None
+    if callspec is None and not filters:
         return disposition
+    inputs: dict[str, Any] = {"outcome": disposition, "warning_filters": filters}
+    if callspec is not None:
+        if not isinstance(item, pytest.Function):
+            return None
+        bindings = {}
+        for name in callspec.params:
+            definitions = item._fixtureinfo.name2fixturedefs.get(name)
+            if not definitions:
+                return None
+            # Pytest implements direct values with a synthetic pass-through fixture.
+            direct = definitions[-1].func is get_direct_param_fixture_func
+            bindings[name] = (direct, callspec._arg2scope[name].value)
+        inputs["bindings"] = bindings
     try:
-        values = json.dumps(_parameter_value(callspec.params, {}), separators=(",", ":"))
+        if callspec is not None:
+            inputs["parameters"] = _parameter_value(callspec.params, {})
+        encoded = json.dumps(inputs, separators=(",", ":")).encode()
     except (ValueError, RecursionError):
         return None
     # Only the digest crosses the worker and report boundaries.
-    return json.dumps([disposition, hashlib.sha256(values.encode()).hexdigest()])
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _mark_active(mark: pytest.Mark) -> bool | None:

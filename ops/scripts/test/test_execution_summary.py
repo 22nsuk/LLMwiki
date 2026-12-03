@@ -986,6 +986,8 @@ def build_reused_report(
             recorded_counts=dict(existing.get("counts", {})),
         ),
     )
+    if report["source_tree_fingerprint"] != existing["source_tree_fingerprint"]:
+        raise ValueError("reused summary source tree differs from the tested tree")
     if report["execution_environment"]["cache_dependent_selection"]:
         raise ValueError("pytest cache-dependent selection requires fresh execution")
     if recorded_toolchain_fingerprint(existing) != report["toolchain_fingerprint"]:
@@ -1462,6 +1464,7 @@ def _executed_report_for_args(
     *,
     collect_nodeid_digest: dict[str, Any] | None,
 ) -> tuple[dict[str, Any], int]:
+    tested_tree = release_source_tree_fingerprint(vault)
     policy_inputs = _capture_test_policy_inputs(vault, args.policy, collect_nodeid_digest)
     manifest = collect_nodeid_digest if collect_nodeid_digest and collect_nodeid_digest.get("status") == "collected" else None
     initial_environment, initial_inputs = observe_execution_inputs(
@@ -1520,12 +1523,19 @@ def _executed_report_for_args(
     _validate_test_policy_inputs(
         vault, policy_inputs, report["input_fingerprints"], operation="test execution",
     )
+    observed_toolchain = report["toolchain_fingerprint"]
+    if report["source_tree_fingerprint"] != tested_tree:
+        if report["status"] == "pass" and report["represents_full_suite"]:
+            raise ValueError("source tree changed during test execution")
+        # A plugin may write results inside the release tree. Keep the actual
+        # diagnostic outcome, bound to its starting tree and ineligible for reuse.
+        report.update(source_tree_fingerprint=tested_tree, toolchain_fingerprint="unavailable")
     # Failed runs without a final observation still own their diagnostic report.
     # Only completed observations can be compared with pre-execution inputs.
     if executed_inputs is None and result.returncode:
         return report, 130 if interrupted else 1
     if manifest is not None:
-        if manifest.get("toolchain_fingerprint") != report["toolchain_fingerprint"]:
+        if manifest.get("toolchain_fingerprint") != observed_toolchain:
             raise ValueError("executed pytest plugins differ from the collection manifest")
         if initial_inputs != executed_inputs:
             raise ValueError("executed pytest inputs differ from the collection manifest")

@@ -282,9 +282,9 @@ rule excludes a path pytest would otherwise discover, the collection manifest
 and execution report both describe a subset. A nonempty
 `pytest_deselected` notification from the controller or a worker also limits
 the run to a subset. Collection records active pytest skip and xfail marks,
-alongside unittest skips and expected failures on classes and methods, by node ID.
+ordered per-test warning filters, and unittest skips and expected failures by node ID.
 For parametrized tests the per-node record also binds a digest of the collected values,
-including nested plain lists, tuples and dictionaries. Opaque parameters require a fresh run.
+including nested plain lists, tuples and dictionaries, their direct or indirect fixture bindings, and parameter scopes. Opaque parameters require a fresh run.
 Direct and aggregate reuse compare these records,
 and derived subsets must agree for each selected test. Deferred expressions or
 opaque xfail matchers require fresh execution, as do conditional boolean marks without a string reason.
@@ -312,7 +312,10 @@ manifests together before requesting reuse. This covers implicit discovery, conf
 and nested `@argument-files`. Aggregation validates each shard and hashes the
 same bytes. Explicit shard files or an explicit shard directory must match the saved aggregate’s
 inputs, including repeated files. With no shard source specified, a reuse check verifies the recorded
-references. Shards with compatible launchers can use different selectors. The aggregate reports
+references. A reusable pass requires the same source-tree fingerprint before execution and after verification.
+If a plugin writes into the release tree, a limited run retains its diagnostic result with the
+starting fingerprint and an unavailable toolchain. Generating full-suite proof requires a stable tree.
+Rewritten reports and aggregates must match the tree of their original evidence. Shards with compatible launchers can use different selectors. The aggregate reports
 limited coverage when any shard is limited. Collected file paths retain their filesystem spelling so aggregation can
 reopen Unicode filenames and follow the current targets of symlinks. Reuse verifies those hashes through nested aggregates.
 The fingerprint binds source-tree conftests by path and contents. Collection also
@@ -326,7 +329,7 @@ run owns JUnit, log files, Pastebin submissions and third-party result reporting
 Independent collection suppresses the JUnit writer and routes pytest file logging
 to the null device, including paths set by configuration and session hooks.
 Independent probes check `pytest_load_initial_conftests`, `pytest_cmdline_main`,
-`pytest_configure` and `pytest_sessionstart` before their wrappers start.
+`pytest_configure`, `pytest_sessionstart`, and `pytest_collection_finish` before their wrappers start.
 This includes configuration hooks registered during collection.
 Pytest, xdist and the Hypothesis plugin have supported startup paths. A custom
 hook that only changes process-local settings or registrations can set

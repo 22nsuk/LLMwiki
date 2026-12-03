@@ -380,22 +380,41 @@ def test_changed_parameter_ids_invalidate_direct_and_aggregate_reuse(
     assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
 
 
-def test_parameter_values_with_stable_ids_invalidate_full_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("setting", ["parameter", "indirect", "filterwarnings"])
+def test_item_settings_with_stable_ids_invalidate_full_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str,
+) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     monkeypatch.setenv("CASE_ENABLED", "yes")
-    (tmp_path / "conftest.py").write_text(
-        "import os\ndef pytest_generate_tests(metafunc):\n"
-        "    metafunc.parametrize('settings', [{'enabled': os.environ['CASE_ENABLED'] == 'yes'}])\n"
+    source = {
+        "parameter": (
+            "def pytest_generate_tests(metafunc):\n"
+            "    metafunc.parametrize('value', [{'enabled': enabled}], ids=['case'])\n"
+            "def test_case(value): assert value['enabled']\n"
+        ),
+        "indirect": (
+            "@pytest.fixture\ndef value(request): return request.param + 1\n"
+            "def pytest_generate_tests(metafunc):\n"
+            "    metafunc.parametrize('value', [1], indirect=not enabled)\n"
+            "def test_case(value): assert value == 1\n"
+        ),
+        "filterwarnings": (
+            "@pytest.mark.filterwarnings(('ignore' if enabled else 'error') + '::UserWarning')\n"
+            "def test_case(): warnings.warn('case', UserWarning)\n"
+        ),
+    }[setting]
+    (tmp_path / "test_case.py").write_text(
+        "import os, pytest, warnings\nenabled = os.environ['CASE_ENABLED'] == 'yes'\n" + source
     )
-    (tmp_path / "test_case.py").write_text("def test_case(settings): assert settings['enabled']\n")
     common = ["--vault", str(tmp_path), "--suite", "full"]
     manifest, junit = "tmp/manifest.json", "tmp/result.xml"
     direct = [*common, "--out", "tmp/run.json"]
     agg = [*common, "--out", "tmp/aggregate.json"]
     cmd = ["--", sys.executable, "-m", "pytest"]
     assert summary_main([*common, "--collection-only", "--collect-nodeids", "--out", manifest, *cmd]) == 0
-    assert json.loads((tmp_path / manifest).read_bytes())["nodeids"] == ["test_case.py::test_case[settings0]"]
+    expected_id = {"parameter": "[case]", "indirect": "[1]", "filterwarnings": ""}[setting]
+    assert json.loads((tmp_path / manifest).read_bytes())["nodeids"] == [f"test_case.py::test_case{expected_id}"]
     command = [*cmd, "--junitxml", junit]
     assert summary_main([*direct, "--collect-nodeids", "--collection-manifest", manifest, "--junit-xml-path", junit, *command]) == 0
     assert summary_main([*agg, "--aggregate-from", "tmp/run.json", *command]) == 0
@@ -505,6 +524,33 @@ def test_unverified_cmdline_wrapper_only_runs_for_execution(tmp_path: Path, monk
     assert (tmp_path / "tmp/result").read_text() == "passed"
     assert summary_main([*run, "--reuse-only", *cmd]) == 1
     assert (tmp_path / "tmp/result").read_text() == "passed"
+
+
+@pytest.mark.parametrize("distributed", [False, True], ids=["serial", "xdist"])
+def test_unverified_collection_finish_preserves_execution_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, distributed: bool,
+) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    result = tmp_path / "tmp/result"
+    result.parent.mkdir(exist_ok=True)
+    result.write_text("previous run")
+    (tmp_path / "test_sample.py").write_text("def test_ok(): pass\n")
+    (tmp_path / "conftest.py").write_text(
+        "from pathlib import Path\nresult = Path('tmp/result')\n"
+        "def pytest_collection_finish(session): result.write_text('collected')\n"
+        "def pytest_sessionfinish(session): result.write_text('passed')\n"
+    )
+    run = ["--vault", str(tmp_path), "--out", "tmp/run.json"]
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    if distributed:
+        cmd.extend(["-p", "xdist.plugin", "-n1"])
+    assert summary_main([*run, "--collection-only", "--collect-nodeids", *cmd]) == 1
+    assert result.read_text() == "previous run"
+    assert summary_main([*run, *cmd]) == 0
+    assert result.read_text() == "passed"
+    assert summary_main([*run, "--reuse-only", *cmd]) == 1
+    assert result.read_text() == "passed"
 
 
 def test_initial_plugin_hook_keeps_completed_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1202,7 +1248,8 @@ def test_effective_plugin_autoload_policy_controls_reuse_and_collection(
         "def pytest_collection_finish(session):\n"
         "    if session.config.option.collectonly:\n"
         "        loaded = session.config.pluginmanager.hasplugin('xdist')\n"
-        "        Path('tmp/collection-plugins').write_text(str(loaded))\n",
+        "        Path('tmp/collection-plugins').write_text(str(loaded))\n"
+        "pytest_collection_finish.llmwiki_probe_safe = True\n",
         encoding="utf-8",
     )
     command = [sys.executable, "-m", "pytest", test.name]
@@ -1674,6 +1721,51 @@ def test_reuse_rechecks_collected_inputs(tmp_path: Path, monkeypatch: pytest.Mon
     assert fresh.returncode == 1 and b"1 failed" in fresh.stdout
     for request in reuse:
         assert summary_main(request) == 1
+
+
+@pytest.mark.parametrize("operation", ["execution", "reuse"])
+def test_pass_cannot_be_published_for_a_changed_source_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str,
+) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    module = tmp_path / "app.py"
+    module.write_text("VALUE = 1\n")
+    (tmp_path / "conftest.py").write_text(
+        "from pathlib import Path\n"
+        "def pytest_collection_modifyitems():\n"
+        "    if Path('tmp/change-after-test').exists(): Path('app.py').write_text('VALUE = 200\\n')\n"
+    )
+    (tmp_path / "test_app.py").write_text(
+        "from app import VALUE\nfrom pathlib import Path\ndef test_value():\n"
+        "    assert VALUE == 1\n"
+        "    if Path('tmp/arm').exists(): Path('tmp/change-after-test').touch()\n"
+    )
+    run = ["--vault", str(tmp_path), "--suite", "full", "--out", "tmp/run.json"]
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    assert summary_main([*run, *cmd]) == 0
+    stored = tmp_path / "tmp/run.json"
+    original = stored.read_bytes()
+
+    def change_after_check(*args, **kwargs):
+        module.write_text("VALUE = 200\n")
+        return build_reused_report(*args, **kwargs)
+
+    if operation == "execution":
+        (tmp_path / "tmp/arm").touch()
+        with pytest.raises(ValueError, match="source tree"):
+            summary_main([*run, *cmd])
+    else:
+        with (
+            patch("ops.scripts.test.test_execution_summary.build_reused_report", side_effect=change_after_check),
+            pytest.raises(ValueError, match="source tree"),
+        ):
+            summary_main([*run, "--reuse-if-current", *cmd])
+    assert stored.read_bytes() == original
+    assert module.read_text() == "VALUE = 200\n"
+    assert summary_main([*run, "--reuse-only", *cmd]) == 1
+    assert summary_main([*run, *cmd]) == 1
+    assert json.loads(stored.read_bytes())["counts"]["failed"] == 1
 
 
 def test_execution_cannot_certify_a_newly_changed_collection(tmp_path: Path) -> None:
@@ -2167,7 +2259,10 @@ def test_manifest_selects_the_executed_nodeids_with_configured_options(
         assert (tmp_path / log).read_bytes() == b"previous log"
     assert cache_entry.read_bytes() == b"previous cache"
     assert summary_main([*common, "--collection-manifest", manifest, "--out", "tmp/run.json", *command]) == 0
-    assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["passed"] == 1
+    report = json.loads((tmp_path / "tmp/run.json").read_bytes())
+    assert report["counts"]["passed"] == 1
+    assert report["source_tree_fingerprint"] == collected["source_tree_fingerprint"]
+    assert report["toolchain_fingerprint"] == "unavailable"
     assert b'name="test_first[False]"' in xml.read_bytes()
 
 
@@ -2231,8 +2326,8 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, producer: str)
         env["plugin_autoload_policy"].pop("disable_autoload_option")
         legacy = f"{versions}|{plugin}"
     else:
-        # The preceding writer omitted the launcher search path and collapsed distinct xfail matchers.
-        legacy = (f"pytest-launcher-v27|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
+        # The preceding writer did not bind fixture routing or item warning filters.
+        legacy = (f"pytest-launcher-v28|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
                   f"|pytest_options={env['pytest_options_sha256']}|{plugin}"
                   f"|legacy_bracket_paths={env['junit_legacy_bracket_paths']}|junit_prefix={env['junit_prefix']}")
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]

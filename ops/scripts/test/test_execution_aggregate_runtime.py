@@ -220,18 +220,6 @@ def aggregate_status(statuses: list[str]) -> str:
     return "pass"
 
 
-def aggregate_shard_source_tree_status(vault: Path, shards: list[dict[str, Any]]) -> str:
-    current_source_tree_fingerprint = release_source_tree_fingerprint(vault)
-    if not shards:
-        return "fail"
-    if all(
-        str(shard.get("source_tree_fingerprint", "")).strip() == current_source_tree_fingerprint
-        for shard in shards
-    ):
-        return "pass"
-    return "fail"
-
-
 def aggregate_counts(shards: list[dict[str, Any]]) -> dict[str, int]:
     counts = {
         "passed": 0,
@@ -514,8 +502,6 @@ def build_aggregate_report(
     shards = [shard for shard, _ in snapshots]
     statuses = [str(shard.get("status", "fail")) for shard in shards]
     status = aggregate_status(statuses) if shards else "fail"
-    if aggregate_shard_source_tree_status(vault, shards) != "pass":
-        status = "fail"
     if any(not local_corpus_policy_is_current(vault, shard) for shard in shards):
         status = "fail"
     counts = aggregate_counts(shards)
@@ -582,6 +568,8 @@ def build_aggregate_report(
             ),
         },
     )
+    if any(shard.get("source_tree_fingerprint") != envelope["source_tree_fingerprint"] for shard in shards):
+        status = "fail"
     envelope["input_fingerprints"].update({
         f"shard_{index}": digest for index, (_, digest) in enumerate(snapshots, start=1)
     })
