@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-import hashlib
 import json
 from dataclasses import dataclass
 from typing import Any
 
+from ops.scripts.test.test_execution_command_runtime import (
+    recorded_collection_fingerprints,
+    recorded_toolchain_fingerprint,
+)
 from ops.scripts.test.test_execution_evidence_runtime import execution_evidence_failures
 
 REUSE_MISMATCH_SOURCE_TREE = "source_tree_mismatch"
@@ -37,16 +40,8 @@ class ReuseCurrentnessRequest:
     collect_nodeid_digest: dict[str, Any] | None
     local_corpus_policy_current: bool = True
     evidence_artifacts_current: bool = True
-
-
-def _toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
-    python_version = str(execution_environment.get("python_version", "")).strip()
-    pytest_version = str(execution_environment.get("pytest_version", "")).strip()
-    plugin_policy = execution_environment.get("plugin_autoload_policy", {})
-    plugin_policy = plugin_policy if isinstance(plugin_policy, dict) else {}
-    autoload_disabled = bool(plugin_policy.get("autoload_disabled"))
-    raw = f"python={python_version}|pytest={pytest_version}|plugin_autoload_disabled={autoload_disabled}"
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+    current_collection_fingerprints: dict[str, str] | None = None
+    cache_dependent_selection: bool = False
 
 
 def _test_target_fingerprints_match(left: object, right: object) -> bool:
@@ -90,15 +85,20 @@ def _collect_nodeid_digest_matches(
         return False
     return (
         existing_digest.get("status") == "collected"
+        and ("toolchain_fingerprint" not in current
+             or current["toolchain_fingerprint"] == existing.get("toolchain_fingerprint"))
+        and ("ordered_nodeids_sha256" not in current
+             or current["ordered_nodeids_sha256"] == existing.get("input_fingerprints", {}).get("pytest_nodeids"))
+        and current.get("outcome_marks_sha256") == existing.get("input_fingerprints", {}).get("pytest_outcome_marks")
+        and existing_digest.get("test_targets_sha256") == current.get("test_targets_sha256")
         and existing_digest.get("nodeid_count") == current.get("nodeid_count")
         and existing_digest.get("sha256") == current.get("sha256")
     )
 
 
 def _existing_toolchain_fingerprint(existing: dict[str, Any]) -> str:
-    execution_environment = existing.get("execution_environment")
-    if isinstance(execution_environment, dict):
-        return _toolchain_fingerprint(execution_environment)
+    if "execution_environment" in existing:
+        return recorded_toolchain_fingerprint(existing)
     return str(existing.get("toolchain_fingerprint", "")).strip()
 
 
@@ -183,6 +183,10 @@ def _command_identity_checks(
             or existing.get("nodeid_outcome_consistency", {}).get("status") == "pass"
         ),
     }
+    if request.current_collection_fingerprints:
+        checks["collected_nodeids"] = request.current_collection_fingerprints == recorded_collection_fingerprints(existing)
+    if request.cache_dependent_selection:
+        checks["selection_independent_of_pytest_cache"] = False
     if not request.local_corpus_policy_current:
         checks["local_corpus_policy"] = False
     return checks
@@ -238,7 +242,8 @@ def _reuse_currentness_diagnostics_from_request(
 
     existing_toolchain_fingerprint = _existing_toolchain_fingerprint(existing)
     checks["toolchain_fingerprint"] = (
-        existing_toolchain_fingerprint == request.current_toolchain_fingerprint
+        existing_toolchain_fingerprint not in {"", "unavailable"}
+        and existing_toolchain_fingerprint == request.current_toolchain_fingerprint
     )
     if not checks["toolchain_fingerprint"]:
         return _reuse_failure(

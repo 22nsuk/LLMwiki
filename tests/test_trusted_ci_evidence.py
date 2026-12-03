@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import stat
 import subprocess
@@ -69,6 +70,9 @@ def _result(*, subtests_passed: int = 0) -> TimedProcessResult:
 def _ci_environment() -> dict[str, object]:
     return {
         "python_version": "3.12.10",
+        "python_optimize": 0,
+        "pytest_options_sha256": hashlib.sha256(b'["", "", []]').hexdigest(),
+        "python_options_sha256": hashlib.sha256(b"[]").hexdigest(),
         "pytest_version": "8.4.1",
         "plugin_autoload_policy": {
             "env_var": "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
@@ -147,6 +151,7 @@ def _seed_evidence(vault: Path, *, subtests_passed: int = 0) -> Path:
     collection = build_collection_manifest(
         vault,
         suite=contract["collection_suite"],
+        toolchain_fingerprint=toolchain_fingerprint(_ci_environment()),
         semantic_command=contract["collection_semantic_command"],
         nodeids=["tests/test_sample.py::test_sample"],
         selection_kind="full_suite",
@@ -482,45 +487,28 @@ def test_full_suite_sidecar_cli_fails_when_junit_is_missing(
     assert "full-suite sidecar validation failed" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(
-    ("code", "mutator"),
-    [
-        (
-            "source_revision",
-            lambda values: values[SUMMARY_MEMBER].update(source_revision="wrong"),
-        ),
-        (
-            "source_tree_fingerprint",
-            lambda values: values[SUMMARY_MEMBER].update(
-                source_tree_fingerprint="wrong"
-            ),
-        ),
-        (
-            "semantic_command",
-            lambda values: values[SUMMARY_MEMBER].update(
-                semantic_command="wrong command"
-            ),
-        ),
-        (
-            "toolchain_environment",
-            lambda values: values[SUMMARY_MEMBER]["execution_environment"].update(
-                python_version="3.13.0"
-            ),
-        ),
-        ("collection", lambda values: values[COLLECTION_MEMBER].update(nodeid_count=2)),
-        (
-            "junit",
-            lambda values: values[BUNDLE_MANIFEST_MEMBER]["junit"].update(count=2),
-        ),
-    ],
-)
-def test_import_rejects_tampered_evidence_binding(
-    tmp_path: Path, code: str, mutator
-) -> None:
+def _replace_fields(payload, edits):
+    for path, value in edits:
+        parent = payload
+        for key in path[:-1]:
+            parent = parent[key]
+        parent[path[-1]] = value
+
+
+@pytest.mark.parametrize(("code", "path", "value"), [
+    ("source_revision", (SUMMARY_MEMBER, "source_revision"), "wrong"),
+    ("source_tree_fingerprint", (SUMMARY_MEMBER, "source_tree_fingerprint"), "wrong"),
+    ("semantic_command", (SUMMARY_MEMBER, "semantic_command"), "wrong command"),
+    ("toolchain_environment", (SUMMARY_MEMBER, "execution_environment", "python_version"), "3.13.0"),
+    ("toolchain_environment", (COLLECTION_MEMBER, "toolchain_fingerprint"), "f" * 16),
+    ("collection", (COLLECTION_MEMBER, "nodeid_count"), 2),
+    ("junit", (BUNDLE_MANIFEST_MEMBER, "junit", "count"), 2),
+])
+def test_import_rejects_tampered_evidence_binding(tmp_path: Path, code: str, path: tuple, value) -> None:
     vault = tmp_path / "vault"
     vault.mkdir()
     bundle = _seed_evidence(vault)
-    _rewrite_bundle(bundle, mutator)
+    _rewrite_bundle(bundle, lambda payload: _replace_fields(payload, [(path, value)]))
     report = _run_import(vault, bundle)
     assert report["status"] == "fail"
     assert code in {
@@ -610,81 +598,27 @@ def test_import_rejects_junit_outcome_and_subtest_drift(
     )
 
 
-@pytest.mark.parametrize(
-    ("case", "mutator"),
-    [
-        (
-            "wrong-concrete-command",
-            lambda values: (
-                values[COLLECTION_MEMBER].update(
-                    semantic_command="-m pytest -p no:cacheprovider"
-                ),
-                values[SUMMARY_MEMBER]["pytest_collect_nodeid_digest"].update(
-                    command="-m pytest -p no:cacheprovider"
-                ),
-            ),
-        ),
-        (
-            "selector-subset-substitution",
-            lambda values: values[COLLECTION_MEMBER].update(
-                selection_kind="selector_subset"
-            ),
-        ),
-        (
-            "collection-suite-substitution",
-            lambda values: values[COLLECTION_MEMBER].update(
-                suite="report-contract-summary"
-            ),
-        ),
-        (
-            "explicit-deselection-drift",
-            lambda values: values[COLLECTION_MEMBER].update(
-                deselected_tests=[
-                    {
-                        "nodeid": "tests/test_sample.py::test_sample",
-                        "reason": "tampered",
-                        "policy_ref": "",
-                        "risk_owner": "",
-                        "expires_at": "",
-                        "release_blocking": False,
-                        "expected_to_pass_after_refresh": False,
-                    }
-                ]
-            ),
-        ),
-        (
-            "collection-lifecycle-drift",
-            lambda values: values[COLLECTION_MEMBER][
-                "deselection_lifecycle"
-            ].update(status="fail"),
-        ),
-        (
-            "summary-lifecycle-drift",
-            lambda values: values[SUMMARY_MEMBER]["deselection_lifecycle"].update(
-                status="fail"
-            ),
-        ),
-        (
-            "summary-shard-suite-drift",
-            lambda values: values[SUMMARY_MEMBER]["shards"][0].update(
-                suite="selector-subset"
-            ),
-        ),
-        (
-            "summary-shard-count-drift",
-            lambda values: values[SUMMARY_MEMBER]["shards"][0]["counts"].update(
-                passed=2
-            ),
-        ),
-    ],
-)
-def test_import_rejects_collection_selection_and_deselection_drift(
-    tmp_path: Path, case: str, mutator
-) -> None:
+@pytest.mark.parametrize(("case", "edits"), [
+    ("wrong-concrete-command", [
+        ((COLLECTION_MEMBER, "semantic_command"), "-m pytest -p no:cacheprovider"),
+        ((SUMMARY_MEMBER, "pytest_collect_nodeid_digest", "command"), "-m pytest -p no:cacheprovider"),
+    ]),
+    ("selector-subset-substitution", [((COLLECTION_MEMBER, "selection_kind"), "selector_subset")]),
+    ("collection-suite-substitution", [((COLLECTION_MEMBER, "suite"), "report-contract-summary")]),
+    ("explicit-deselection-drift", [((COLLECTION_MEMBER, "deselected_tests"), [{
+        "nodeid": "tests/test_sample.py::test_sample", "reason": "tampered", "policy_ref": "",
+        "risk_owner": "", "expires_at": "", "release_blocking": False, "expected_to_pass_after_refresh": False,
+    }])]),
+    ("collection-lifecycle-drift", [((COLLECTION_MEMBER, "deselection_lifecycle", "status"), "fail")]),
+    ("summary-lifecycle-drift", [((SUMMARY_MEMBER, "deselection_lifecycle", "status"), "fail")]),
+    ("summary-shard-suite-drift", [((SUMMARY_MEMBER, "shards", 0, "suite"), "selector-subset")]),
+    ("summary-shard-count-drift", [((SUMMARY_MEMBER, "shards", 0, "counts", "passed"), 2)]),
+])
+def test_import_rejects_collection_selection_and_deselection_drift(tmp_path: Path, case: str, edits) -> None:
     vault = tmp_path / case
     vault.mkdir()
     bundle = _seed_evidence(vault)
-    _rewrite_bundle_consistently(bundle, json_mutator=mutator)
+    _rewrite_bundle_consistently(bundle, json_mutator=lambda payload: _replace_fields(payload, edits))
 
     report = _run_import(vault, bundle)
 
@@ -694,6 +628,16 @@ def test_import_rejects_collection_selection_and_deselection_drift(
         and item["status"] == "fail"
         for item in report["checks"]
     )
+
+
+def test_import_rejects_summary_with_different_collection_order(tmp_path: Path) -> None:
+    bundle = _seed_evidence(tmp_path)
+    _rewrite_bundle_consistently(bundle, json_mutator=lambda data: data[SUMMARY_MEMBER]["input_fingerprints"].update(
+        pytest_nodeids="0" * 64,
+    ))
+    result = _run_import(tmp_path, bundle)
+    assert result["status"] == "fail"
+    assert any(check["code"] == "collection" and "order differs" in check["message"] for check in result["checks"])
 
 
 def test_import_rejects_forged_verification_json_and_wrong_subject(

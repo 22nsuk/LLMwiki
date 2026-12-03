@@ -353,7 +353,14 @@ delimiter. A blank line inside a comment, a start tag, or the element body
 preserves that scope across Markdown blocks. Markdown code examples
 retain literal tags. Embedded Markdown references resolve using the label spelling
 in the capture. HTML character references supply display text after link recognition.
-Lead selection skips the same leading transport headers as normalization.
+Lead selection excludes a delimited YAML header even when its values cannot be parsed.
+Lead selection and normalization stop removing transport headers at the
+`Markdown Content:` delimiter. For captures with frontmatter and no delimiter, only standalone
+paragraphs duplicating that metadata count as transport headers. Normalization
+retains one delimiter when the first article paragraph would otherwise be
+reinterpreted as transport metadata on the next write. A differing
+header value ends the prefix. Lines inside multi-line inline code remain part of
+the article even when they spell `Markdown Content:`.
 Unrecognized notices may still
 qualify as prose. Stored Markdown retains the original wording.
 
@@ -410,13 +417,31 @@ and register recovered bodies separately. A clear result means no recognized
 signal. Old report shapes remain readable; regenerate reports before relying on
 the new checks. Capture review does not change route/absorption authority.
 
+Normalization removes a cookie banner only when standalone consent controls lead
+to its closing action row. It preserves quoted notices, unfinished banners,
+intervening article prose and code examples. Checkbox-only lists and removable standalone blob images or URLs can occur
+between the opening and closing controls. The closing action row may be
+immediately followed by article text in the same paragraph. Blob cleanup
+preserves lines inside multiline code spans and link destinations. Cookie and
+blob cleanup preserve HTML quotations, code examples and comments, including
+opening tags and comments that span Markdown blocks. Metadata repairs retain structured
+YAML values and explicit timestamp types. The JSON report represents dates as ISO text, binary values as Base64 text,
+and sets as sorted arrays. If distinct YAML keys compare equal in Python (such as `true` and `1`) or produce the same JSON object name,
+normalization reports an error. Write mode checks that the complete report is valid UTF-8 JSON before editing any source.
+Non-finite numeric values and unpaired Unicode surrogates cause this check to fail.
+Preview and write mode report the original and proposed SHA-256 hashes for every path.
+When symbolic links or hard links name the same file, `changed_count` counts the
+file once and write mode edits it once. If the paths imply different content
+(for example, different filename-derived titles), the batch fails before writing.
+Body-only cleanup preserves the original frontmatter.
+
 Both report producers bind the complete raw and source-page file sets in
 `input_fingerprints.raw_files` and `input_fingerprints.source_pages`. Each digest
 covers sorted unique matrix paths, availability states, and full-file SHA-256
 hashes from the same reads used by the checks. Raw tail edits, source body edits,
 deletion/restoration, and changes to the referenced file set affect these
 digests. Reordering matrix rows leaves the file-set digests unchanged; the
-separate matrix byte fingerprint still changes. These digests are separate from
+separate matrix byte fingerprint covers the exact UTF-8 bytes consumed during admission. These digests are separate from
 the public `source_tree_fingerprint` and do not expose private file contents.
 Regenerate older reports before relying on corpus content identity: reports
 without these keys remain readable historical evidence but cannot establish it.

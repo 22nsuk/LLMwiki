@@ -299,12 +299,20 @@
       "properties": {
         "python_version": {
           "type": "string",
-          "pattern": "^\\d+\\.\\d+\\.\\d+.*$"
+          "pattern": "^(unavailable|\\d+\\.\\d+\\.\\d+.*)$"
         },
         "pytest_version": {
           "type": "string",
           "minLength": 1
         },
+        "python_optimize": { "type": ["integer", "null"], "minimum": 0 },
+        "collection_plugins_digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "cache_dependent_selection": { "type": "boolean", "description": "The selected tests or their execution order depend on mutable pytest cache state." },
+        "junit_legacy_bracket_paths": { "type": "boolean", "description": "The selected pytest JUnit writer treats the first bracket anywhere in a node ID as the parameter boundary." },
+        "junit_prefix": { "type": "string", "description": "Effective pytest JUnit classname prefix for matching XML cases to collected node IDs." },
+        "configured_selection": { "type": "boolean", "description": "Effective options from configuration, environment, or startup hooks limit collection or prevent full-suite proof." },
+        "pytest_options_sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
+        "python_options_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "plugin_autoload_policy": {
           "type": "object",
           "additionalProperties": false,
@@ -322,6 +330,7 @@
             "value": {
               "type": "string"
             },
+            "disable_autoload_option": { "type": "boolean" },
             "autoload_disabled": {
               "type": "boolean"
             },
@@ -470,9 +479,15 @@
           "type": "string",
           "pattern": "^(independent|missing|[a-f0-9]{64})$"
         },
+        "toolchain_fingerprint": { "type": "string", "pattern": "^[a-f0-9]{16}$" },
+        "test_targets_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "manifest_path": { "type": "string", "minLength": 1 },
         "manifest_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "collection_plugins_digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "manifest_schema": { "const": "ops/schemas/test-execution-collection-manifest.schema.json" },
+        "skip_marks_sha256": { "description": "Legacy skip-only digest from earlier producers.", "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "outcome_marks_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "ordered_nodeids_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "manifest_nodeids_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "source_tree_fingerprint": { "type": "string", "minLength": 1 },
         "source_revision": { "type": "string", "minLength": 1 }
@@ -746,6 +761,7 @@
           "type": "string",
           "enum": ["pass", "attention", "skipped"]
         },
+        "junit_prefix": { "type": "string", "description": "Classname prefix captured from the executing JUnit writer." },
         "observed_count": {
           "type": "integer",
           "minimum": 0

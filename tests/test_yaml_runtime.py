@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import datetime as dt
 import unittest
 from pathlib import Path
 
 import yaml
 
-from ops.scripts.core.yaml_runtime import WikiLoader, parse_simple_yaml
+from ops.scripts.core.yaml_runtime import (
+    WikiLoader,
+    dump_simple_yaml,
+    parse_simple_yaml,
+)
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
@@ -33,6 +38,16 @@ class YamlRuntimeTest(unittest.TestCase):
         data = parse_simple_yaml(text)
         self.assertEqual(data["note"], "line one\nline two\n")
         self.assertEqual(data["aliases"], ["alpha", "beta"])
+
+    def test_timestamp_tags_and_date_like_strings_survive_both_readers(self) -> None:
+        data = {"values": ["2025-12-03", dt.date(2025, 12, 3), dt.datetime(2025, 12, 3, tzinfo=dt.UTC)]}
+        serialized = dump_simple_yaml(data)
+        self.assertEqual(parse_simple_yaml(serialized), data)
+        self.assertEqual(yaml.safe_load(serialized), data)
+
+    def test_rewrite_keeps_typed_keys_and_same_key_merge_overrides(self) -> None:
+        text = "base: &base {true: old}\nextra: {<<: *base, true: new, 'true': text}\n"
+        self.assertEqual(parse_simple_yaml(text, for_rewrite=True)["extra"], {True: "new", "true": "text"})
 
     def test_unquoted_date_like_scalar_stays_string(self) -> None:
         data = parse_simple_yaml("created: 2026-04-13\n")

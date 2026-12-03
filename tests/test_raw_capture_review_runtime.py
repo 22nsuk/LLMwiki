@@ -285,6 +285,7 @@ def test_credit_spans_keep_surrounding_text(line, lead):
     (f"# Heading <script>\n\n```js\n\n</script>\n\n<style>{OTHER}</style>{ARTICLE}", ARTICLE),
     (f"<div><script>\n\n{OTHER}\n\n</script><p>{ARTICLE}</p></div>", ARTICLE),
     (f"Title: {TITLE}\nMarkdown Content:\n{ARTICLE}", ARTICLE),
+    (f"---\ntitle: Capture\n---\n\nTitle: Article material\n{ARTICLE}", f"Title: Article material {ARTICLE}"),
     (f"{ARTICLE}\nTitle: new weekday schedule", f"{ARTICLE} Title: new weekday schedule"),
     (f'*Archive* <span title="old\nbuilding">library</span> {ARTICLE}',
      f'*Archive* <span title="old building">library</span> {ARTICLE}'),

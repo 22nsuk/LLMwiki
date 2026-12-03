@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import builtins
 import json
 import os
 import signal
@@ -17,8 +18,10 @@ pytestmark = pytest.mark.subprocess
 
 
 @pytest.mark.skipif(not Path("/proc/self/stat").is_file(), reason="Linux procfs verifies descendant exit")
-@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
-def test_parent_signal_kills_descendant_even_after_output_eof(tmp_path: Path, signum: signal.Signals) -> None:
+@pytest.mark.parametrize("signal_name", ["SIGINT", "SIGTERM"])
+def test_parent_signal_kills_descendant_even_after_output_eof(tmp_path: Path, signal_name: str) -> None:
+    signum = signal.Signals[signal_name]
+
     class RecordingBackend(PosixProcessBackend):
         def start(self, *args, **kwargs):
             self.process = super().start(*args, **kwargs)
@@ -70,8 +73,10 @@ def test_parent_signal_kills_descendant_even_after_output_eof(tmp_path: Path, si
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process-group cleanup")
-@pytest.mark.parametrize("failure", [OSError, KeyboardInterrupt])
-def test_heartbeat_error_reaps_process_before_returning(tmp_path: Path, failure: type[BaseException]) -> None:
+@pytest.mark.parametrize("failure_name", ["OSError", "KeyboardInterrupt"])
+def test_heartbeat_error_reaps_process_before_returning(tmp_path: Path, failure_name: str) -> None:
+    failure = getattr(builtins, failure_name)
+
     class RecordingBackend(PosixProcessBackend):
         def start(self, *args, **kwargs):
             self.process = super().start(*args, **kwargs)

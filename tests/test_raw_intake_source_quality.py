@@ -207,10 +207,6 @@ used as a cleaned lead without carrying navigation boilerplate.
             vault = Path(temp_dir)
             seed_minimal_vault(vault)
             (vault / "raw").mkdir(exist_ok=True)
-            (vault / "raw" / "source.md").write_text(
-                "---\ntitle: Metadata only\nsource: synthetic\n---\n",
-                encoding="utf-8",
-            )
             write_source(
                 vault / "wiki" / "source--quality.md",
                 summary=(
@@ -227,14 +223,20 @@ used as a cleaned lead without carrying navigation boilerplate.
             matrix_path = vault / "runs" / "matrix.json"
             write_matrix(matrix_path, [matrix_entry()])
 
-            report = build_report(vault, matrix_path=matrix_path)
+            for title in ("Metadata only", "Report: archival record"):
+                with self.subTest(title=title):
+                    (vault / "raw" / "source.md").write_text(
+                        f"---\ntitle: {title}\nnote: |\n  " + "Metadata about collection. " * 6 + "\n\n---\n",
+                        encoding="utf-8",
+                    )
+                    report = build_report(vault, matrix_path=matrix_path)
 
-            finding = report["findings"][0]
-            self.assertEqual(report["status"], "fail")
-            self.assertEqual(finding["quality_status"], "fail")
-            self.assertEqual(finding["cleaned_raw_lead"]["status"], "empty")
-            self.assertIn("raw_body_empty", finding["issues"])
-            self.assertEqual(validate_with_schema(report, load_schema(SCHEMA_PATH)), [])
+                    finding = report["findings"][0]
+                    self.assertEqual(report["status"], "fail")
+                    self.assertEqual(finding["quality_status"], "fail")
+                    self.assertEqual(finding["cleaned_raw_lead"]["status"], "empty")
+                    self.assertIn("raw_body_empty", finding["issues"])
+                    self.assertEqual(validate_with_schema(report, load_schema(SCHEMA_PATH)), [])
 
     def test_low_content_promoted_action_fails_gate(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

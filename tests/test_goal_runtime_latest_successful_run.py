@@ -123,6 +123,25 @@ class GoalRuntimeLatestSuccessfulRunTests(unittest.TestCase):
         assert selected is not None
         self.assertEqual(selected.goal_run_id, "usable-session")
 
+    def test_later_history_update_changes_latest_successful_selection(self) -> None:
+        from ops.scripts.mechanism.set_mechanism_run_history import (
+            set_mechanism_run_history,
+        )
+        from tests.minimal_vault_runtime import seed_minimal_vault
+        from tests.test_planning_gate_validate import seed_mechanism_run_artifacts
+
+        seed_minimal_vault(self.vault)
+        self._write_successful_session("older", generated_at="2026-06-18T09:00:00Z")
+        self._write_successful_session("newer", generated_at="2026-06-18T10:00:00Z")
+        run_id = "newer-run-01"
+        seed_mechanism_run_artifacts(self.vault, run_id, ledger_status="complete")
+        for status, expected in (("quarantined", "older"), ("archived", "older"), ("active", "newer")):
+            with self.subTest(status=status):
+                set_mechanism_run_history(self.vault, run_id, status=status, reason="review", by="test")
+                selected = latest_successful_goal_run(self.vault)
+                assert selected is not None
+                self.assertEqual(selected.goal_run_id, expected)
+
     def test_cli_prints_goal_run_id(self) -> None:
         self._write_successful_session(
             "cli-session",
