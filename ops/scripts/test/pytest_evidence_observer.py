@@ -587,17 +587,22 @@ def _item_evidence(item: pytest.Item) -> str | None:
     fixtures = getattr(item, "fixturenames", ())
     if callspec is None and not filters and not fixtures:
         return disposition
-    inputs: dict[str, Any] = {"outcome": disposition, "warning_filters": filters, "fixtures": fixtures}
+    fixture_info = getattr(item, "_fixtureinfo", None)
+    definitions = getattr(fixture_info, "name2fixturedefs", {})
+    # An overriding fixture can request its parent by the same name. Each
+    # definition already carries the scope pytest resolved for this session.
+    fixture_scopes = [(name, [definition.scope for definition in definitions.get(name, ())]) for name in fixtures]
+    inputs: dict[str, Any] = {"outcome": disposition, "warning_filters": filters, "fixtures": fixture_scopes}
     if callspec is not None:
         if not isinstance(item, pytest.Function):
             return None
         bindings = {}
         for name in callspec.params:
-            definitions = item._fixtureinfo.name2fixturedefs.get(name)
-            if not definitions:
+            defs = definitions.get(name)
+            if not defs:
                 return None
             # Pytest implements direct values with a synthetic pass-through fixture.
-            direct = definitions[-1].func is get_direct_param_fixture_func
+            direct = defs[-1].func is get_direct_param_fixture_func
             bindings[name] = (direct, callspec._arg2scope[name].value)
         inputs["bindings"] = bindings
     try:

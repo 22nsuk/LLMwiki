@@ -62,7 +62,7 @@ from ops.scripts.test.test_execution_summary import (
 )
 
 
-def _read_summary_snapshot(vault: Path, path_value: str | Path) -> tuple[dict[str, Any], str]:
+def read_summary_snapshot(vault: Path, path_value: str | Path) -> tuple[dict[str, Any], str]:
     path = vault / path_value
     raw = path.read_bytes()
     payload = json.loads(raw.decode("utf-8"))
@@ -76,7 +76,7 @@ def _read_summary_snapshot(vault: Path, path_value: str | Path) -> tuple[dict[st
 
 
 def load_test_execution_summary(vault: Path, path_value: str | Path) -> dict[str, Any]:
-    return _read_summary_snapshot(vault, path_value)[0]
+    return read_summary_snapshot(vault, path_value)[0]
 
 
 @dataclass(frozen=True)
@@ -460,7 +460,7 @@ def aggregate_evidence_artifact_consistency(
                 path = (vault / reference["path"]).resolve()
                 if path in ancestors:
                     raise ValueError("cyclic test execution summary shard reference")
-                leaf, digest = _read_summary_snapshot(vault, path)
+                leaf, digest = read_summary_snapshot(vault, path)
                 if digest != shard.get("input_fingerprints", {}).get(f"shard_{index}"):
                     raise ValueError("test execution summary shard changed since aggregation")
                 result = aggregate_evidence_artifact_consistency(
@@ -500,7 +500,7 @@ def build_aggregate_report(
     policy, resolved_policy_path = load_policy(vault, policy_path)
     runtime_context = context or RuntimeContext.from_policy(policy)
     generated_at = runtime_context.isoformat_z()
-    snapshots = [_read_summary_snapshot(vault, path) for path in shard_paths]
+    snapshots = [read_summary_snapshot(vault, path) for path in shard_paths]
     shards = [shard for shard, _ in snapshots]
     statuses = [str(shard.get("status", "fail")) for shard in shards]
     status = aggregate_status(statuses) if shards else "fail"

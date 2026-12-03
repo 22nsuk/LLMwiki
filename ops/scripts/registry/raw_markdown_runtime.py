@@ -113,6 +113,12 @@ class RawMarkdownNormalizationResult:
     quality: RawMarkdownQualityReport
     text: str
 
+    def write_if_changed(self, path: Path) -> None:
+        if self.changed:
+            if _sha256_text(path.read_text(encoding="utf-8")) != self.pre_sha256:
+                raise ValueError(f"source changed since normalization: {self.path}")
+            path.write_text(self.text, encoding="utf-8")
+
 
 def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -564,8 +570,7 @@ def normalize_raw_markdown_file(vault: Path, path: Path) -> RawMarkdownNormaliza
 
 def apply_raw_markdown_normalization(vault: Path, path: Path) -> RawMarkdownNormalizationResult:
     result = normalize_raw_markdown_file(vault, path)
-    if result.changed:
-        path.write_text(result.text, encoding="utf-8")
+    result.write_if_changed(path)
     return result
 
 

@@ -6,7 +6,8 @@ import json
 import shlex
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -78,6 +79,7 @@ from ops.scripts.test.test_execution_command_runtime import (
 from ops.scripts.test.test_execution_derivation_runtime import (
     build_collection_manifest,
     canonical_json_sha256,
+    collection_manifest_bytes_match,
     derive_subset_summary,
     load_collection_manifest_digest,
     parse_junit_testcases,
@@ -547,6 +549,8 @@ def _test_execution_observations(
     if collect_nodeid_digest is None:
         collect_nodeid_digest = _default_collect_nodeid_digest()
     nodeid_outcome_consistency = _nodeid_outcome_consistency(counts, collect_nodeid_digest)
+    if not collection_manifest_bytes_match(vault, collect_nodeid_digest):
+        nodeid_outcome_consistency.update(status="fail", reason="collection manifest missing or changed")
     evidence_artifacts = list(request.evidence_artifacts or [])
     evidence_artifact_consistency = _evidence_artifact_consistency(
         vault,
@@ -820,12 +824,12 @@ def _build_release_contract_diagnosis(
     return diagnosis
 
 
-def _unavailable_reuse_diagnostics(vault: Path, error: Exception) -> dict[str, Any]:
+def _unavailable_reuse_diagnostics(vault: Path, load_error: str) -> dict[str, Any]:
     return {
         "reusable": False,
         "result_reusable": False,
         "reason": REUSE_MISMATCH_MISSING_SUMMARY,
-        "load_error": type(error).__name__,
+        "load_error": load_error,
         "current_source_revision": resolve_source_revision(vault).revision,
         "observed_source_revision": "",
         "current_source_tree_fingerprint": release_source_tree_fingerprint(vault),
@@ -858,7 +862,7 @@ def reuse_currentness_diagnostics(
     except (OSError, UnicodeError, ValueError, yaml.YAMLError) as exc:
         # An unavailable input invalidates optional cached evidence. The normal
         # execution path still loads and validates the requested policy.
-        diagnostics = _unavailable_reuse_diagnostics(vault, exc)
+        diagnostics = _unavailable_reuse_diagnostics(vault, type(exc).__name__)
         diagnostics["checks"] = {"policy": False}
         return diagnostics
     generated_at = RuntimeContext.from_policy(policy).isoformat_z()
@@ -870,6 +874,7 @@ def reuse_currentness_diagnostics(
     current_execution_environment, current_target_fingerprints, collection_fingerprints = execution_environment_and_targets(
         vault, command, timeout_seconds=collect_timeout_seconds,
     )
+    digest = collect_nodeid_digest or existing.get("pytest_collect_nodeid_digest", {})
     return reuse_currentness_diagnostics_from_state(
         ReuseCurrentnessRequest(
             existing=existing,
@@ -887,12 +892,34 @@ def reuse_currentness_diagnostics(
             collect_nodeids=collect_nodeids,
             collect_nodeid_digest=collect_nodeid_digest,
             local_corpus_policy_current=local_corpus_policy_is_current(vault, existing),
-            evidence_artifacts_current=_evidence_artifact_consistency(
+            evidence_artifacts_current=collection_manifest_bytes_match(vault, digest) and _evidence_artifact_consistency(
                 vault, counts=existing.get("counts", {}),
                 evidence_artifacts=existing.get("evidence_artifacts", []),
             )["status"] != "fail",
         )
     )
+
+
+class _UnavailableReuseSource(ValueError):
+    pass
+
+
+@contextmanager
+def _stable_reuse_source(vault: Path, path: Path) -> Iterator[dict[str, Any]]:
+    from ops.scripts.test.test_execution_aggregate_runtime import read_summary_snapshot
+
+    try:
+        existing, sha256 = read_summary_snapshot(vault, path)
+    except (OSError, ValueError) as exc:
+        raise _UnavailableReuseSource(type(exc).__name__) from exc
+    yield existing
+    # Both diagnostics and report construction can run pytest collection hooks.
+    try:
+        current_sha256 = _sha256_file(path)
+    except OSError as exc:
+        raise _UnavailableReuseSource(type(exc).__name__) from exc
+    if current_sha256 != sha256:
+        raise _UnavailableReuseSource("summary bytes changed during collection")
 
 
 def reusable_summary_diagnostics_for_path(
@@ -906,26 +933,17 @@ def reusable_summary_diagnostics_for_path(
     deselection_policy_path: str | None = None,
     collect_timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
-    path = Path(path_value)
+    path = vault / path_value
     try:
-        existing = _load_summary(vault, path)
-    except (OSError, json.JSONDecodeError, ValueError) as exc:
-        return {
-            **_unavailable_reuse_diagnostics(vault, exc),
-            "path": report_path(vault, path if path.is_absolute() else vault / path),
-        }
-    diagnostics = reuse_currentness_diagnostics(
-        existing,
-        vault=vault,
-        collect_timeout_seconds=collect_timeout_seconds,
-        command=command,
-        suite=suite,
-        collect_nodeids=collect_nodeids,
-        collect_nodeid_digest=collect_nodeid_digest,
-        deselection_policy_path=deselection_policy_path,
-    )
-    diagnostics["path"] = report_path(vault, path if path.is_absolute() else vault / path)
-    return diagnostics
+        with _stable_reuse_source(vault, path) as existing:
+            diagnostics = reuse_currentness_diagnostics(
+                existing, vault=vault, command=command, suite=suite, collect_nodeids=collect_nodeids,
+                collect_nodeid_digest=collect_nodeid_digest, deselection_policy_path=deselection_policy_path,
+                collect_timeout_seconds=collect_timeout_seconds,
+            )
+    except _UnavailableReuseSource as exc:
+        diagnostics = _unavailable_reuse_diagnostics(vault, str(exc))
+    return {**diagnostics, "path": report_path(vault, path)}
 
 
 def reusable_summary_is_current(
@@ -1224,10 +1242,9 @@ def _run_aggregate_cli(vault: Path, args: argparse.Namespace) -> int:
 def _collect_nodeid_digest_for_args(vault: Path, args: argparse.Namespace) -> dict[str, Any] | None:
     if not args.collect_nodeids:
         return None
-    manifest_digest = None
     if args.collection_manifest and not args.collection_only:
         try:
-            manifest_digest = load_collection_manifest_digest(
+            return load_collection_manifest_digest(
                 vault, args.collection_manifest, expected_suite=args.suite,
                 expected_semantic_command=_collection_semantic_command_text(vault, args.command),
             )
@@ -1235,22 +1252,8 @@ def _collect_nodeid_digest_for_args(vault: Path, args: argparse.Namespace) -> di
             if args.reuse_only:
                 return None
             raise
-        if not args.reuse_only:
-            return manifest_digest
     if args.reuse_only:
-        try:
-            existing = _load_summary(vault, args.reuse_from or args.out)
-        except (OSError, json.JSONDecodeError, ValueError):
-            return None
-        existing_digest = existing.get("pytest_collect_nodeid_digest")
-        if not isinstance(existing_digest, dict):
-            return None
-        # A no-write hit must leave the stored summary bound to the exact manifest.
-        # Normal reuse can record a refreshed manifest with the same node IDs.
-        if (manifest_digest and not args.refresh_revision_if_same_tree
-                and manifest_digest["manifest_sha256"] != existing_digest.get("manifest_sha256")):
-            return None
-        return manifest_digest or dict(existing_digest)
+        return None  # The candidate supplies its recorded digest.
     policy, _ = load_policy(vault, args.policy)
     runtime_context = RuntimeContext.from_policy(policy)
     generated_at = runtime_context.isoformat_z()
@@ -1368,46 +1371,60 @@ def _reuse_without_writing(
 ) -> bool:
     if not args.reuse_only:
         return False
-    if not args.refresh_revision_if_same_tree:
-        return True
-    if args.reuse_from and (vault / args.reuse_from).resolve() != (vault / args.out).resolve():
-        return False
     previous = existing.get("pytest_collect_nodeid_digest", {})
     if digest and previous.get("manifest_sha256") != digest.get("manifest_sha256"):
-        return False
-    inputs = _capture_test_policy_inputs(vault, args.policy, digest or previous)
-    return all(existing["input_fingerprints"].get(key) == value for key, value in inputs.items())
+        if args.refresh_revision_if_same_tree:
+            return False
+        raise _UnavailableReuseSource("exact reuse requires the recorded collection manifest")
+    if args.refresh_revision_if_same_tree:
+        if args.reuse_from and (vault / args.reuse_from).resolve() != (vault / args.out).resolve():
+            return False
+        inputs = _capture_test_policy_inputs(vault, args.policy, digest or previous)
+        if any(existing["input_fingerprints"].get(key) != value for key, value in inputs.items()):
+            return False
+    # A byte-identical manifest at a new path cannot repair a dangling reference in a no-write hit.
+    if digest and digest.get("manifest_path") != previous.get("manifest_path") and not collection_manifest_bytes_match(vault, previous):
+        raise _UnavailableReuseSource("stored collection manifest changed")
+    return True
 
 
 def _try_reuse(vault: Path, args: argparse.Namespace, digest: dict[str, Any] | None) -> int | None:
     path = vault / (args.reuse_from or args.out)
+    report = None
     try:
-        existing = _load_summary(vault, path)
-    except (OSError, json.JSONDecodeError, ValueError) as exc:
-        diagnostics = _unavailable_reuse_diagnostics(vault, exc)
+        with _stable_reuse_source(vault, path) as existing:
+            if args.reuse_only and args.collect_nodeids and not args.collection_manifest:
+                digest = existing.get("pytest_collect_nodeid_digest")
+            diagnostics = reuse_currentness_diagnostics(
+                existing, vault=vault, command=args.command, suite=args.suite, collect_nodeids=args.collect_nodeids,
+                collect_nodeid_digest=digest, collect_timeout_seconds=args.collect_timeout_seconds,
+                deselection_policy_path=args.deselection_policy,
+            )
+            if diagnostics["reusable"]:
+                write_reuse = not _reuse_without_writing(vault, args, existing, digest)
+            else:
+                write_reuse = bool(
+                    args.refresh_revision_if_same_tree and diagnostics["reason"] == REUSE_MISMATCH_SOURCE_REVISION
+                    and diagnostics.get("result_reusable")
+                )
+            if write_reuse:
+                report = build_reused_report(
+                    vault, existing=existing, command=args.command, suite=args.suite, policy_path=args.policy,
+                    collect_nodeids=args.collect_nodeids, collect_nodeid_digest=digest,
+                    collect_timeout_seconds=args.collect_timeout_seconds, deselection_policy_path=args.deselection_policy,
+                )
+    except _UnavailableReuseSource as exc:
+        diagnostics = _unavailable_reuse_diagnostics(vault, str(exc))
     else:
-        diagnostics = reuse_currentness_diagnostics(
-            existing, vault=vault, command=args.command, suite=args.suite, collect_nodeids=args.collect_nodeids,
-            collect_nodeid_digest=digest, collect_timeout_seconds=args.collect_timeout_seconds,
-            deselection_policy_path=args.deselection_policy,
-        )
-        if diagnostics["reusable"] and _reuse_without_writing(vault, args, existing, digest):
+        if report is not None:
+            _write_and_print_report(vault, report, args.out)
+            return 0 if report["status"] == "pass" else 1
+        if diagnostics["reusable"]:
             print(json.dumps({
                 "summary_mode": "reused", "write_status": "not_written",
                 "reused_from": existing.get("generated_at", ""), "reuse_diagnostics": diagnostics,
             }, ensure_ascii=False, indent=2))
             return 0
-        if diagnostics["reusable"] or (
-            args.refresh_revision_if_same_tree and diagnostics["reason"] == REUSE_MISMATCH_SOURCE_REVISION
-            and diagnostics.get("result_reusable")
-        ):
-            report = build_reused_report(
-                vault, existing=existing, command=args.command, suite=args.suite, policy_path=args.policy,
-                collect_nodeids=args.collect_nodeids, collect_nodeid_digest=digest,
-                collect_timeout_seconds=args.collect_timeout_seconds, deselection_policy_path=args.deselection_policy,
-            )
-            _write_and_print_report(vault, report, args.out)
-            return 0 if report["status"] == "pass" else 1
     if args.reuse_only:
         diagnostics["path"] = report_path(vault, path)
         print(json.dumps({"summary_mode": "single", "reuse_diagnostics": diagnostics}, ensure_ascii=False, indent=2))

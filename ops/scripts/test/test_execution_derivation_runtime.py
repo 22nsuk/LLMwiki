@@ -219,6 +219,16 @@ def _resolve_collection_manifest_path(
     return resolved
 
 
+def collection_manifest_bytes_match(vault: Path, digest: dict[str, Any]) -> bool:
+    if not digest.get("manifest_path"):
+        return True  # Inline collection has no sidecar.
+    try:
+        path = _resolve_collection_manifest_path(vault, digest["manifest_path"])
+        return hashlib.sha256(path.read_bytes()).hexdigest() == digest.get("manifest_sha256")
+    except (OSError, ValueError):
+        return False
+
+
 def load_collection_manifest_digest(
     vault: Path,
     path_value: str | Path,

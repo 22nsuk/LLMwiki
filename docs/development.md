@@ -283,11 +283,12 @@ and execution report both describe a subset. A nonempty
 `pytest_deselected` notification from the controller or a worker also limits
 the run to a subset. Collection records active pytest skip and xfail marks,
 ordered per-test warning filters, and unittest skips and expected failures by node ID.
-Each item's record includes its ordered fixture list, including fixtures requested by `usefixtures`.
+Each item's record includes its ordered fixture names and their resolved scopes, including fixtures requested by `usefixtures`.
 For parametrized tests the per-node record also binds a digest of the collected values,
 including nested plain lists, tuples and dictionaries, their direct or indirect fixture bindings, and parameter scopes. Opaque parameters require a fresh run.
 Direct and aggregate reuse compare these records,
-and derived subsets must agree for each selected test. Deferred expressions or
+and derived subsets must agree for each selected test. Direct reuse checks the saved summary and
+referenced collection manifest against their on-disk bytes after pytest collection. Deferred expressions or
 opaque xfail matchers require fresh execution, as do conditional boolean marks without a string reason.
 An unrestricted xfail matcher and an empty exception tuple have distinct fingerprints.
 For distributed runs the launcher starts the configured xdist workers, reads

@@ -380,13 +380,18 @@ def test_changed_parameter_ids_invalidate_direct_and_aggregate_reuse(
     assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
 
 
-@pytest.mark.parametrize("setting", ["parameter", "indirect", "filterwarnings", "usefixtures", "fixture_order"])
+@pytest.mark.parametrize("setting", ["parameter", "indirect", "filterwarnings", "usefixtures", "fixture_order", "fixture_scope"])
 def test_item_settings_with_stable_ids_invalidate_full_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str,
 ) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     monkeypatch.setenv("CASE_ENABLED", "yes")
+    if setting == "fixture_scope":
+        (tmp_path / "conftest.py").write_text(
+            "import os, pytest\ndef scope(**kwargs): return 'function' if os.environ['CASE_ENABLED'] == 'yes' else 'session'\n"
+            "@pytest.fixture(scope=scope)\ndef values(): return []\n"
+        )
     source = {
         "parameter": (
             "def pytest_generate_tests(metafunc):\n"
@@ -403,6 +408,11 @@ def test_item_settings_with_stable_ids_invalidate_full_evidence(
             "@pytest.fixture\ndef standard(): pass\n"
             "@pytest.fixture\ndef verify(): pytest.fail('verification failed')\n"
             "@pytest.mark.usefixtures('standard' if enabled else 'verify')\ndef test_case(): pass\n"
+        ),
+        "fixture_scope": (
+            "@pytest.fixture\ndef values(values): return values\n"
+            "def test_first(values): values.append(1)\n"
+            "def test_case(values): assert not values\n"
         ),
         "fixture_order": (
             "seen = []\n@pytest.fixture\ndef first(): seen.append(1)\n"
@@ -425,7 +435,10 @@ def test_item_settings_with_stable_ids_invalidate_full_evidence(
     cmd = ["--", sys.executable, "-m", "pytest"]
     assert summary_main([*common, "--collection-only", "--collect-nodeids", "--out", manifest, *cmd]) == 0
     expected_id = {"parameter": "[case]", "indirect": "[1]"}.get(setting, "")
-    assert json.loads((tmp_path / manifest).read_bytes())["nodeids"] == [f"test_case.py::test_case{expected_id}"]
+    nodeids = [f"test_case.py::test_case{expected_id}"]
+    if setting == "fixture_scope":
+        nodeids.insert(0, "test_case.py::test_first")
+    assert json.loads((tmp_path / manifest).read_bytes())["nodeids"] == nodeids
     command = [*cmd, "--junitxml", junit]
     assert summary_main([*direct, "--collect-nodeids", "--collection-manifest", manifest, "--junit-xml-path", junit, *command]) == 0
     assert summary_main([*agg, "--aggregate-from", "tmp/run.json", *command]) == 0
@@ -435,7 +448,10 @@ def test_item_settings_with_stable_ids_invalidate_full_evidence(
         assert summary_main([*agg, "--aggregate", "--reuse-only", *command]) == expected
     assert summary_main([*direct, *command]) == 1
     outcome = "errors" if setting == "usefixtures" else "failed"
-    assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"][outcome] == 1
+    counts = json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]
+    assert counts[outcome] == 1
+    if setting == "fixture_scope":
+        assert counts["passed"] == 1
 
 
 @pytest.mark.parametrize("distributed", [False, True], ids=["opaque-object", "worker-specific-value"])
@@ -1558,6 +1574,40 @@ def test_aggregate_reuse_binds_requested_shards(tmp_path: Path, monkeypatch: pyt
     assert summary_main([*aggregate, "--reuse-if-current", *source("fail"), *cmd]) == 1
     report = json.loads((tmp_path / "tmp/aggregate.json").read_bytes())
     assert report["counts"]["failed"] == 1
+
+
+@pytest.mark.parametrize(("artifact", "replace"), [("manifest", False), ("report", False), ("report", True)])
+def test_direct_reuse_requires_evidence_after_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, artifact: str, replace: bool,
+) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "test_case.py").write_text(
+        "import os\nfrom pathlib import Path\n"
+        "if name := os.getenv('CHANGE_EVIDENCE'):\n"
+        "    path = Path(name)\n"
+        "    if os.getenv('REWRITE_REPORT'): path.write_bytes(path.read_bytes() + b' ')\n"
+        "    else: path.unlink(missing_ok=True)\n"
+        "def test_case(): pass\n"
+    )
+    manifest, report = "tmp/collection.json", "tmp/run.json"
+    args = ["--vault", str(tmp_path), "--collect-nodeids", "--suite", "full"]
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    assert summary_main([*args, "--collection-only", "--out", manifest, *cmd]) == 0
+    direct = [*args, "--collection-manifest", manifest, "--out", report]
+    assert summary_main([*direct, *cmd]) == 0
+    assert summary_main([*direct, "--reuse-only", *cmd]) == 0
+    target = tmp_path / (manifest if artifact == "manifest" else report)
+    original = target.read_bytes()
+    monkeypatch.setenv("CHANGE_EVIDENCE", str(target))
+    if replace:
+        monkeypatch.setenv("REWRITE_REPORT", "1")
+    assert summary_main([*direct, "--reuse-only", *cmd]) == 1
+    if replace:
+        assert target.read_bytes().rstrip() == original.rstrip()
+        assert target.read_bytes() != original
+    else:
+        assert not target.exists()
 
 
 @pytest.mark.parametrize("changed", ["source", "junit"])

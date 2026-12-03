@@ -5,13 +5,14 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_constants_runtime import (
     RAW_MARKDOWN_NORMALIZATION_REPORT_SCHEMA_PATH,
 )
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
-from ops.scripts.registry.raw_markdown_normalize import build_report
+from ops.scripts.registry.raw_markdown_normalize import build_report, main
 from ops.scripts.registry.raw_markdown_runtime import (
     apply_raw_markdown_normalization,
     normalize_raw_markdown_file,
@@ -215,7 +216,7 @@ Body text.
             self.assertEqual(path.read_text(encoding="utf-8"), f"{header}\n{article}\n")
             self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
 
-    def test_write_report_preserves_explicit_yaml_timestamp_and_code_examples(self) -> None:
+    def test_write_report_preserves_typed_yaml_and_code_examples(self) -> None:
         from tests.minimal_vault_runtime import seed_minimal_vault
 
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -225,16 +226,42 @@ Body text.
             body = "    Title: Example\n    print(value)\n\n```md\n![Photo](blob:http://localhost/123)\n```\n"
             path.write_text(
                 "---\ntitle: Example\nsource: https://example.org\n"
+                "signature: !!binary SGVsbG8=\nlabels: !!set {red: null, blue: null}\n"
                 "history: [!!timestamp 2025-12-03, 2025-12-04]\n---\n\n" + body,
                 encoding="utf-8",
             )
-            report = build_report(vault, path, write=True, context=fixed_context())
+            main(["--vault", str(vault), "--path", path.name, "--write", "--report-out", "report.json"])
             _, metadata, written_body = split_frontmatter(path.read_text(encoding="utf-8"))
             self.assertEqual(written_body, "\n" + body)
             self.assertEqual(metadata["history"], [dt.date(2025, 12, 3), "2025-12-04"])
-            rendered = json.loads(json.dumps(report))
+            self.assertEqual(metadata["signature"], b"Hello")
+            self.assertEqual(metadata["labels"], {"blue", "red"})
+            rendered = json.loads((vault / "report.json").read_bytes())
+            self.assertEqual(rendered["results"][0]["metadata"]["signature"], "SGVsbG8=")
+            self.assertEqual(rendered["results"][0]["metadata"]["labels"], ["blue", "red"])
             self.assertEqual(rendered["results"][0]["metadata"]["history"], ["2025-12-03", "2025-12-04"])
             self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
+    def test_report_serialization_failure_preserves_all_sources(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            raw = vault / "raw"
+            raw.mkdir(exist_ok=True)
+            sources = [raw / "first.md", raw / "second.md"]
+            original = "# Source\n\nArticle.\n"
+            for path in sources:
+                path.write_text(original, encoding="utf-8")
+            with (
+                patch("ops.scripts.registry.raw_markdown_normalize.json") as encoder,
+                self.assertRaisesRegex(TypeError, "encoding failed"),
+            ):
+                encoder.dumps.side_effect = TypeError("encoding failed")
+                main(["--vault", str(vault), "--write", "--report-out", "report.json"])
+            self.assertEqual([path.read_text(encoding="utf-8") for path in sources], [original, original])
+            self.assertFalse((vault / "report.json").exists())
 
     def test_banner_closes_before_article_within_paragraph(self) -> None:
         opening = "This website uses cookies"
