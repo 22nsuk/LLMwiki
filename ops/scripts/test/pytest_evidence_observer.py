@@ -15,7 +15,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from importlib.machinery import EXTENSION_SUFFIXES
 from importlib.util import find_spec
 from pathlib import Path
-from types import ModuleType
+from types import FunctionType, MethodType, ModuleType
 from typing import TYPE_CHECKING, Any, NoReturn
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -578,6 +578,23 @@ def _parameter_value(value: Any, containers: dict[int, int]) -> Any:
     return [kind.__name__, [_parameter_value(element, containers) for element in value]]
 
 
+def _fixture_binding(definition: Any, invocation_dir: Path) -> tuple:
+    func = definition.func
+    if isinstance(func, MethodType):
+        func = func.__func__
+    if not isinstance(func, FunctionType):
+        raise ValueError("opaque fixture callable")
+    code = func.__code__
+    origin = _path_identity(Path(code.co_filename), invocation_dir)
+    # Pytest synthesizes xunit fixtures from the already-bound class and module.
+    # User fixture factories can select different values at the same source line.
+    captures = None
+    if (func.__module__ or "").partition(".")[0] != "_pytest":
+        state = (func.__defaults__, func.__kwdefaults__, tuple(cell.cell_contents for cell in func.__closure__ or ()))
+        captures = _parameter_value(state, {})
+    return definition.scope, func.__module__, func.__qualname__, origin, code.co_firstlineno, captures
+
+
 def _item_evidence(item: pytest.Item) -> str | None:
     disposition = _collection_outcome(item)
     callspec = getattr(item, "callspec", None)
@@ -589,10 +606,7 @@ def _item_evidence(item: pytest.Item) -> str | None:
         return disposition
     fixture_info = getattr(item, "_fixtureinfo", None)
     definitions = getattr(fixture_info, "name2fixturedefs", {})
-    # An overriding fixture can request its parent by the same name. Each
-    # definition already carries the scope pytest resolved for this session.
-    fixture_scopes = [(name, [definition.scope for definition in definitions.get(name, ())]) for name in fixtures]
-    inputs: dict[str, Any] = {"outcome": disposition, "warning_filters": filters, "fixtures": fixture_scopes}
+    inputs: dict[str, Any] = {"outcome": disposition, "warning_filters": filters}
     if callspec is not None:
         if not isinstance(item, pytest.Function):
             return None
@@ -606,6 +620,12 @@ def _item_evidence(item: pytest.Item) -> str | None:
             bindings[name] = (direct, callspec._arg2scope[name].value)
         inputs["bindings"] = bindings
     try:
+        # An overriding fixture can request its parent by the same name.
+        root = item.config.invocation_params.dir
+        inputs["fixtures"] = [
+            (name, [_fixture_binding(definition, root) for definition in definitions.get(name, ())])
+            for name in fixtures
+        ]
         if callspec is not None:
             inputs["parameters"] = _parameter_value(callspec.params, {})
         encoded = json.dumps(inputs, separators=(",", ":")).encode()

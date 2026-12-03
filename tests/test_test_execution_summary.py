@@ -314,6 +314,27 @@ def test_discovery_override_cannot_certify_full_suite(tmp_path: Path, monkeypatc
     assert not report["represents_full_suite"]
 
 
+def test_clearing_configured_doctests_cannot_certify_full_suite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --doctest-modules\n")
+    (tmp_path / "test_case.py").write_text('"""Example.\n\n>>> 1 + 1\n3\n"""\ndef test_ok(): pass\n')
+    command = ["--", sys.executable, "-m", "pytest"]
+    args = ["--vault", str(tmp_path), "--suite", "full"]
+    assert summary_main([*args, "--out", "tmp/default.json", *command]) == 1
+    assert json.loads((tmp_path / "tmp/default.json").read_bytes())["counts"]["failed"] == 1
+    command += ["-o", "addopts="]
+    manifest, run, xml = "tmp/manifest.json", "tmp/run.json", "tmp/results.xml"
+    assert summary_main([*args, "--collect-nodeids", "--collection-only", "--out", manifest, *command]) == 0
+    assert summary_main([*args, "--collect-nodeids", "--collection-manifest", manifest, "--out", run,
+                         "--junit-xml-path", xml, *command, "--junitxml", xml]) == 0
+    assert json.loads((tmp_path / manifest).read_bytes())["selection_kind"] == "selector_subset"
+    report = json.loads((tmp_path / run).read_bytes())
+    assert report["counts"]["passed"] == 1 and not report["represents_full_suite"]
+    assert summary_main([*args, "--validate-full-suite-sidecars", "--full-summary", run,
+                         "--full-collection-manifest", manifest, "--junit-xml-path", xml]) == 1
+
+
 def test_cached_manifest_rechecks_last_failed_node_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
@@ -380,7 +401,7 @@ def test_changed_parameter_ids_invalidate_direct_and_aggregate_reuse(
     assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
 
 
-@pytest.mark.parametrize("setting", ["parameter", "indirect", "filterwarnings", "usefixtures", "fixture_order", "fixture_scope"])
+@pytest.mark.parametrize("setting", ["parameter", "indirect", "filterwarnings", "usefixtures", "fixture_order", "fixture_scope", "fixture_function", "fixture_factory"])
 def test_item_settings_with_stable_ids_invalidate_full_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str,
 ) -> None:
@@ -391,6 +412,11 @@ def test_item_settings_with_stable_ids_invalidate_full_evidence(
         (tmp_path / "conftest.py").write_text(
             "import os, pytest\ndef scope(**kwargs): return 'function' if os.environ['CASE_ENABLED'] == 'yes' else 'session'\n"
             "@pytest.fixture(scope=scope)\ndef values(): return []\n"
+        )
+    if setting == "fixture_function":
+        (tmp_path / "conftest.py").write_text(
+            "import os, pytest\ndef live(): return True\ndef offline(): return False\n"
+            "database = pytest.fixture(live if os.environ['CASE_ENABLED'] == 'yes' else offline)\n"
         )
     source = {
         "parameter": (
@@ -408,6 +434,13 @@ def test_item_settings_with_stable_ids_invalidate_full_evidence(
             "@pytest.fixture\ndef standard(): pass\n"
             "@pytest.fixture\ndef verify(): pytest.fail('verification failed')\n"
             "@pytest.mark.usefixtures('standard' if enabled else 'verify')\ndef test_case(): pass\n"
+        ),
+        "fixture_function": "def test_case(database): assert database\n",
+        "fixture_factory": (
+            "def make_fixture(mode):\n"
+            "    @pytest.fixture\n    def database(): return mode\n"
+            "    return database\n"
+            "database = make_fixture(enabled)\ndef test_case(database): assert database\n"
         ),
         "fixture_scope": (
             "@pytest.fixture\ndef values(values): return values\n"
@@ -1636,6 +1669,32 @@ def test_aggregate_checks_evidence_after_collection(
         assert summary_main([*direct, *cmd]) == 1
     else:
         assert (tmp_path / "tmp/results.xml").read_text() == "<empty/>"
+
+
+@pytest.mark.parametrize("tamper", [False, True], ids=["missing", "changed"])
+def test_aggregates_require_each_shard_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tamper: bool) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "test_case.py").write_text("def test_ok(): pass\n")
+    command = ["--", sys.executable, "-m", "pytest"]
+    args = ["--vault", str(tmp_path), "--suite", "full"]
+    manifest, shard = "tmp/manifest.json", "tmp/shard.json"
+    assert summary_main([*args, "--collect-nodeids", "--collection-only", "--out", manifest, *command]) == 0
+    assert summary_main([*args, "--out", shard, "--collect-nodeids", "--collection-manifest", manifest, *command]) == 0
+    combined = "tmp/combined.json"
+    aggregate = [*args, "--out", combined, "--aggregate-from", shard, "--aggregate-from", shard]
+    assert summary_main([*aggregate, *command]) == 0
+    assert summary_main([*args, "--out", combined, "--aggregate", "--reuse-only", *command]) == 0
+    path = tmp_path / manifest
+    if tamper:
+        path.write_bytes(path.read_bytes() + b" ")
+    else:
+        path.unlink()
+    assert summary_main([*args, "--out", combined, "--aggregate", "--reuse-only", *command]) == 1
+    for source in (shard, combined):
+        rebuilt = "tmp/rebuilt.json"
+        assert summary_main([*args, "--out", rebuilt, "--aggregate-from", source]) == 1
+        assert not (tmp_path / rebuilt).exists()
 
 
 def test_aggregate_accepts_different_shard_selections(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -5054,7 +5113,9 @@ class TestExecutionSummaryTest(unittest.TestCase):
             self.assertEqual(payload["source_revision"], "source_package_without_git")
             self.assertEqual(payload["source_tree_fingerprint"], shard["source_tree_fingerprint"])
             self.assertEqual(payload["counts"]["passed"], 2)
-            rebound_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(json.loads(manifest_path.read_bytes()), manifest)
+            self.assertEqual(hashlib.sha256(manifest_path.read_bytes()).hexdigest(), digest["manifest_sha256"])
+            rebound_manifest = json.loads((vault / payload["pytest_collect_nodeid_digest"]["manifest_path"]).read_bytes())
             self.assertEqual(
                 rebound_manifest["source_revision"], "source_package_without_git"
             )

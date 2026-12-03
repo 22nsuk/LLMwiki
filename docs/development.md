@@ -283,7 +283,10 @@ and execution report both describe a subset. A nonempty
 `pytest_deselected` notification from the controller or a worker also limits
 the run to a subset. Collection records active pytest skip and xfail marks,
 ordered per-test warning filters, and unittest skips and expected failures by node ID.
-Each item's record includes its ordered fixture names and their resolved scopes, including fixtures requested by `usefixtures`.
+Each item's record binds its ordered fixture names, resolved scopes and the functions
+pytest registered for those names, including overridden fixtures and `usefixtures`.
+Fixture factories with plain captured values bind those values too. Opaque user fixture
+captures require fresh execution.
 For parametrized tests the per-node record also binds a digest of the collected values,
 including nested plain lists, tuples and dictionaries, their direct or indirect fixture bindings, and parameter scopes. Opaque parameters require a fresh run.
 Direct and aggregate reuse compare these records,
@@ -317,7 +320,14 @@ and nested `@argument-files`. Aggregation validates each shard and hashes the
 same bytes. Explicit shard files or an explicit shard directory must match the saved aggregate’s
 inputs, including repeated files. With no shard source specified, a reuse check verifies the recorded
 references, including when rebinding to a new revision of the same tree. Aggregate checks
-finish pytest collection before reading the source tree, shard list and referenced artifacts. A reusable pass requires the same source-tree fingerprint before execution and after verification.
+finish pytest collection before reading the source tree, shard list and referenced artifacts.
+Creation and reuse both verify each referenced collection manifest against its recorded
+file digest, including manifests below nested aggregates. The full-suite Make target
+keeps the execution manifest in the shard directory and publishes a separate copy in
+release staging. Same-tree revision refreshes update the published copy while retaining
+the original shard evidence. For a direct CLI refresh, `--aggregate-collection-out` selects the
+copy's destination. With no explicit destination, the new revision gets a sidecar under
+`revisions/` beside the source manifest. A reusable pass requires the same source-tree fingerprint before execution and after verification.
 If a plugin writes into the release tree, a limited run retains its diagnostic result with the
 starting fingerprint and an unavailable toolchain. Generating full-suite proof requires a stable tree.
 Rewritten reports and aggregates must match the tree of their original evidence. Shards with compatible launchers can use different selectors. The aggregate reports
@@ -351,7 +361,8 @@ record the executing JUnit writer’s classname prefix with the XML artifact and
 brackets in file paths so later readers can match each XML case to its node ID.
 
 Discovery overrides such as `-o python_files=...` produce subset evidence,
-including when supplied through `addopts`. Disabling or limiting conftest loading
+including when supplied through `addopts`. Clearing `addopts` also produces subset evidence
+because it can remove configured collectors such as `--doctest-modules`. Disabling or limiting conftest loading
 (`--noconftest` or `--confcutdir`) also limits the scope of the evidence. Blocking a plugin
 with `-p no:NAME` can remove collectors and produces subset evidence. The
 repository's cache isolation option `-p no:cacheprovider` preserves full-suite

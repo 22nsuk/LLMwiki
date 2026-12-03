@@ -442,9 +442,7 @@ def pytest_limits_collection(command: list[str]) -> bool:
         if arg.option == "-p" and str(arg.value).startswith("no:") and arg.value != "no:cacheprovider":
             return True
         if arg.option in {"-o", "--override-ini"}:
-            key, _, value = str(arg.value).partition("=")
-            if key == "addopts" and not value.strip():
-                continue
+            key = str(arg.value).partition("=")[0]
             # Plugin-defined ini settings can also restrict discovery. Only
             # recognize overrides with known reporting-only behavior here.
             if key not in {"verbosity_assertions", "verbosity_test_cases", "junit_suite_name",
@@ -606,7 +604,7 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v31|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v32|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}"
            f"|legacy_bracket_paths={execution_environment.get('junit_legacy_bracket_paths')}"
            f"|junit_prefix={execution_environment.get('junit_prefix', '')}")

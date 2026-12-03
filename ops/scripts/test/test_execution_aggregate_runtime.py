@@ -41,6 +41,7 @@ from ops.scripts.test.test_execution_command_runtime import (
     toolchain_fingerprint as _toolchain_fingerprint,
 )
 from ops.scripts.test.test_execution_derivation_runtime import (
+    collection_manifest_bytes_match,
     collection_manifest_reference_is_current,
     collection_manifest_reference_is_rebindable,
 )
@@ -136,6 +137,7 @@ def reusable_aggregate_summary_diagnostics(
         current_artifact_consistency = aggregate_evidence_artifact_consistency(vault, [existing])
     except (OSError, json.JSONDecodeError, ValueError) as exc:
         diagnostics["reason"] = f"summary_unavailable:{type(exc).__name__}"
+        diagnostics["detail"] = str(exc) if isinstance(exc, ValueError) else "cannot read summary or referenced evidence"
         return diagnostics
 
     current_source_revision = resolve_source_revision(vault).revision
@@ -451,10 +453,13 @@ def aggregate_evidence_artifact_consistency(
     *,
     ancestors: frozenset[Path] = frozenset(),
 ) -> dict[str, Any]:
-    """Recheck artifacts at the leaf execution that owns their outcome counts."""
+    """Validate the manifests and shard snapshots, then check artifacts against their owning execution."""
     checks: list[dict[str, Any]] = []
     blockers: list[dict[str, Any]] = []
     for shard in shards:
+        collection = shard.get("pytest_collect_nodeid_digest", {})
+        if not collection_manifest_bytes_match(vault, collection):
+            raise ValueError(f"missing or changed shard collection manifest: {collection['manifest_path']}")
         if shard.get("shards"):
             for index, reference in enumerate(shard["shards"], start=1):
                 path = (vault / reference["path"]).resolve()

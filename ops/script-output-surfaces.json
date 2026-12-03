@@ -1750,6 +1750,7 @@
       "path": "ops/scripts/test/test_execution_summary.py",
       "classification": "repo_artifact",
       "output_options": [
+        "--aggregate-collection-out",
         "--execution-log-out",
         "--failed-nodeids-out",
         "--out"

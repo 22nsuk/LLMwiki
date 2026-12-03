@@ -1127,6 +1127,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--deselection-policy")
     parser.add_argument("--aggregate", action="store_true")
     parser.add_argument("--aggregate-dir")
+    parser.add_argument("--aggregate-collection-out", help="When publishing an aggregate with a single collection manifest, write its copy here.")
     parser.add_argument("--aggregate-from", action="append", default=[])
     parser.add_argument("--reuse-if-current", action="store_true")
     parser.add_argument("--reuse-from")
@@ -1214,12 +1215,11 @@ def _run_aggregate_cli(vault: Path, args: argparse.Namespace) -> int:
     if not shard_paths:
         print(f"no test execution summary shards found under {DEFAULT_SHARD_DIR if args.aggregate_dir is None else args.aggregate_dir}", file=sys.stderr)
         return 1
-    report = build_aggregate_report(
-        vault,
-        shard_paths=shard_paths,
-        suite=args.suite,
-        policy_path=args.policy,
-    )
+    try:
+        report = build_aggregate_report(vault, shard_paths=shard_paths, suite=args.suite, policy_path=args.policy)
+    except (OSError, ValueError) as exc:
+        print(f"cannot aggregate shard evidence: {exc}", file=sys.stderr)
+        return 1
     if request is not None:
         checks = request.checks(report)
         if not all(checks.values()):
@@ -1227,14 +1227,19 @@ def _run_aggregate_cli(vault: Path, args: argparse.Namespace) -> int:
             return 1
     digest = report.get("pytest_collect_nodeid_digest")
     if (
-        args.refresh_revision_if_same_tree
+        (args.refresh_revision_if_same_tree or args.aggregate_collection_out)
         and report["status"] == "pass"
         and isinstance(digest, dict)
         and digest.get("manifest_path")
     ):
-        report["pytest_collect_nodeid_digest"] = (
-            rebind_collection_manifest_reference(vault, digest)
-        )
+        if not args.refresh_revision_if_same_tree and digest["source_revision"] != report["source_revision"]:
+            print("publishing a stale manifest requires a same-tree revision refresh", file=sys.stderr)
+            return 1
+        try:
+            report["pytest_collect_nodeid_digest"] = rebind_collection_manifest_reference(vault, digest, args.aggregate_collection_out)
+        except (OSError, ValueError) as exc:
+            print(f"cannot publish aggregate collection manifest: {exc}", file=sys.stderr)
+            return 1
     _write_and_print_report(vault, report, args.out)
     return 0 if report["status"] == "pass" else 1
 

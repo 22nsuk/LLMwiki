@@ -477,7 +477,7 @@ def collection_manifest_reference_is_current(
 
 
 def rebind_collection_manifest_reference(
-    vault: Path, digest: dict[str, Any]
+    vault: Path, digest: dict[str, Any], out_path: str | Path | None = None,
 ) -> dict[str, Any]:
     reference = _collection_manifest_reference(vault, digest)
     if (
@@ -487,9 +487,17 @@ def rebind_collection_manifest_reference(
     ):
         raise ValueError("collection manifest reference is not same-tree rebindable")
     path, manifest = reference
-    rebound = deepcopy(manifest)
-    rebound["source_revision"] = resolve_source_revision(vault).revision
-    identity = write_collection_manifest(vault, rebound, path)
+    revision = resolve_source_revision(vault).revision
+    if out_path is None and revision == manifest["source_revision"]:
+        return digest
+    # Keep the bytes referenced by the execution shard intact across revision refreshes.
+    if out_path is None:
+        out_path = path.parent / "revisions" / sha256_text(revision) / path.name
+    destination = _resolve_collection_manifest_path(vault, out_path)
+    if destination == path:
+        raise ValueError("aggregate collection output must be separate from the shard manifest")
+    rebound = {**manifest, "source_revision": revision}
+    identity = write_collection_manifest(vault, rebound, destination)
     return {**digest, **identity}
 
 
