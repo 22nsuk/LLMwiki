@@ -15,7 +15,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from importlib.machinery import EXTENSION_SUFFIXES
 from importlib.util import find_spec
 from pathlib import Path
-from types import FunctionType, ModuleType
+from types import FunctionType, MethodType, ModuleType
 from typing import TYPE_CHECKING, Any, NoReturn, TypeVar
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -170,6 +170,45 @@ def _unmapped_editable_roots() -> list[tuple[Path, metadata.Distribution]]:
     return roots
 
 
+def _source_file_digest(path: Path, files: dict[Path, str]) -> str:
+    if path not in files:
+        files[path] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return files[path]
+
+
+def _function_inputs(func: FunctionType, files: dict[Path, str], containers: dict[int, tuple[int, Any]]) -> tuple:
+    code = func.__code__
+    digest = _source_file_digest(Path(code.co_filename), files)
+    state = (func.__defaults__, func.__kwdefaults__, tuple(cell.cell_contents for cell in func.__closure__ or ()))
+    return digest, _parameter_value(state, containers)
+
+
+def _registered_hook_sources(
+    manager: pytest.PytestPluginManager, plugin: object, files: dict[Path, str],
+) -> list[tuple]:
+    # A module or conftest may re-export a hook from outside its package.
+    # Follow pluggy's registration, including specname aliases and bound methods.
+    bindings: list[tuple] = []
+    for caller in sorted(set(manager.get_hookcallers(plugin) or ()), key=lambda hook: hook.name):
+        for impl in caller.get_hookimpls():
+            if impl.plugin is not plugin:
+                continue
+            func = impl.function.__func__ if isinstance(impl.function, MethodType) else impl.function
+            try:
+                if not isinstance(func, FunctionType):
+                    raise ValueError("opaque hook callable")
+                inputs = _function_inputs(func, files, {})
+            except (OSError, ValueError, RecursionError):
+                if _MODE != "execution":
+                    _block_probe(f"cannot fingerprint the implementation of {caller.name}")
+                # The probe refuses this configuration. Keep the actual pytest run usable.
+                bindings.append((caller.name, "unverifiable"))
+            else:
+                code = func.__code__
+                bindings.append((caller.name, func.__module__, code.co_qualname, code.co_firstlineno, inputs))
+    return bindings
+
+
 def _plugin_inputs(
     manager: pytest.PytestPluginManager, invocation_dir: Path, *, exclude: dict[str, object] | None = None,
 ) -> tuple[list[tuple], dict[str, str]]:
@@ -179,6 +218,7 @@ def _plugin_inputs(
     owners: Mapping[str, list[str]] | None = None
     unmapped: list[tuple[Path, metadata.Distribution]] | None = None
     inputs: list[tuple] = []
+    hook_files: dict[Path, str] = {}
     scoped_conftests: dict[str, str] = {}
     for name, plugin in manager.list_name_plugin():
         if exclude is not None and exclude.get(name) is plugin:
@@ -186,10 +226,10 @@ def _plugin_inputs(
         if isinstance(plugin, ModuleType) and plugin in manager._conftest_plugins:
             path = Path(name)
             identity = _path_identity(path, invocation_dir)
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            if manager.get_hookcallers(plugin):
+            digest = _source_file_digest(path, hook_files)
+            if hooks := _registered_hook_sources(manager, plugin, hook_files):
                 # Hooks can act globally or only when registered before startup.
-                inputs.append(("conftest", identity, digest))
+                inputs.append(("conftest", identity, digest, hooks))
             else:
                 scoped_conftests[identity] = digest
             continue
@@ -222,7 +262,8 @@ def _plugin_inputs(
                 source = Path(module.__file__).resolve()
                 distributions = [dist for root, dist in unmapped if source.is_relative_to(root)]
         versions = [(dist.name, dist.version) for dist in distributions]
-        inputs.append((name, identity, versions, _plugin_code_digest(module, distributions)))
+        inputs.append((name, identity, versions, _plugin_code_digest(module, distributions),
+                       _registered_hook_sources(manager, plugin, hook_files)))
     return inputs, scoped_conftests
 
 
@@ -343,6 +384,22 @@ class _ProbeLoggingPlugin(pytest_logging.LoggingPlugin):
         pass
 
 
+def _probe_dispatch_methods(name: str, methods: Sequence[HookImpl]) -> Sequence[HookImpl]:
+    if name in {"pytest_runtestloop", "pytest_sessionfinish", "pytest_terminal_summary", "pytest_unconfigure"}:
+        # Only the real run owns third-party reporting and cleanup.
+        methods = [impl for impl in methods if impl.function.__module__.partition(".")[0] in _FRAMEWORK_MODULES]
+    elif name == "pytest_sessionstart" and _MODE == "runtime":
+        methods = [impl for impl in methods if _probe_safe_hook(impl)]
+    else:
+        # Check the entire call before any wrapper runs. This applies equally
+        # to built-in hook specifications and new ones registered by a plugin.
+        _check_probe_hooks(name, methods)
+    if name in {"pytest_configure", "pytest_terminal_summary", "pytest_unconfigure"}:
+        # Configuration hooks may enable writers after CLI parsing.
+        methods = [impl for impl in methods if impl.function.__module__ not in {"_pytest.pastebin", "_pytest.junitxml"}]
+    return methods
+
+
 def _install_observer_dispatch(manager: pytest.PytestPluginManager) -> None:
     # Keep collection hooks and their registration intact. Only the execution
     # owns result reporting. Filter at dispatch so late plugins, specname aliases
@@ -350,8 +407,8 @@ def _install_observer_dispatch(manager: pytest.PytestPluginManager) -> None:
     dispatch = manager._inner_hookexec
 
     def observe_dispatch(name: str, methods: Sequence[HookImpl], kwargs: Mapping[str, Any], firstresult: bool) -> Any:
-        if _MODE != "execution" and name in {"pytest_load_initial_conftests", "pytest_cmdline_main"}:
-            _check_probe_hooks(name, methods)
+        if _MODE != "execution":
+            methods = _probe_dispatch_methods(name, methods)
         if name == "pytest_cmdline_main" and _MODE != "runtime":
             config = kwargs["config"]
             if _MODE != "execution":
@@ -359,25 +416,6 @@ def _install_observer_dispatch(manager: pytest.PytestPluginManager) -> None:
             config.stash[_release_conftests] = json.loads(Path(__file__).with_suffix(".inputs.json").read_bytes())
             config.stash[_startup_plugins] = dict(manager.list_name_plugin())
             config.stash[_parsed_settings] = _collection_settings(config)
-        if _MODE == "execution":
-            return dispatch(name, methods, kwargs, firstresult)
-        if name in {"pytest_configure", "pytest_terminal_summary", "pytest_unconfigure"}:
-            # A configure hook can enable either writer after CLI parsing.
-            # Keep the options visible and isolate the writers themselves.
-            methods = [impl for impl in methods if impl.function.__module__ not in {"_pytest.pastebin", "_pytest.junitxml"}]
-        if name == "pytest_sessionstart" and _MODE == "runtime":
-            # The metadata probe only needs the framework's worker lifecycle.
-            methods = [impl for impl in methods if _probe_safe_hook(impl)]
-        elif name in {
-            "pytest_configure", "pytest_sessionstart", "pytest_collection", "pytest_collection_modifyitems",
-            "pytest_collectstart", "pytest_itemcollected", "pytest_collectreport", "pytest_deselected",
-            "pytest_collection_finish", "pytest_report_collectionfinish",
-        }:
-            # Check the whole dispatch before the first hook can acquire a
-            # resource or overwrite a result, including late registrations.
-            _check_probe_hooks(name, methods)
-        elif name in {"pytest_runtestloop", "pytest_sessionfinish", "pytest_terminal_summary", "pytest_unconfigure"}:
-            methods = [method for method in methods if method.function.__module__.partition(".")[0] in _FRAMEWORK_MODULES]
         return dispatch(name, methods, kwargs, firstresult)
 
     manager._inner_hookexec = observe_dispatch
@@ -562,7 +600,7 @@ def pytest_collection(session: pytest.Session) -> Iterator[None]:
 
 def _collected_item_marks(items: Sequence[pytest.Item]) -> dict[str, str]:
     marks: dict[str, str] = {}
-    fixture_files: dict[str, str] = {}
+    fixture_files: dict[Path, str] = {}
     owners: dict[int, list[tuple[str, int]]] = {}
     for item in items:
         if item.nodeid in marks:
@@ -603,7 +641,7 @@ def _parameter_value(value: Any, containers: dict[int, tuple[int, Any]]) -> Any:
 
 
 def _fixture_binding(
-    definition: Any, invocation_dir: Path, files: dict[str, str], containers: dict[int, tuple[int, Any]],
+    definition: Any, invocation_dir: Path, files: dict[Path, str], containers: dict[int, tuple[int, Any]],
 ) -> tuple:
     func = definition.func
     # Bound methods depend on receiver state that the function cannot describe.
@@ -616,16 +654,12 @@ def _fixture_binding(
     captures = None
     digest = None
     if (func.__module__ or "").partition(".")[0] != "_pytest":
-        if origin not in files:
-            files[origin] = hashlib.sha256(Path(code.co_filename).read_bytes()).hexdigest()
-        digest = files[origin]
-        state = (func.__defaults__, func.__kwdefaults__, tuple(cell.cell_contents for cell in func.__closure__ or ()))
-        captures = _parameter_value(state, containers)
+        digest, captures = _function_inputs(func, files, containers)
     return definition.scope, func.__module__, func.__qualname__, origin, code.co_firstlineno, digest, captures
 
 
 def _item_evidence(
-    item: pytest.Item, fixture_files: dict[str, str], owners: dict[int, list[tuple[str, int]]],
+    item: pytest.Item, fixture_files: dict[Path, str], owners: dict[int, list[tuple[str, int]]],
 ) -> str | None:
     disposition = _collection_outcome(item)
     callspec = getattr(item, "callspec", None)

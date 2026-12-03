@@ -341,6 +341,10 @@ reopen Unicode filenames and follow the current targets of symlinks. Reuse verif
 The fingerprint binds source-tree conftests by path and contents. Collection also
 fingerprints nested conftests loaded from outside the release tree. Conftests
 registering hooks retain their registration phase because it can affect execution.
+The launcher and collection fingerprints include each registered project or plugin hook's
+implementation file, including functions imported from outside the plugin package.
+Hooks and fixtures share the same checks for readable implementation files and captured values.
+An opaque capture, such as another callable held by a decorator, requires fresh execution.
 Subset derivation checks the selection manifest’s file hashes against the parent
 execution and verifies that the selected tests retain their relative order in the
 parent collection. A reordered subset needs its own execution. Collection uses
@@ -348,16 +352,13 @@ a private copy of the pytest cache, including dangling links and links back to a
 run owns JUnit, log files, Pastebin submissions and third-party result reporting.
 Independent collection suppresses the JUnit writer and routes pytest file logging
 to the null device, including paths set by configuration and session hooks.
-Independent probes check `pytest_load_initial_conftests`, `pytest_cmdline_main`,
-`pytest_configure`, `pytest_sessionstart`, `pytest_collection`, `pytest_collection_modifyitems`,
-`pytest_collectstart`, `pytest_itemcollected`, `pytest_collectreport`, `pytest_deselected`,
-`pytest_collection_finish`, and `pytest_report_collectionfinish` before their wrappers start.
-This includes configuration hooks registered during collection.
-Pytest, xdist and the Hypothesis plugin have supported startup paths. A custom
-hook that only changes process-local settings or registrations can set
-`llmwiki_probe_safe = True` on that hook function. Leave this unset for hooks
-that open result files, acquire locks, or register cleanup that changes external
-state. Such hooks and third-party result finalizers belong to the real run.
+Before an independent probe dispatches a hook, it checks the implementations that would run,
+including wrappers, late registrations and plugin-defined hooks. Pytest, xdist, Hypothesis and
+the observer have supported probe paths. To allow a custom hook that only reads inputs or
+changes process-local settings, set `llmwiki_probe_safe = True` on its implementation.
+This applies to collection callbacks such as `pytest_collect_file` and `pytest_generate_tests`
+as well as startup callbacks. Hooks that open result files or acquire external resources
+belong to the real run. The declaration covers the hook and the code it calls.
 Independent probes also skip third-party `pytest_runtestloop` implementations
 and wrappers so they cannot overwrite the results when the loop exits.
 Run the summary command without `--collect-nodeids` to record a fresh result

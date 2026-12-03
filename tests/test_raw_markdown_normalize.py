@@ -143,6 +143,8 @@ Markdown Content:
 
 This website uses cookies
 
+![Logo](blob:http://localhost/banner)
+
 Allow all Customize Allow selection Deny
 
 1.   [Resources](https://iren.com/resources)
@@ -170,6 +172,8 @@ Body text.
             self.assertNotIn("blob:http://localhost", result.text)
             self.assertNotIn("Allow all Customize Allow selection Deny", result.text)
             self.assertIn("Body text.", result.text)
+            path.write_text(result.text, encoding="utf-8")
+            self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
 
     def test_write_preserves_article_text_and_cookie_examples(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

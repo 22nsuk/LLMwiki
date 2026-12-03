@@ -453,7 +453,7 @@ def test_item_settings_with_stable_ids_invalidate_full_evidence(
         ),
         "parameter": (
             "def pytest_generate_tests(metafunc):\n"
-            "    metafunc.parametrize('value', [{'enabled': enabled}], ids=['case'])\n"
+            "    metafunc.parametrize('value', [{'enabled': enabled}], ids=['case'])\npytest_generate_tests.llmwiki_probe_safe = True\n"
             "def test_case(value): assert value['enabled']\n"
         ),
         "shared_parameter": (
@@ -464,7 +464,7 @@ def test_item_settings_with_stable_ids_invalidate_full_evidence(
         "indirect": (
             "@pytest.fixture\ndef value(request): return request.param + 1\n"
             "def pytest_generate_tests(metafunc):\n"
-            "    metafunc.parametrize('value', [1], indirect=not enabled)\n"
+            "    metafunc.parametrize('value', [1], indirect=not enabled)\npytest_generate_tests.llmwiki_probe_safe = True\n"
             "def test_case(value): assert value == 1\n"
         ),
         "usefixtures": (
@@ -588,7 +588,7 @@ def test_duplicate_nodeids_require_fresh_execution(tmp_path: Path, monkeypatch: 
     monkeypatch.setenv("FIRST_VALUE", "pass")
     (tmp_path / "test_sample.py").write_text(
         "import os\nvalues = iter([os.environ['FIRST_VALUE'], 'pass'])\n"
-        "def pytest_generate_tests(metafunc): metafunc.parametrize('value', [next(values)], ids=['case'])\n"
+        "def pytest_generate_tests(metafunc): metafunc.parametrize('value', [next(values)], ids=['case'])\npytest_generate_tests.llmwiki_probe_safe = True\n"
         "def test_case(value): assert value == 'pass'\n"
     )
     run = ["--vault", str(tmp_path), "--out", "tmp/run.json"]
@@ -684,7 +684,8 @@ def test_unverified_cmdline_wrapper_only_runs_for_execution(tmp_path: Path, monk
 @pytest.mark.parametrize(("hook", "distributed"), [
     (hook, distributed)
     for hook in ("pytest_collection", "pytest_collection_finish", "pytest_collection_modifyitems",
-                 "pytest_collectstart", "pytest_itemcollected", "pytest_collectreport", "pytest_deselected")
+                 "pytest_collectstart", "pytest_itemcollected", "pytest_collectreport", "pytest_deselected",
+                 "pytest_collect_file", "pytest_make_collect_report")
     for distributed in (False, True)
 ] + [("pytest_report_collectionfinish", False)])  # The terminal reporter runs this hook in serial collection.
 def test_unverified_collection_hook_preserves_execution_result(
@@ -826,7 +827,7 @@ def test_cache_directory_cycle_preserves_execution_report(tmp_path: Path, monkey
     (tmp_path / "conftest.py").write_text(
         "def pytest_generate_tests(metafunc):\n"
         "    directory = metafunc.config.cache.mkdir('plugin')\n"
-        "    assert (directory / 'alias' / 'plugin').samefile(directory)\n"
+        "    assert (directory / 'alias' / 'plugin').samefile(directory)\npytest_generate_tests.llmwiki_probe_safe = True\n"
     )
     (tmp_path / "test_ok.py").write_text("def test_ok(): pass\n")
     run = ["--vault", str(tmp_path), "--out", "tmp/run.json"]
@@ -1119,7 +1120,7 @@ def test_configured_outcome_policy_controls_reuse(
         "def pytest_configure(config):\n"
         f"    policy = os.environ['TEST_POLICY']\n    {configure}\n"
         "pytest_configure.llmwiki_probe_safe = True\n" if configure else
-        "def pytest_addoption(parser): parser.addoption('--policy', default=os.environ['TEST_POLICY'])\n"
+        "def pytest_addoption(parser): parser.addoption('--policy', default=os.environ['TEST_POLICY'])\npytest_addoption.llmwiki_probe_safe = True\n"
     )
     (tmp_path / "conftest.py").write_text("import os\n" + hook)
     (tmp_path / filename).write_text(body)
@@ -1140,12 +1141,19 @@ def test_configured_outcome_policy_controls_reuse(
     assert json.loads((tmp_path / "tmp/direct.json").read_bytes())["counts"][outcome] == 1
 
 
-def test_opaque_plugin_setting_allows_execution_but_prevents_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("plugin", [
+    "def pytest_addoption(parser): parser.addini('opaque', 'plugin sentinel', default=object())\n"
+    "pytest_addoption.llmwiki_probe_safe = True\n",
+    'exec("def pytest_runtest_setup(): pass")\n',
+    "def decorate(func):\n"
+    "    def setup(): func()\n"
+    "    return setup\n"
+    "@decorate\ndef pytest_runtest_setup(): pass\n",
+], ids=["opaque-setting", "hook-without-source-file", "hook-with-opaque-capture"])
+def test_unverifiable_plugin_allows_execution_but_prevents_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugin: str) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
-    (tmp_path / "conftest.py").write_text(
-        "def pytest_addoption(parser): parser.addini('opaque', 'plugin sentinel', default=object())\n"
-    )
+    (tmp_path / "conftest.py").write_text(plugin)
     (tmp_path / "test_example.py").write_text("def test_ok(): pass\n")
     args = ["--vault", str(tmp_path), "--suite", "full", "--out", "tmp/direct.json"]
     cmd = ["--", sys.executable, "-m", "pytest"]
@@ -1184,7 +1192,7 @@ def test_configured_targets_cannot_certify_full_suite(tmp_path: Path, monkeypatc
         "deselected": "import os\ndef pytest_collection_modifyitems(config, items):\n"
                       "    if os.getenv('QUICK_TESTS'): config.hook.pytest_deselected(items=[items.pop()])\npytest_collection_modifyitems.llmwiki_probe_safe = True\n",
         "ignore_collect": "import os\ndef pytest_ignore_collect(collection_path):\n"
-                          "    if os.getenv('QUICK_TESTS') and collection_path.name == 'test_red.py': return True\n",
+                          "    if os.getenv('QUICK_TESTS') and collection_path.name == 'test_red.py': return True\npytest_ignore_collect.llmwiki_probe_safe = True\n",
     }
     (tmp_path / "conftest.py").write_text(hooks[hook])
     cmd = ["--", sys.executable, "-m", "pytest"]
@@ -1546,7 +1554,7 @@ def test_collection_keeps_dangling_cache_links_private(tmp_path: Path) -> None:
         "        assert link.is_symlink() and not link.exists()\n"
         "        link.write_text('new')\n"
         "    assert (directory / 'missing').read_text() == 'new'\n"
-        "    metafunc.parametrize('value', ['selected'])\n"
+        "    metafunc.parametrize('value', ['selected'])\npytest_generate_tests.llmwiki_probe_safe = True\n"
     )
     (tmp_path / "test_cache.py").write_text("def test_cache(value): pass\n")
     command = [sys.executable, "-m", "pytest"]
@@ -1658,6 +1666,34 @@ def test_disagreeing_workers_cannot_issue_collection_manifest(tmp_path: Path, mo
     assert summary_main([*args, "--", sys.executable, "-m", "pytest", "-p", "xdist.plugin", "-n", "2"]) == 1
     assert not (tmp_path / "tmp/collection.json").exists()
     assert not (tmp_path / "tmp/executed").exists()
+
+
+@pytest.mark.parametrize("registration", ["plugin", "conftest"])
+def test_imported_hook_change_invalidates_full_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registration: str) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    seed_minimal_vault(vault)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    helper = tmp_path / "checks.py"
+    helper.write_text("def pytest_runtest_setup(): pass\n")
+    plugin = tmp_path / "external_plugin.py" if registration == "plugin" else vault / "conftest.py"
+    plugin.write_text("from checks import pytest_runtest_setup\n")
+    (vault / "test_ok.py").write_text("def test_ok(): pass\n")
+    command = ["--", sys.executable, "-m", "pytest"]
+    if registration == "plugin":
+        command.extend(["-p", "external_plugin"])
+    common = ["--vault", str(vault), "--suite", "full", "--collect-nodeids"]
+    manifest, junit = "tmp/collection.json", "tmp/run.xml"
+    assert summary_main([*common, "--collection-only", "--out", manifest, *command]) == 0
+    run = [*common, "--out", "tmp/run.json", "--collection-manifest", manifest, "--junit-xml-path", junit]
+    command.extend(["--junitxml", junit])
+    assert summary_main([*run, *command]) == 0
+    assert summary_main([*run, "--reuse-only", *command]) == 0
+    helper.write_text("def pytest_runtest_setup(): raise RuntimeError('setup failed')\n")
+    assert summary_main([*run, "--reuse-only", *command]) == 1
+    assert summary_main([*common, "--out", "tmp/fresh.json", *command]) == 1
+    assert json.loads((vault / "tmp/fresh.json").read_bytes())["counts"]["errors"] == 1
 
 
 @pytest.mark.parametrize("change", ["unregister", "implementation", "flat_module"])
@@ -2344,7 +2380,7 @@ def test_disabled_collection_cannot_certify_full_suite(
     seed_minimal_vault(tmp_path)
     if disable == ["--noconftest"]:
         (tmp_path / "conftest.py").write_text(
-            "def pytest_generate_tests(metafunc): metafunc.parametrize('value', [0, 1], indirect=True)\n"
+            "def pytest_generate_tests(metafunc): metafunc.parametrize('value', [0, 1], indirect=True)\npytest_generate_tests.llmwiki_probe_safe = True\n"
         )
         (tmp_path / "test_value.py").write_text(
             "import pytest\n@pytest.fixture\ndef value(request): return getattr(request, 'param', 0)\n"
@@ -2548,7 +2584,7 @@ def test_manifest_selects_the_executed_nodeids_with_configured_options(
     (tmp_path / "test_mode.py").write_text(
         "def pytest_generate_tests(metafunc):\n"
         "    if 'mode' in metafunc.fixturenames:\n"
-        "        metafunc.parametrize('mode', [metafunc.config.pluginmanager.hasplugin('xdist')])\n"
+        "        metafunc.parametrize('mode', [metafunc.config.pluginmanager.hasplugin('xdist')])\npytest_generate_tests.llmwiki_probe_safe = True\n"
         "def test_first(mode): assert not mode\ndef test_second(): pass\n"
     )
     common = ["--vault", str(tmp_path), "--collect-nodeids"]
@@ -2645,8 +2681,8 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, producer: str)
         env["plugin_autoload_policy"].pop("disable_autoload_option")
         legacy = f"{versions}|{plugin}"
     else:
-        # The preceding writer omitted fixture parameter indices.
-        legacy = (f"pytest-launcher-v36|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
+        # The preceding writer omitted the sources of imported plugin hooks.
+        legacy = (f"pytest-launcher-v37|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
                   f"|pytest_options={env['pytest_options_sha256']}|{plugin}"
                   f"|legacy_bracket_paths={env['junit_legacy_bracket_paths']}|junit_prefix={env['junit_prefix']}")
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]

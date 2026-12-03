@@ -419,7 +419,7 @@ the new checks. Capture review does not change route/absorption authority.
 
 Normalization removes a cookie banner only when standalone consent controls lead
 to its closing action row. It preserves quoted notices, unfinished banners,
-intervening article prose and code examples. Checkbox-only lists can occur
+intervening article prose and code examples. Checkbox-only lists and removable standalone blob images or URLs can occur
 between the opening and closing controls. The closing action row may be
 immediately followed by article text in the same paragraph. Blob cleanup
 preserves lines inside multiline code spans and link destinations. Cookie and

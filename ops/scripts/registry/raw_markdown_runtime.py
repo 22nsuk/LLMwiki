@@ -407,6 +407,10 @@ def _strip_capture_noise(body: str) -> tuple[str, list[str]]:
         if not label:
             continue
         paragraph = i in paragraph_rows
+        if has_blob and paragraph and BLOB_LOCALHOST_RE.fullmatch(line):
+            removed.add(i)
+            removed_blob = True
+            continue
         if has_banner and paragraph and (label in COOKIE_BANNER_LABELS or COOKIE_BANNER_VENDOR_LINK.fullmatch(label)):
             if banner_start is None:
                 banner_start = i
@@ -419,10 +423,6 @@ def _strip_capture_noise(body: str) -> tuple[str, list[str]]:
             banner_start = None
         else:
             banner_start = None
-
-        if has_blob and paragraph and BLOB_LOCALHOST_RE.fullmatch(line):
-            removed.add(i)
-            removed_blob = True
 
     classes = []
     if removed_banner:
