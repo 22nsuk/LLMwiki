@@ -9,7 +9,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_constants_runtime import (
@@ -275,7 +274,7 @@ Body text.
             self.assertEqual(split_frontmatter(source.read_text())[1]["labels"],
                              {"cyan", "green", "blue", "red", "white", 42, "42"})
 
-    def test_colliding_metadata_keys_preserve_sources_and_report(self) -> None:
+    def test_unreportable_metadata_preserves_sources_and_report(self) -> None:
         from tests.minimal_vault_runtime import seed_minimal_vault
 
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -287,36 +286,21 @@ Body text.
             first.write_text("# First\n")
             report = vault / "report.json"
             report.write_text("{}")
-            for typed, string in [("!!timestamp 2025-01-02", "2025-01-02"), ("42", "42")]:
-                with self.subTest(typed=typed):
-                    source = f"---\nextra: {{{typed}: first, '{string}': second}}\n---\nBody.\n"
+            cases = [
+                ("extra: {!!timestamp 2025-01-02: first, '2025-01-02': second}", "duplicate JSON key"),
+                ("extra: {42: first, '42': second}", "duplicate JSON key"),
+                ("samples: !!set {.inf}", "JSON compliant"),
+                (r'extra: "\uD800"', "surrogates not allowed"),
+            ]
+            for field, error in cases:
+                with self.subTest(field=field):
+                    source = f"---\n{field}\n---\nBody.\n"
                     second.write_text(source)
-                    with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
+                    with self.assertRaisesRegex(ValueError, error):
                         main(["--vault", str(vault), "--write", "--report-out", "report.json"])
                     self.assertEqual(first.read_text(), "# First\n")
                     self.assertEqual(second.read_text(), source)
                     self.assertEqual(report.read_text(), "{}")
-
-    def test_report_serialization_failure_preserves_all_sources(self) -> None:
-        from tests.minimal_vault_runtime import seed_minimal_vault
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            vault = Path(temp_dir)
-            seed_minimal_vault(vault)
-            raw = vault / "raw"
-            raw.mkdir(exist_ok=True)
-            sources = [raw / "first.md", raw / "second.md"]
-            original = "# Source\n\nArticle.\n"
-            for path in sources:
-                path.write_text(original, encoding="utf-8")
-            with (
-                patch("ops.scripts.registry.raw_markdown_normalize.json") as encoder,
-                self.assertRaisesRegex(TypeError, "encoding failed"),
-            ):
-                encoder.dumps.side_effect = TypeError("encoding failed")
-                main(["--vault", str(vault), "--write", "--report-out", "report.json"])
-            self.assertEqual([path.read_text(encoding="utf-8") for path in sources], [original, original])
-            self.assertFalse((vault / "report.json").exists())
 
     def test_banner_closes_before_article_within_paragraph(self) -> None:
         opening = "This website uses cookies"

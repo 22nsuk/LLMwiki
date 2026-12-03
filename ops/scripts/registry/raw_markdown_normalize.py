@@ -116,7 +116,10 @@ def _normalize_with_report(
         },
         "results": results,
     }
-    text = json.dumps(report, ensure_ascii=False, indent=2)
+    text = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
+    # The atomic text writer encodes as UTF-8. Reject lone surrogates before
+    # committing any source in the batch.
+    text.encode("utf-8")
     for path, result in pending_writes.items():
         result.write_if_changed(path)
     return report, text

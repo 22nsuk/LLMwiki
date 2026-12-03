@@ -1121,14 +1121,23 @@ def test_opaque_plugin_setting_allows_execution_but_prevents_reuse(tmp_path: Pat
 
 
 @pytest.mark.parametrize("workers", [0, 1], ids=["serial", "xdist"])
-@pytest.mark.parametrize("hook", ["cmdline_main", "configure", "ignore_collect", "collect_ignore", "collect_ignore_glob", "deselected"])
+@pytest.mark.parametrize("hook", [
+    "cmdline_main", "configure", "ignore_collect", "collect_ignore", "collect_ignore_glob", "deselected",
+    pytest.param("imported", marks=pytest.mark.skipif(pytest.version_tuple < (8, 4), reason="requires collect_imported_tests")),
+])
 def test_configured_targets_cannot_certify_full_suite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int, hook: str) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     (tmp_path / "test_green.py").write_text("def test_green(): pass\n")
     (tmp_path / "test_red.py").write_text("def test_red(): assert False\n")
+    if hook == "imported":
+        (tmp_path / "test_red.py").rename(tmp_path / "helpers.py")
+        (tmp_path / "test_green.py").write_text("from helpers import test_red\ndef test_green(): pass\n")
     monkeypatch.setenv("QUICK_TESTS", "1")
     hooks = {
+        "imported": "import os\ndef pytest_configure(config):\n"
+                    "    if os.getenv('QUICK_TESTS'): config._inicache['collect_imported_tests'] = False\n"
+                    "pytest_configure.llmwiki_probe_safe = True\n",
         "collect_ignore": "import os\ncollect_ignore = ['test_red.py'] if os.getenv('QUICK_TESTS') else ['absent.py']\n",
         "collect_ignore_glob": "import os\ncollect_ignore_glob = ['*_red.py'] if os.getenv('QUICK_TESTS') else ['*_absent.py']\n",
         "cmdline_main": "import os, pytest\n@pytest.hookimpl(tryfirst=True)\ndef pytest_cmdline_main(config):\n"
@@ -1576,6 +1585,28 @@ def test_worker_collection_matches_execution(tmp_path: Path, monkeypatch: pytest
     assert drifted["status"] == "fail"
     assert not drifted["represents_full_suite"]
     assert "unmatched_or_extra" in drifted["nodeid_outcome_consistency"]["reason"]
+
+
+def test_worker_plugin_disagreement_preserves_execution_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    for backend in ("gw0", "gw1"):
+        (tmp_path / f"{backend}.py").write_text(f'BACKEND = "{backend}"\n')
+    (tmp_path / "test_backends.py").write_text(
+        "import os, pytest\nworker = os.environ['PYTEST_XDIST_WORKER']\npytest_plugins = [worker]\n"
+        "@pytest.mark.parametrize('case', [1, 2])\n"
+        "def test_backend(case, pytestconfig): assert pytestconfig.pluginmanager.get_plugin(worker).BACKEND == worker\n"
+    )
+    command = ["--", sys.executable, "-m", "pytest", "-p", "xdist.plugin", "-n2"]
+    args = ["--vault", str(tmp_path), "--suite", "full"]
+    run = [*args, "--out", "tmp/run.json"]
+    assert summary_main([*run, *command]) == 0
+    report = json.loads((tmp_path / "tmp/run.json").read_bytes())
+    assert report["returncode"] == 0 and report["counts"]["passed"] == 2
+    assert report["toolchain_fingerprint"] == "unavailable" and not report["represents_full_suite"]
+    assert summary_main([*run, "--reuse-only", *command]) == 1
+    assert summary_main([*args, "--collection-only", "--collect-nodeids", "--out", "tmp/manifest.json", *command]) == 1
+    assert not (tmp_path / "tmp/manifest.json").exists()
 
 
 def test_disagreeing_workers_cannot_issue_collection_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

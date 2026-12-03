@@ -266,7 +266,8 @@ For an editable distribution the launcher resolves and hashes the modules and
 packages declared in its top-level metadata. If it cannot identify those
 sources, the probe declines reuse.
 The collection fingerprint records startup registrations removed or replaced by
-later hooks. Distributed workers must agree on the collected files and plugin fingerprint.
+later hooks. Certification requires workers to agree on collected IDs, files, plugin registrations,
+settings and per-item evidence. A disagreement preserves xdist's execution result and prevents reuse.
 Launcher checks use the collection timeout and bind startup-hook arguments
 after parsing and the repository's `LLMWIKI_HYPOTHESIS_MAX_EXAMPLES` setting.
 The launcher fingerprint also includes an explicit `PYTHONHASHSEED` when Python honors it.
@@ -276,7 +277,7 @@ paths remain independently verifiable across subset runs. The observer captures 
 compares them with the settings before and after collection. This covers settings modified in place,
 including required fixtures and doctest flags. An opaque plugin setting requires a
 fresh run and makes the result ineligible for reuse. A hook that rewrites discovery
-targets or filters limits the report to the resulting subset. When a
+targets or filters, including `collect_imported_tests`, limits the report to the resulting subset. When a
 `pytest_ignore_collect` hook or a scoped `collect_ignore` or `collect_ignore_glob`
 rule excludes a path pytest would otherwise discover, the collection manifest
 and execution report both describe a subset. A nonempty

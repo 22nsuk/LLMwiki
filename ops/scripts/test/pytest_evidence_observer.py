@@ -16,7 +16,7 @@ from importlib.machinery import EXTENSION_SUFFIXES
 from importlib.util import find_spec
 from pathlib import Path
 from types import FunctionType, ModuleType
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn, TypeVar
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
@@ -400,7 +400,7 @@ def _isolate_outputs(config: pytest.Config) -> None:
 
 _SELECTION_SETTINGS = {
     "args", "option.keyword", "option.markexpr", "option.deselect", "option.ignore", "option.ignore_glob",
-    "ini.testpaths", "ini.norecursedirs", "ini.python_files", "ini.python_classes", "ini.python_functions",
+    "ini.testpaths", "ini.norecursedirs", "ini.collect_imported_tests", "ini.python_files", "ini.python_classes", "ini.python_functions",
 }
 
 
@@ -460,10 +460,23 @@ _execution_runtime = pytest.StashKey[dict[str, Any]]()
 _worker_inputs = pytest.StashKey[dict[str, dict[str, Any]]]()
 
 
+# This plugin also runs inside supported Python 3.11 pytest launchers.
+_T = TypeVar("_T")
+
+
+def _record_worker_collection(config: pytest.Config, key: pytest.StashKey[_T], value: _T, label: str) -> None:  # noqa: UP047
+    if value != config.stash.setdefault(key, value):
+        reason = f"workers disagree on {label} during collection"
+        if _MODE != "execution":
+            _block_probe(reason)
+        # xdist owns the exit status. Worker disagreement only limits certification.
+        config.stash[_execution_blocker] = reason
+
+
 @pytest.hookimpl(optionalhook=True)
 def pytest_xdist_node_collection_finished(node: WorkerController, ids: list[str]) -> None:
-    if _MODE != "runtime" and ids != node.config.stash.setdefault(_collected_ids, ids):
-        raise pytest.UsageError("pytest workers collected different node IDs")
+    if _MODE != "runtime":
+        _record_worker_collection(node.config, _collected_ids, ids, "node IDs")
 
 
 @pytest.hookimpl(optionalhook=True)
@@ -471,21 +484,11 @@ def pytest_testnodedown(node: WorkerController, error: object) -> None:
     if _MODE != "runtime" and not error:
         if blocker := node.workeroutput.get("execution_blocker"):
             node.config.stash[_execution_blocker] = blocker
-        settings = node.workeroutput["configuration_changes"]
-        marks = node.workeroutput["outcome_marks"]
-        first_settings = node.config.stash.setdefault(_worker_settings, settings)
-        first_marks = node.config.stash.setdefault(_outcome_marks, marks)
-        if settings != first_settings or marks != first_marks:
-            reason = "workers collected different pytest settings, parameters or outcome marks"
-            if _MODE != "execution":
-                _block_probe(reason)
-            node.config.stash[_applied_settings]["unverifiable"] = reason
-        digest = node.workeroutput["collection_plugins_digest"]
-        targets = node.workeroutput["evidence_target_files"]
-        if targets != node.config.stash.setdefault(_target_files, targets):
-            raise pytest.UsageError("workers collected different test files")
-        if digest != node.config.stash.setdefault(_collection_digest, digest):
-            raise pytest.UsageError("workers registered different plugins during collection")
+        output = node.workeroutput
+        _record_worker_collection(node.config, _worker_settings, output["configuration_changes"], "pytest settings")
+        _record_worker_collection(node.config, _outcome_marks, output["outcome_marks"], "parameters or outcome marks")
+        _record_worker_collection(node.config, _target_files, output["evidence_target_files"], "test files")
+        _record_worker_collection(node.config, _collection_digest, output["collection_plugins_digest"], "registered plugins")
     if _worker_inputs in node.config.stash:
         if _MODE == "execution" and error:
             # Preserve xdist's crash/restart policy. Evidence needs an observation
