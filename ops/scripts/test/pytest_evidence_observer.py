@@ -370,7 +370,8 @@ def _install_observer_dispatch(manager: pytest.PytestPluginManager) -> None:
             methods = [impl for impl in methods if _probe_safe_hook(impl)]
         elif name in {
             "pytest_configure", "pytest_sessionstart", "pytest_collection", "pytest_collection_modifyitems",
-            "pytest_collectreport", "pytest_collection_finish", "pytest_report_collectionfinish",
+            "pytest_collectstart", "pytest_itemcollected", "pytest_collectreport", "pytest_deselected",
+            "pytest_collection_finish", "pytest_report_collectionfinish",
         }:
             # Check the whole dispatch before the first hook can acquire a
             # resource or overwrite a result, including late registrations.
@@ -647,7 +648,7 @@ def _item_evidence(
                 return None
             # Pytest implements direct values with a synthetic pass-through fixture.
             direct = defs[-1].func is get_direct_param_fixture_func
-            bindings[name] = (direct, callspec._arg2scope[name].value)
+            bindings[name] = (direct, callspec._arg2scope[name].value, callspec.indices[name])
         inputs["bindings"] = bindings
     try:
         # One identity map covers every value the item can receive, including
@@ -814,6 +815,11 @@ def pytest_addhooks(pluginmanager: pytest.PytestPluginManager) -> None:
 
 
 class _ExecutionHooks:
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtestloop(self, session: pytest.Session) -> None:
+        if session.config.option.collectonly:
+            session.config.stash[_execution_blocker] = "pytest collected tests without executing them"
+
     def pytest_cmdline_main(self, config: pytest.Config) -> None:
         try:
             runtime = _runtime_inputs(config)

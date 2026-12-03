@@ -314,6 +314,28 @@ def test_discovery_override_cannot_certify_full_suite(tmp_path: Path, monkeypatc
     assert not report["represents_full_suite"]
 
 
+def test_configured_collectonly_cannot_supply_execution_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "test_red.py").write_text("def test_red(): assert False\n")
+    (tmp_path / "conftest.py").write_text(
+        "import os\ndef pytest_configure(config):\n"
+        "    if os.getenv('COLLECT_TESTS'): config.option.collectonly = True\n"
+        "pytest_configure.llmwiki_probe_safe = True\n"
+    )
+    args = ["--vault", str(tmp_path), "--suite", "full", "--out", "tmp/run.json"]
+    command = ["--", sys.executable, "-m", "pytest"]
+    monkeypatch.setenv("COLLECT_TESTS", "1")
+    assert summary_main([*args, *command]) == 0
+    report = json.loads((tmp_path / "tmp/run.json").read_bytes())
+    assert report["status"] == "pass" and not any(report["counts"].values())
+    assert not report["represents_full_suite"]
+    assert summary_main([*args, "--reuse-only", *command]) == 1
+    monkeypatch.delenv("COLLECT_TESTS")
+    assert summary_main([*args, "--reuse-if-current", *command]) == 1
+    assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
+
+
 def test_clearing_configured_doctests_cannot_certify_full_suite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
@@ -401,7 +423,7 @@ def test_changed_parameter_ids_invalidate_direct_and_aggregate_reuse(
     assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
 
 
-@pytest.mark.parametrize("setting", ["parameter", "shared_parameter", "indirect", "filterwarnings", "usefixtures", "fixture_order", "fixture_scope", "fixture_function", "fixture_factory", "shared_capture"])
+@pytest.mark.parametrize("setting", ["parameter", "shared_parameter", "indirect", "param_index", "filterwarnings", "usefixtures", "fixture_order", "fixture_scope", "fixture_function", "fixture_factory", "shared_capture"])
 def test_item_settings_with_stable_ids_invalidate_full_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str,
 ) -> None:
@@ -418,7 +440,17 @@ def test_item_settings_with_stable_ids_invalidate_full_evidence(
             "import os, pytest\ndef live(): return True\ndef offline(): return False\n"
             "database = pytest.fixture(live if os.environ['CASE_ENABLED'] == 'yes' else offline)\n"
         )
+    if setting == "param_index":
+        (tmp_path / "conftest.py").write_text(
+            "def pytest_collection_modifyitems(items): items.sort(key=lambda item: item.nodeid)\n"
+            "pytest_collection_modifyitems.llmwiki_probe_safe = True\n"
+        )
     source = {
+        "param_index": (
+            "@pytest.fixture(params=[0, 1] if enabled else [1, 0])\n"
+            "def value(request): return request.param, request.param_index\n"
+            "def test_case(value): assert value[0] == value[1]\n"
+        ),
         "parameter": (
             "def pytest_generate_tests(metafunc):\n"
             "    metafunc.parametrize('value', [{'enabled': enabled}], ids=['case'])\n"
@@ -483,8 +515,9 @@ def test_item_settings_with_stable_ids_invalidate_full_evidence(
     nodeids = [f"test_case.py::test_case{expected_id}"]
     if setting == "fixture_scope":
         nodeids.insert(0, "test_case.py::test_first")
-    if setting == "shared_parameter":
-        nodeids = [f"test_case.py::test_case[{case}]" for case in ("first", "second")]
+    if setting in {"shared_parameter", "param_index"}:
+        cases = ("first", "second") if setting == "shared_parameter" else ("0", "1")
+        nodeids = [f"test_case.py::test_case[{case}]" for case in cases]
     assert json.loads((tmp_path / manifest).read_bytes())["nodeids"] == nodeids
     command = [*cmd, "--junitxml", junit]
     assert summary_main([*direct, "--collect-nodeids", "--collection-manifest", manifest, "--junit-xml-path", junit, *command]) == 0
@@ -496,7 +529,7 @@ def test_item_settings_with_stable_ids_invalidate_full_evidence(
     assert summary_main([*direct, *command]) == 1
     outcome = "errors" if setting == "usefixtures" else "failed"
     counts = json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]
-    assert counts[outcome] == 1
+    assert counts[outcome] == (2 if setting == "param_index" else 1)
     if setting in {"fixture_scope", "shared_parameter"}:
         assert counts["passed"] == 1
 
@@ -650,7 +683,8 @@ def test_unverified_cmdline_wrapper_only_runs_for_execution(tmp_path: Path, monk
 
 @pytest.mark.parametrize(("hook", "distributed"), [
     (hook, distributed)
-    for hook in ("pytest_collection", "pytest_collection_finish", "pytest_collection_modifyitems", "pytest_collectreport")
+    for hook in ("pytest_collection", "pytest_collection_finish", "pytest_collection_modifyitems",
+                 "pytest_collectstart", "pytest_itemcollected", "pytest_collectreport", "pytest_deselected")
     for distributed in (False, True)
 ] + [("pytest_report_collectionfinish", False)])  # The terminal reporter runs this hook in serial collection.
 def test_unverified_collection_hook_preserves_execution_result(
@@ -673,6 +707,9 @@ def test_unverified_collection_hook_preserves_execution_result(
     cmd = ["--", sys.executable, "-m", "pytest"]
     if distributed:
         cmd.extend(["-p", "xdist.plugin", "-n1"])
+    if hook == "pytest_deselected":
+        (tmp_path / "test_other.py").write_text("def test_other(): pass\n")
+        cmd.extend(["-k", "test_ok"])
     assert summary_main([*run, "--collection-only", "--collect-nodeids", *cmd]) == 1
     assert result.read_text() == "previous run"
     assert summary_main([*run, *cmd]) == 0
@@ -2608,8 +2645,8 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, producer: str)
         env["plugin_autoload_policy"].pop("disable_autoload_option")
         legacy = f"{versions}|{plugin}"
     else:
-        # The preceding writer did not bind the ordered fixture names for each collected item.
-        legacy = (f"pytest-launcher-v29|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
+        # The preceding writer omitted fixture parameter indices.
+        legacy = (f"pytest-launcher-v36|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
                   f"|pytest_options={env['pytest_options_sha256']}|{plugin}"
                   f"|legacy_bracket_paths={env['junit_legacy_bracket_paths']}|junit_prefix={env['junit_prefix']}")
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]
