@@ -417,6 +417,7 @@ def _derived_fixture(
         semantic_command="-m pytest",
         toolchain_fingerprint=toolchain_fingerprint(environment),
         nodeids=nodeids,
+        outcome_marks=inputs.outcome_marks,
         selection_kind="full_suite",
         deselected_tests=[],
         deselection_lifecycle=_lifecycle(),
@@ -425,6 +426,7 @@ def _derived_fixture(
     )
     digest = {
         "status": "collected",
+        "outcome_marks_sha256": inputs.outcome_marks_sha256,
         "command": "python -m pytest --collect-only",
         "nodeid_count": 2,
         "sha256": nodeids_sha256(nodeids),
@@ -481,6 +483,7 @@ def _derived_fixture(
         semantic_command="-m pytest -m report_contract_core",
         toolchain_fingerprint=full_summary["toolchain_fingerprint"],
         nodeids=[nodeids[0]],
+        outcome_marks={nodeids[0]: inputs.outcome_marks[nodeids[0]]},
         selection_kind="selector_subset",
         deselected_tests=[],
         deselection_lifecycle=_lifecycle(),
@@ -1153,6 +1156,7 @@ def test_derived_custom_summary_retains_default_selector_dependency(
         tmp_path, suite=custom_selection["suite"],
         toolchain_fingerprint=parent["toolchain_fingerprint"],
         semantic_command=custom_selection["semantic_command"], nodeids=custom_selection["nodeids"],
+        outcome_marks=custom_selection["outcome_marks"],
         selection_kind="selector_subset", deselected_tests=[],
         deselection_lifecycle=_lifecycle(), context=FIXED_CONTEXT,
     )
@@ -1299,6 +1303,7 @@ def test_direct_parity_is_exact_for_status_counts_nodeids_and_deselection(
             "command": "python -m pytest --collect-only",
             "nodeid_count": selected_manifest["nodeid_count"],
             "sha256": selected_manifest["nodeids_sha256"],
+            "outcome_marks_sha256": selected_manifest["input_fingerprints"]["pytest_outcome_marks"],
             "reason": "",
         },
         context=FIXED_CONTEXT,
@@ -1309,6 +1314,7 @@ def test_direct_parity_is_exact_for_status_counts_nodeids_and_deselection(
         semantic_command=selected_manifest["semantic_command"],
         toolchain_fingerprint=direct["toolchain_fingerprint"],
         nodeids=selected_manifest["nodeids"],
+        outcome_marks=selected_manifest["outcome_marks"],
         selection_kind="selector_subset",
         deselected_tests=direct["deselected_tests"],
         deselection_lifecycle=direct["deselection_lifecycle"],

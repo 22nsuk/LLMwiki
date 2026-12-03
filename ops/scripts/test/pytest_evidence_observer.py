@@ -461,11 +461,14 @@ def pytest_xdist_node_collection_finished(node: WorkerController, ids: list[str]
 def pytest_testnodedown(node: WorkerController, error: object) -> None:
     if _MODE != "runtime" and not error:
         settings = node.workeroutput["configuration_changes"]
-        if settings != node.config.stash.setdefault(_worker_settings, settings):
-            raise pytest.UsageError("workers applied different pytest configuration during collection")
         marks = node.workeroutput["outcome_marks"]
-        if marks != node.config.stash.setdefault(_outcome_marks, marks):
-            raise pytest.UsageError("workers collected different outcome marks")
+        first_settings = node.config.stash.setdefault(_worker_settings, settings)
+        first_marks = node.config.stash.setdefault(_outcome_marks, marks)
+        if settings != first_settings or marks != first_marks:
+            reason = "workers collected different pytest settings, parameters or outcome marks"
+            if _MODE != "execution":
+                _block_probe(reason)
+            node.config.stash[_applied_settings]["unverifiable"] = reason
         digest = node.workeroutput["collection_plugins_digest"]
         targets = node.workeroutput["evidence_target_files"]
         if targets != node.config.stash.setdefault(_target_files, targets):
@@ -529,9 +532,9 @@ def pytest_collection(session: pytest.Session) -> Iterator[None]:
     else:
         marks = {}
         for item in session.items:
-            marked = _collection_outcome(item)
+            marked = _item_evidence(item)
             if marked is None:
-                reason = "cannot independently evaluate a deferred pytest outcome mark"
+                reason = "cannot fingerprint collected pytest parameters or outcome marks"
                 if _MODE != "execution":
                     _block_probe(reason)
                 changes["unverifiable"] = reason
@@ -543,6 +546,41 @@ def pytest_collection(session: pytest.Session) -> Iterator[None]:
     config.stash[_applied_settings] = changes
     if hasattr(config, "workerinput"):
         config.workeroutput["configuration_changes"] = changes
+
+
+def _parameter_value(value: Any, containers: dict[int, int]) -> Any:
+    # Inspect only plain data. Calling user serialization or repr during
+    # collection could run test code or persist process-specific identities.
+    kind = type(value)
+    if value is None or kind in (bool, int, str):
+        return value
+    if kind is float:
+        return ["float", value.hex()]
+    if kind is bytes:
+        return ["bytes", value.hex()]
+    if kind not in (dict, list, tuple):
+        raise ValueError("opaque pytest parameter")
+    # Bind shared containers once, including cycles, without expanding aliases.
+    if id(value) in containers:
+        return ["ref", containers[id(value)]]
+    containers[id(value)] = len(containers)
+    if kind is dict:
+        # The order and types of mapping keys are visible to the test.
+        return ["dict", [(_parameter_value(k, containers), _parameter_value(v, containers)) for k, v in value.items()]]
+    return [kind.__name__, [_parameter_value(element, containers) for element in value]]
+
+
+def _item_evidence(item: pytest.Item) -> str | None:
+    disposition = _collection_outcome(item)
+    callspec = getattr(item, "callspec", None)
+    if disposition is None or callspec is None:
+        return disposition
+    try:
+        values = json.dumps(_parameter_value(callspec.params, {}), separators=(",", ":"))
+    except (ValueError, RecursionError):
+        return None
+    # Only the digest crosses the worker and report boundaries.
+    return json.dumps([disposition, hashlib.sha256(values.encode()).hexdigest()])
 
 
 def _mark_active(mark: pytest.Mark) -> bool | None:

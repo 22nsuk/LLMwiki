@@ -1488,7 +1488,8 @@ def _executed_report_for_args(
             if heartbeat_callback is not None else {}
         )
         result, executed_inputs = execute_test_command(
-            args.command, cwd=vault, timeout_seconds=args.timeout_seconds, runner=run_with_timeout, **heartbeat_options,
+            args.command, observe=bool(initial_environment["pytest_options_sha256"]), cwd=vault,
+            timeout_seconds=args.timeout_seconds, runner=run_with_timeout, **heartbeat_options,
         )
     except KeyboardInterrupt:
         interrupted = True

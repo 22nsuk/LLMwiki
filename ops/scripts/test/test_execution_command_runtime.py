@@ -342,10 +342,10 @@ class CollectedInputs:
 
 
 def execute_test_command(
-    command: list[str], *, cwd: Path, timeout_seconds: int, runner: Callable[..., TimedProcessResult], **run_options: Any,
+    command: list[str], *, observe: bool, cwd: Path, timeout_seconds: int, runner: Callable[..., TimedProcessResult], **run_options: Any,
 ) -> tuple[TimedProcessResult, CollectedInputs | None]:
     launcher = pytest_launcher(command)
-    if not launcher:
+    if not observe or not launcher:
         return runner(command, cwd=cwd, timeout_seconds=timeout_seconds, **run_options), None
     result, observation = _observe_pytest(cwd, launcher, pytest_args(command), "execution", timeout_seconds, runner=runner, **run_options)
     if result.returncode == 0 and "collection_plugins_digest" not in observation:
@@ -604,7 +604,7 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v26|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v27|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}"
            f"|legacy_bracket_paths={execution_environment.get('junit_legacy_bracket_paths')}"
            f"|junit_prefix={execution_environment.get('junit_prefix', '')}")

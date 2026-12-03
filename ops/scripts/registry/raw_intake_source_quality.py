@@ -123,7 +123,7 @@ def _lead_paragraphs(body: str) -> Iterator[str]:
 
 def extract_clean_lead(text: str, *, min_chars: int = 80, max_chars: int = 700) -> str:
     fallback = ""
-    present, metadata, body = split_frontmatter(text)
+    present, metadata, body = split_frontmatter(text, preserve_invalid_header=False)
     body, _ = strip_transport_headers(body, frontmatter=metadata if present else None)
     for paragraph in _lead_paragraphs(body):
         normalized = re.sub(r"\s+", " ", paragraph).strip()
@@ -213,7 +213,7 @@ def _source_quality_for_entry(
     if raw_lead["status"] in {"ok", "empty", "insufficient"} and raw_lead["char_count"] < min_raw_lead_chars:
         issues.append("cleaned_raw_lead_below_min_chars")
     if raw.status == "present" and Path(raw_path).suffix.lower() in {".md", ".markdown", ".txt"}:
-        frontmatter_present, metadata, body = split_frontmatter(raw.text)
+        frontmatter_present, metadata, body = split_frontmatter(raw.text, preserve_invalid_header=False)
         issues.extend(raw_markdown_capture_review_reasons(RawMarkdownDocument(
             path=Path(raw_path), text=raw.text, frontmatter_present=frontmatter_present,
             frontmatter=metadata, body=body,

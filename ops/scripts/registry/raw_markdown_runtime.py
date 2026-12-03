@@ -16,6 +16,7 @@ from ops.scripts.registry.raw_capture_review_runtime import (
     markdown_row_blocks,
 )
 
+FRONTMATTER_END = re.compile(r"^---(?:\n|\Z)", re.MULTILINE)
 FRONTMATTER_FIELD_ORDER = [
     "title",
     "source",
@@ -121,22 +122,23 @@ def _normalized_newlines(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def split_frontmatter(text: str) -> tuple[bool, dict[str, Any], str]:
+def split_frontmatter(text: str, *, preserve_invalid_header: bool = True) -> tuple[bool, dict[str, Any], str]:
     normalized = _normalized_newlines(text)
     if not normalized.startswith("---\n"):
         return False, {}, normalized
 
-    marker = "\n---\n"
-    end_index = normalized.find(marker, 4)
-    if end_index == -1:
+    closing = FRONTMATTER_END.search(normalized, 4)
+    if closing is None:
         return False, {}, normalized
 
-    frontmatter_text = normalized[4:end_index]
-    body = normalized[end_index + len(marker) :]
+    frontmatter_text = normalized[4:closing.start()].removesuffix("\n")
+    body = normalized[closing.end():]
     try:
         frontmatter = parse_simple_yaml(frontmatter_text)
     except Exception:  # broad-exception: tolerant_parse_boundary
-        return False, {}, normalized
+        # Writers retain malformed metadata verbatim. Body analysis can still
+        # use the delimited body independently of the YAML values.
+        return False, {}, normalized if preserve_invalid_header else body
     return True, frontmatter, body
 
 

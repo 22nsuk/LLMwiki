@@ -380,6 +380,81 @@ def test_changed_parameter_ids_invalidate_direct_and_aggregate_reuse(
     assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
 
 
+def test_parameter_values_with_stable_ids_invalidate_full_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.setenv("CASE_ENABLED", "yes")
+    (tmp_path / "conftest.py").write_text(
+        "import os\ndef pytest_generate_tests(metafunc):\n"
+        "    metafunc.parametrize('settings', [{'enabled': os.environ['CASE_ENABLED'] == 'yes'}])\n"
+    )
+    (tmp_path / "test_case.py").write_text("def test_case(settings): assert settings['enabled']\n")
+    common = ["--vault", str(tmp_path), "--suite", "full"]
+    manifest, junit = "tmp/manifest.json", "tmp/result.xml"
+    direct = [*common, "--out", "tmp/run.json"]
+    agg = [*common, "--out", "tmp/aggregate.json"]
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    assert summary_main([*common, "--collection-only", "--collect-nodeids", "--out", manifest, *cmd]) == 0
+    assert json.loads((tmp_path / manifest).read_bytes())["nodeids"] == ["test_case.py::test_case[settings0]"]
+    command = [*cmd, "--junitxml", junit]
+    assert summary_main([*direct, "--collect-nodeids", "--collection-manifest", manifest, "--junit-xml-path", junit, *command]) == 0
+    assert summary_main([*agg, "--aggregate-from", "tmp/run.json", *command]) == 0
+    for enabled, expected in [("yes", 0), ("no", 1)]:
+        monkeypatch.setenv("CASE_ENABLED", enabled)
+        assert summary_main([*direct, "--collect-nodeids", "--collection-manifest", manifest, "--reuse-only", *command]) == expected
+        assert summary_main([*agg, "--aggregate", "--reuse-only", *command]) == expected
+    assert summary_main([*direct, *command]) == 1
+    assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
+
+
+@pytest.mark.parametrize("distributed", [False, True], ids=["opaque-object", "worker-specific-value"])
+def test_unverifiable_parameter_allows_fresh_execution_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, distributed: bool,
+) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    parameter = "os.environ['PYTEST_XDIST_WORKER']" if distributed else "object()"
+    (tmp_path / "test_case.py").write_text(
+        f"import os, pytest\n@pytest.mark.parametrize('value', [{parameter}], ids=['case'])\ndef test_case(value): pass\n"
+    )
+    args = ["--vault", str(tmp_path), "--out", "tmp/report.json"]
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    if distributed:
+        cmd.extend(["-p", "xdist.plugin", "-n2"])
+    assert summary_main([*args, *cmd]) == 0
+    report = json.loads((tmp_path / "tmp/report.json").read_bytes())
+    assert report["counts"]["passed"] == 1
+    assert report["toolchain_fingerprint"] == "unavailable"
+    assert summary_main([*args, "--reuse-only", *cmd]) == 1
+
+
+def test_socket_worker_runs_without_controller_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import execnet
+    from execnet.script import socketserver
+
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    checkout = tmp_path / "worker"
+    checkout.mkdir()
+    (checkout / "test_case.py").write_text("def test_case(): pass\n")
+    group = execnet.Group()
+    try:
+        gateway = group.makegateway(f"popen//python={sys.executable}")
+        server = gateway.remote_exec(socketserver)
+        server.send(("127.0.0.1", 0))
+        host, port = server.receive(timeout=15)
+        monkeypatch.setenv("PYTEST_ADDOPTS", f"--dist=load --max-worker-restart=0 --tx=socket={host}:{port}//chdir={checkout}")
+        command = ["--", sys.executable, "-m", "pytest", "-p", "xdist.plugin"]
+        args = ["--vault", str(tmp_path), "--out", "tmp/report.json", "--timeout-seconds", "30"]
+        assert summary_main([*args, *command]) == 0
+        report = json.loads((tmp_path / "tmp/report.json").read_bytes())
+        assert report["counts"]["passed"] == 1
+        assert report["toolchain_fingerprint"] == "unavailable"
+        assert summary_main([*args, "--reuse-only", *command]) == 1
+    finally:
+        group.terminate(timeout=10)
+
+
 @pytest.mark.parametrize("distributed", [False, True], ids=["serial", "xdist"])
 @pytest.mark.parametrize("finalizer", [
     "def pytest_sessionfinish(session): record(session.config)",
@@ -1261,10 +1336,10 @@ def test_worker_collection_matches_execution(tmp_path: Path, monkeypatch: pytest
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     (tmp_path / "test_mode.py").write_text(
-        "import os, pytest\nfrom pathlib import Path\n"
+        "import os\nfrom pathlib import Path\n"
         "mode = os.getenv('TEST_MODE_LABEL', 'worker') if 'PYTEST_XDIST_WORKER' in os.environ else 'controller'\n"
-        "@pytest.mark.parametrize('mode', [mode])\n"
-        "def test_mode(mode): Path('tmp/executed').touch()\n"
+        "def record(): Path('tmp/executed').touch()\n"
+        "globals()['test_' + mode] = record\n"
     )
     # Exercise the effective prefix from configured addopts in both report consumers.
     monkeypatch.setenv("PYTEST_ADDOPTS", "--junit-prefix=ci.workers")
@@ -1277,7 +1352,7 @@ def test_worker_collection_matches_execution(tmp_path: Path, monkeypatch: pytest
     report = "tmp/full.json"
     assert summary_main([*common, "--collection-only", "--out", manifest, *command]) == 0
     assert not (tmp_path / "tmp/executed").exists()
-    assert json.loads((tmp_path / manifest).read_bytes())["nodeids"] == ["test_mode.py::test_mode[worker]"]
+    assert json.loads((tmp_path / manifest).read_bytes())["nodeids"] == ["test_mode.py::test_worker"]
     assert summary_main([*common, "--collection-manifest", manifest, "--out", report,
                          "--junit-xml-path", junit, *command, "--junitxml", junit]) == 0
     assert (tmp_path / "tmp/executed").exists()
@@ -2066,8 +2141,8 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, producer: str)
         env["plugin_autoload_policy"].pop("disable_autoload_option")
         legacy = f"{versions}|{plugin}"
     else:
-        # The preceding writer omitted unittest expected failures.
-        legacy = (f"pytest-launcher-v25|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
+        # The preceding writer omitted collected parameter values.
+        legacy = (f"pytest-launcher-v26|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
                   f"|pytest_options={env['pytest_options_sha256']}|{plugin}"
                   f"|legacy_bracket_paths={env['junit_legacy_bracket_paths']}|junit_prefix={env['junit_prefix']}")
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]
@@ -2304,20 +2379,19 @@ def test_property_7_executable_path_only_differences_never_fail_reuse(component:
 
 
 @pytest.mark.parametrize(
-    ("mutator", "expected_reason"),
+    ("changes", "expected_reason"),
     [
-        (lambda existing: existing.clear(), REUSE_MISMATCH_MISSING_SUMMARY),
-        (lambda existing: existing.update({"source_revision": "old-rev"}), REUSE_MISMATCH_SOURCE_REVISION),
-        (lambda existing: existing.update({"source_tree_fingerprint": "old-tree"}), REUSE_MISMATCH_SOURCE_TREE),
-        (lambda existing: existing.update({"semantic_command": "-m pytest tests/test_other.py"}), REUSE_MISMATCH_COMMAND_IDENTITY),
-        (lambda existing: existing.update({"toolchain_fingerprint": "old-toolchain"}), REUSE_MISMATCH_INTERPRETER_TOOLCHAIN),
+        (None, REUSE_MISMATCH_MISSING_SUMMARY),
+        ({"source_revision": "old-rev"}, REUSE_MISMATCH_SOURCE_REVISION),
+        ({"source_tree_fingerprint": "old-tree"}, REUSE_MISMATCH_SOURCE_TREE),
+        ({"semantic_command": "-m pytest tests/test_other.py"}, REUSE_MISMATCH_COMMAND_IDENTITY),
+        ({"toolchain_fingerprint": "old-toolchain"}, REUSE_MISMATCH_INTERPRETER_TOOLCHAIN),
     ],
 )
 def test_reuse_diagnostics_reports_each_mismatch_code(
-    mutator: Callable[[dict[str, object]], None], expected_reason: str
+    changes: dict[str, str] | None, expected_reason: str
 ) -> None:
-    existing = _reusable_existing_summary()
-    mutator(existing)
+    existing = {**_reusable_existing_summary(), **changes} if changes is not None else {}
 
     diagnostics = _reuse_diagnostics(existing)
 

@@ -282,7 +282,10 @@ rule excludes a path pytest would otherwise discover, the collection manifest
 and execution report both describe a subset. A nonempty
 `pytest_deselected` notification from the controller or a worker also limits
 the run to a subset. Collection records active pytest skip and xfail marks,
-alongside unittest skips and expected failures on classes and methods, by node ID. Direct and aggregate reuse compare these decisions,
+alongside unittest skips and expected failures on classes and methods, by node ID.
+For parametrized tests the per-node record also binds a digest of the collected values,
+including nested plain lists, tuples and dictionaries. Opaque parameters require a fresh run.
+Direct and aggregate reuse compare these records,
 and derived subsets must agree for each selected test. Deferred expressions or
 opaque xfail matchers require fresh execution.
 For distributed runs the launcher starts the configured xdist workers, reads
@@ -297,7 +300,8 @@ failed pytest run without a final collection observation retains its diagnostic
 report with an unavailable toolchain fingerprint.
 Reuse requires a complete, consistent set of worker observations from the local
 checkout. Worker configurations that require a proxy or synchronization into
-another checkout cannot certify reusable evidence. Direct and
+another checkout run the original pytest command and produce a diagnostic result
+with an unavailable toolchain fingerprint. Direct and
 aggregate reuse compare the collected file hashes and the node IDs in collection
 order. Manifests store that order and a sorted membership digest for JUnit
 matching. Full reports, derived reports, and trusted CI imports also check the
