@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from copy import deepcopy
 from typing import Any
 
@@ -41,6 +42,37 @@ class WikiDumper(yaml.SafeDumper):
         if tag == "tag:yaml.org,2002:timestamp":
             style = "'"
         return super().represent_scalar(tag, value, style)
+
+
+class _TaggedPairs(list[tuple[Any, Any]]):
+    """SafeLoader's list of pairs, retaining the tag needed to write it back."""
+
+    def __init__(self, tag: str) -> None:
+        super().__init__()
+        self.tag = tag
+
+
+def _load_pairs(loader: WikiLoader, node: yaml.Node) -> Iterator[_TaggedPairs]:
+    result = _TaggedPairs(node.tag)
+    yield result  # Publish the collection before resolving aliases inside it.
+    construct = yaml.SafeLoader.yaml_constructors[node.tag]
+    generator = construct(loader, node)
+    entries = next(generator)
+    yield from generator
+    result.extend(entries)
+
+
+def _dump_pairs(dumper: WikiDumper, pairs: _TaggedPairs) -> yaml.SequenceNode:
+    sequence = dumper.represent_sequence(pairs.tag, [], flow_style=False)
+    for key, value in pairs:
+        entry = (dumper.represent_data(key), dumper.represent_data(value))
+        sequence.value.append(yaml.MappingNode("tag:yaml.org,2002:map", [entry]))
+    return sequence
+
+
+for _tag in ("tag:yaml.org,2002:omap", "tag:yaml.org,2002:pairs"):
+    WikiLoader.add_constructor(_tag, _load_pairs)
+WikiDumper.add_representer(_TaggedPairs, _dump_pairs)
 
 
 def dump_simple_yaml(data: dict[str, Any]) -> str:

@@ -278,12 +278,13 @@ def test_junit_authority_fails_closed_for_missing_duplicate_unmatched_or_malform
         )
 
 
-@pytest.mark.parametrize("difference", ["plugin", "rootpath"])
+@pytest.mark.parametrize("difference", ["plugin", "rootpath", "shared-parameter"])
 def test_derived_cli_rejects_incompatible_collection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, difference: str,
 ) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
+    expected_error = "selected collection toolchain_fingerprint mismatch"
     if difference == "rootpath":
         nested = tmp_path / "nested"
         nested.mkdir()
@@ -292,6 +293,14 @@ def test_derived_cli_rejects_incompatible_collection(
             (root / "tests").mkdir(exist_ok=True)
             (root / "tests/test_case.py").write_text(f"def test_value(): assert {root == tmp_path}\n")
         subset_args = ["nested/tests/test_case.py"]
+    elif difference == "shared-parameter":
+        (tmp_path / "test_shared.py").write_text(
+            "import pytest\nshared = []\n"
+            "@pytest.mark.parametrize('values', [shared])\ndef test_prepare(values): values.append('ready')\n"
+            "@pytest.mark.parametrize('values', [shared])\ndef test_consume(values): assert values == ['ready']\n"
+        )
+        subset_args = ["-k", "test_consume"]
+        expected_error = "selected collection outcome marks differ from parent execution"
     else:
         (tmp_path / "test_mode.py").write_text(
             "def test_plugin(request): assert request.config.pluginmanager.hasplugin('xdist')\n"
@@ -313,7 +322,7 @@ def test_derived_cli_rejects_incompatible_collection(
     assert summary_main(["--vault", str(tmp_path), "--derive-subset-from-full", "--out", "tmp/derived.json",
                       "--full-summary", full, "--full-collection-manifest", manifest,
                       "--selection-manifest", selected, "--junit-xml-path", junit]) == 1
-    assert "selected collection toolchain_fingerprint mismatch" in capsys.readouterr().err
+    assert expected_error in capsys.readouterr().err
     assert not (tmp_path / "tmp/derived.json").exists()
 
 

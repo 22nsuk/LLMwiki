@@ -285,10 +285,12 @@ the run to a subset. Collection records active pytest skip and xfail marks,
 ordered per-test warning filters, and unittest skips and expected failures by node ID.
 Each item's record binds its ordered fixture names, resolved scopes and the functions
 pytest registered for those names, including overridden fixtures and `usefixtures`.
-Fixture factories with plain captured values bind those values too. Opaque user fixture
-captures require fresh execution.
+Each user fixture binds its implementation file's contents, including files imported
+from outside the release tree. Unreadable implementations require fresh execution.
+Fixture factories also bind plain captured values. Opaque captures require fresh execution.
 For parametrized tests the per-node record also binds a digest of the collected values,
-including nested plain lists, tuples and dictionaries, their direct or indirect fixture bindings, and parameter scopes. Opaque parameters require a fresh run.
+including nested plain lists, tuples and dictionaries, their direct or indirect fixture bindings, and parameter scopes. When items share a mutable container, their records bind the group of items
+that can modify it. Opaque parameters require a fresh run.
 Direct and aggregate reuse compare these records,
 and derived subsets must agree for each selected test. Direct reuse checks the saved summary and
 referenced collection manifest against their on-disk bytes after pytest collection. Deferred expressions or
@@ -344,7 +346,7 @@ run owns JUnit, log files, Pastebin submissions and third-party result reporting
 Independent collection suppresses the JUnit writer and routes pytest file logging
 to the null device, including paths set by configuration and session hooks.
 Independent probes check `pytest_load_initial_conftests`, `pytest_cmdline_main`,
-`pytest_configure`, `pytest_sessionstart`, and `pytest_collection_finish` before their wrappers start.
+`pytest_configure`, `pytest_sessionstart`, `pytest_collection_modifyitems`, and `pytest_collection_finish` before their wrappers start.
 This includes configuration hooks registered during collection.
 Pytest, xdist and the Hypothesis plugin have supported startup paths. A custom
 hook that only changes process-local settings or registrations can set

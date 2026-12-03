@@ -401,7 +401,7 @@ def test_changed_parameter_ids_invalidate_direct_and_aggregate_reuse(
     assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
 
 
-@pytest.mark.parametrize("setting", ["parameter", "indirect", "filterwarnings", "usefixtures", "fixture_order", "fixture_scope", "fixture_function", "fixture_factory"])
+@pytest.mark.parametrize("setting", ["parameter", "shared_parameter", "indirect", "filterwarnings", "usefixtures", "fixture_order", "fixture_scope", "fixture_function", "fixture_factory"])
 def test_item_settings_with_stable_ids_invalidate_full_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str,
 ) -> None:
@@ -423,6 +423,11 @@ def test_item_settings_with_stable_ids_invalidate_full_evidence(
             "def pytest_generate_tests(metafunc):\n"
             "    metafunc.parametrize('value', [{'enabled': enabled}], ids=['case'])\n"
             "def test_case(value): assert value['enabled']\n"
+        ),
+        "shared_parameter": (
+            "first = []\nsecond = [] if enabled else first\n"
+            "@pytest.mark.parametrize('case', [{'values': first}, {'values': second}], ids=['first', 'second'])\n"
+            "def test_case(case):\n    assert case['values'] == []\n    case['values'].append('used')\n"
         ),
         "indirect": (
             "@pytest.fixture\ndef value(request): return request.param + 1\n"
@@ -471,6 +476,8 @@ def test_item_settings_with_stable_ids_invalidate_full_evidence(
     nodeids = [f"test_case.py::test_case{expected_id}"]
     if setting == "fixture_scope":
         nodeids.insert(0, "test_case.py::test_first")
+    if setting == "shared_parameter":
+        nodeids = [f"test_case.py::test_case[{case}]" for case in ("first", "second")]
     assert json.loads((tmp_path / manifest).read_bytes())["nodeids"] == nodeids
     command = [*cmd, "--junitxml", junit]
     assert summary_main([*direct, "--collect-nodeids", "--collection-manifest", manifest, "--junit-xml-path", junit, *command]) == 0
@@ -483,7 +490,7 @@ def test_item_settings_with_stable_ids_invalidate_full_evidence(
     outcome = "errors" if setting == "usefixtures" else "failed"
     counts = json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]
     assert counts[outcome] == 1
-    if setting == "fixture_scope":
+    if setting in {"fixture_scope", "shared_parameter"}:
         assert counts["passed"] == 1
 
 
@@ -588,8 +595,9 @@ def test_unverified_cmdline_wrapper_only_runs_for_execution(tmp_path: Path, monk
 
 
 @pytest.mark.parametrize("distributed", [False, True], ids=["serial", "xdist"])
-def test_unverified_collection_finish_preserves_execution_result(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, distributed: bool,
+@pytest.mark.parametrize("hook", ["pytest_collection_finish", "pytest_collection_modifyitems"])
+def test_unverified_collection_hook_preserves_execution_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, distributed: bool, hook: str,
 ) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
@@ -597,10 +605,11 @@ def test_unverified_collection_finish_preserves_execution_result(
     result.parent.mkdir(exist_ok=True)
     result.write_text("previous run")
     (tmp_path / "test_sample.py").write_text("def test_ok(): pass\n")
+    guard = "if not session.config.option.collectonly: " if hook == "pytest_collection_modifyitems" else ""
     (tmp_path / "conftest.py").write_text(
         "from pathlib import Path\nresult = Path('tmp/result')\n"
-        "def pytest_collection_finish(session): result.write_text('collected')\n"
-        "def pytest_sessionfinish(session): result.write_text('passed')\n"
+        f"def {hook}(session):\n    {guard}result.write_text('pending')\n"
+        "def pytest_runtest_logreport(report):\n    if report.when == 'call': result.write_text(report.outcome)\n"
     )
     run = ["--vault", str(tmp_path), "--out", "tmp/run.json"]
     cmd = ["--", sys.executable, "-m", "pytest"]
@@ -1069,7 +1078,7 @@ def test_configured_targets_cannot_certify_full_suite(tmp_path: Path, monkeypatc
                         "pytest_cmdline_main.llmwiki_probe_safe = True\n",
         "configure": "def pytest_configure(config): config.args[:] = ['test_green.py']\npytest_configure.llmwiki_probe_safe = True\n",
         "deselected": "import os\ndef pytest_collection_modifyitems(config, items):\n"
-                      "    if os.getenv('QUICK_TESTS'): config.hook.pytest_deselected(items=[items.pop()])\n",
+                      "    if os.getenv('QUICK_TESTS'): config.hook.pytest_deselected(items=[items.pop()])\npytest_collection_modifyitems.llmwiki_probe_safe = True\n",
         "ignore_collect": "import os\ndef pytest_ignore_collect(collection_path):\n"
                           "    if os.getenv('QUICK_TESTS') and collection_path.name == 'test_red.py': return True\n",
     }
@@ -1100,7 +1109,7 @@ def test_saved_manifest_rejects_reordered_execution(tmp_path: Path, monkeypatch:
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     (tmp_path / "test_order.py").write_text("def test_a(): pass\ndef test_b(): pass\n")
     (tmp_path / "conftest.py").write_text(
-        "import os\ndef pytest_collection_modifyitems(items):\n    if os.getenv('REVERSE_ORDER'): items.reverse()\n"
+        "import os\ndef pytest_collection_modifyitems(items):\n    if os.getenv('REVERSE_ORDER'): items.reverse()\npytest_collection_modifyitems.llmwiki_probe_safe = True\n"
     )
     args = ["--vault", str(tmp_path), "--suite", "full", "--collect-nodeids"]
     cmd = ["--", sys.executable, "-m", "pytest"]
@@ -1127,7 +1136,7 @@ def test_changed_collection_order_requires_fresh_execution(tmp_path: Path, monke
     if ordering == "plugin":
         (tmp_path / "conftest.py").write_text(
             "def pytest_collection_modifyitems(config, items):\n"
-            "    if config.cache.get('cache/lastfailed', {}): items.reverse()\n"
+            "    if config.cache.get('cache/lastfailed', {}): items.reverse()\npytest_collection_modifyitems.llmwiki_probe_safe = True\n"
         )
     else:
         command.append(ordering)
@@ -1842,7 +1851,7 @@ def test_partial_aggregate_rechecks_selected_directory_contents(tmp_path: Path, 
     assert summary_main([*args, "--out", shard, *command]) == 1
 
 
-@pytest.mark.parametrize("source", ["testpaths", "pyargs", "new_plugin", "nested_conftest"])
+@pytest.mark.parametrize("source", ["testpaths", "pyargs", "new_plugin", "nested_conftest", "imported_fixture"])
 def test_reuse_rechecks_collected_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> None:
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -1870,6 +1879,13 @@ def test_reuse_rechecks_collected_inputs(tmp_path: Path, monkeypatch: pytest.Mon
         )
         changed = package / "optional.py"
         replacement = "# optional plugin now available\n"
+    elif source == "imported_fixture":
+        (cases / "conftest.py").write_text("from extsuite.fixtures import database\n")
+        target.write_text("def test_sample(database): assert database == 42\n")
+        changed = package / "fixtures.py"
+        fixture = "import pytest\n@pytest.fixture\ndef database(): return "
+        changed.write_text(fixture + "42\n")
+        replacement = fixture + "123\n"
     elif source == "nested_conftest":
         command.append("tmp/cases")
         target.write_text("def test_sample(value): assert value\n")
@@ -1879,7 +1895,7 @@ def test_reuse_rechecks_collected_inputs(tmp_path: Path, monkeypatch: pytest.Mon
         replacement = fixture + "False\n"
     else:
         target.write_text("def test_sample(): pass\n")
-    full = source in {"testpaths", "new_plugin"}
+    full = source in {"testpaths", "new_plugin", "imported_fixture"}
     args = ["--vault", str(vault), "--suite", "full" if full else "unit"]
     direct = [*args, "--out", "tmp/run.json"]
     aggregate = [*args, "--out", "tmp/aggregate.json"]
@@ -1912,36 +1928,31 @@ def test_pass_cannot_be_published_for_a_changed_source_tree(
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     module = tmp_path / "app.py"
     module.write_text("VALUE = 1\n")
-    (tmp_path / "conftest.py").write_text(
-        "from pathlib import Path\n"
-        "def pytest_collection_modifyitems():\n"
-        "    if Path('tmp/change-after-test').exists(): Path('app.py').write_text('VALUE = 200\\n')\n"
-    )
-    (tmp_path / "test_app.py").write_text(
-        "from app import VALUE\nfrom pathlib import Path\ndef test_value():\n"
-        "    assert VALUE == 1\n"
-        "    if Path('tmp/arm').exists(): Path('tmp/change-after-test').touch()\n"
-    )
+    (tmp_path / "test_app.py").write_text("from app import VALUE\ndef test_value(): assert VALUE == 1\n")
     run = ["--vault", str(tmp_path), "--suite", "full", "--out", "tmp/run.json"]
     cmd = ["--", sys.executable, "-m", "pytest"]
     assert summary_main([*run, *cmd]) == 0
     stored = tmp_path / "tmp/run.json"
     original = stored.read_bytes()
 
+    def change_during_probe(*args, **kwargs):
+        current = probe_collected_inputs(*args, **kwargs)
+        module.write_text("VALUE = 200\n")
+        return current
+
     def change_after_check(*args, **kwargs):
         module.write_text("VALUE = 200\n")
         return build_reused_report(*args, **kwargs)
 
     if operation == "execution":
-        (tmp_path / "tmp/arm").touch()
-        with pytest.raises(ValueError, match="source tree"):
-            summary_main([*run, *cmd])
+        target, action, flags = "probe_collected_inputs", change_during_probe, []
     else:
-        with (
-            patch("ops.scripts.test.test_execution_summary.build_reused_report", side_effect=change_after_check),
-            pytest.raises(ValueError, match="source tree"),
-        ):
-            summary_main([*run, "--reuse-if-current", *cmd])
+        target, action, flags = "build_reused_report", change_after_check, ["--reuse-if-current"]
+    with (
+        patch(f"ops.scripts.test.test_execution_summary.{target}", side_effect=action),
+        pytest.raises(ValueError, match="source tree"),
+    ):
+        summary_main([*run, *flags, *cmd])
     assert stored.read_bytes() == original
     assert module.read_text() == "VALUE = 200\n"
     assert summary_main([*run, "--reuse-only", *cmd]) == 1

@@ -165,6 +165,10 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
                 )
 
 
+# Lane validation only reads the registry and inspects collected marks.
+pytest_collection_modifyitems.llmwiki_probe_safe = True
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_logreport(report: TestReport) -> None:
     if isinstance(report, SubtestReport):

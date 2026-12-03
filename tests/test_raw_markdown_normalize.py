@@ -227,6 +227,8 @@ Body text.
             path.write_text(
                 "---\ntitle: Example\nsource: https://example.org\n"
                 "signature: !!binary SGVsbG8=\nlabels: !!set {red: null, blue: null}\n"
+                "credits: !!omap [{lead: Alice}, {review: Bob}]\n"
+                "roles: !!pairs [{role: author}, {role: editor}]\n"
                 "history: [!!timestamp 2025-12-03, 2025-12-04]\n---\n\n" + body,
                 encoding="utf-8",
             )
@@ -234,6 +236,11 @@ Body text.
             _, metadata, written_body = split_frontmatter(path.read_text(encoding="utf-8"))
             self.assertEqual(written_body, "\n" + body)
             self.assertEqual(metadata["history"], [dt.date(2025, 12, 3), "2025-12-04"])
+            self.assertEqual(metadata["credits"], [("lead", "Alice"), ("review", "Bob")])
+            self.assertEqual(metadata["roles"], [("role", "author"), ("role", "editor")])
+            self.assertIn("!!omap", path.read_text())
+            self.assertIn("!!pairs", path.read_text())
+            self.assertEqual(metadata["created"], "unknown")
             self.assertEqual(metadata["signature"], b"Hello")
             self.assertEqual(metadata["labels"], {"blue", "red"})
             rendered = json.loads((vault / "report.json").read_bytes())
