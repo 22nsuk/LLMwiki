@@ -15,13 +15,14 @@ from collections.abc import Iterator, Mapping, Sequence
 from importlib.machinery import EXTENSION_SUFFIXES
 from importlib.util import find_spec
 from pathlib import Path
-from types import FunctionType, ModuleType
+from types import FunctionType, MethodType, ModuleType
 from typing import TYPE_CHECKING, Any, NoReturn, TypeVar
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 import pytest
 from _pytest import logging as pytest_logging
+from _pytest.compat import get_real_func
 from _pytest.doctest import DoctestItem
 from _pytest.junitxml import mangle_test_address, xml_key
 from _pytest.main import pytest_ignore_collect as _default_ignore, wrap_session
@@ -595,6 +596,7 @@ def pytest_collection(session: pytest.Session) -> Iterator[None]:
         config.stash[_outcome_marks] = marks
         if hasattr(config, "workerinput"):
             config.workeroutput["outcome_marks"] = marks
+            config.workeroutput["evidence_target_files"] = config.stash[_target_files]
     config.stash[_applied_settings] = changes
     if hasattr(config, "workerinput"):
         config.workeroutput["configuration_changes"] = changes
@@ -602,14 +604,14 @@ def pytest_collection(session: pytest.Session) -> Iterator[None]:
 
 def _collected_item_marks(items: Sequence[pytest.Item]) -> dict[str, str]:
     marks: dict[str, str] = {}
-    fixture_files: dict[Path, str] = {}
+    source_files: dict[Path, str] = {}
     owners: dict[int, list[tuple[str, int]]] = {}
     for item in items:
         if item.nodeid in marks:
             raise ValueError(f"cannot distinguish duplicate pytest node ID: {item.nodeid}")
-        marked = _item_evidence(item, fixture_files, owners)
+        marked = _item_evidence(item, source_files, owners)
         if marked is None:
-            raise ValueError("cannot fingerprint collected pytest parameters or outcome marks")
+            raise ValueError("cannot fingerprint collected pytest test, parameters or outcome marks")
         marks[item.nodeid] = marked
     # A subset must retain every item sharing a mutable parameter or fixture capture.
     for group in owners.values():
@@ -660,8 +662,35 @@ def _fixture_binding(
     return definition.scope, func.__module__, func.__qualname__, origin, code.co_firstlineno, digest, captures
 
 
+def _test_function_binding(
+    item: pytest.Function, files: dict[Path, str], containers: dict[int, tuple[int, Any]],
+) -> tuple | None:
+    # As in pytest's own source reporting, unwrap a decorated test to find its
+    # definition. Imported and inherited tests can live outside the collector.
+    func = item.obj
+    if isinstance(func, MethodType) and (func.__self__ is item.instance or func.__self__ is item.cls):
+        func = func.__func__
+    if not isinstance(func, FunctionType):
+        raise ValueError("opaque pytest test callable")
+    definition = get_real_func(func)
+    if not isinstance(definition, FunctionType):
+        raise ValueError("opaque pytest test definition")
+    code = definition.__code__
+    path = Path(code.co_filename)
+    if path == item.path:
+        return None
+    if not path.is_absolute():
+        raise ValueError("missing pytest test definition file")
+    targets = item.config.stash[_target_files]
+    targets[str(path)] = _source_file_digest(path, files)
+    # Reopening the target checks its bytes. Bind the selected implementation
+    # to this node as well, including state from external function factories.
+    return (_path_identity(path, item.config.invocation_params.dir), code.co_firstlineno,
+            code.co_qualname, _function_inputs(func, files, containers))
+
+
 def _item_evidence(
-    item: pytest.Item, fixture_files: dict[Path, str], owners: dict[int, list[tuple[str, int]]],
+    item: pytest.Item, source_files: dict[Path, str], owners: dict[int, list[tuple[str, int]]],
 ) -> str | None:
     disposition = _collection_outcome(item)
     callspec = getattr(item, "callspec", None)
@@ -679,8 +708,6 @@ def _item_evidence(
         definitions = {**defs, **definitions}
     if _MODE == "execution":
         item.stash[_fixture_plan] = frozenset(fixtures)
-    if callspec is None and not filters and not fixtures:
-        return disposition
     inputs: dict[str, Any] = {"outcome": disposition, "warning_filters": filters}
     if callspec is not None:
         if not isinstance(item, pytest.Function):
@@ -698,12 +725,18 @@ def _item_evidence(
         # One identity map covers every value the item can receive, including
         # aliases between fixture captures and parametrized inputs.
         containers: dict[int, tuple[int, Any]] = {}
+        if isinstance(item, pytest.Function):
+            binding = _test_function_binding(item, source_files, containers)
+            if binding is not None:
+                inputs["test_function"] = binding
+        if callspec is None and not filters and not fixtures and "test_function" not in inputs:
+            return disposition
         if callspec is not None:
             inputs["parameters"] = _parameter_value(callspec.params, containers)
         # An overriding fixture can request its parent by the same name.
         root = item.config.invocation_params.dir
         inputs["fixtures"] = [
-            (name, [_fixture_binding(definition, root, fixture_files, containers) for definition in definitions.get(name, ())])
+            (name, [_fixture_binding(definition, root, source_files, containers) for definition in definitions.get(name, ())])
             for name in fixtures
         ]
         encoded = json.dumps(inputs, separators=(",", ":")).encode()
@@ -804,7 +837,6 @@ def pytest_collection_finish(session: pytest.Session) -> Iterator[None]:
             if str(path) not in targets:
                 targets[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
         if hasattr(config, "workerinput"):
-            config.workeroutput["evidence_target_files"] = targets
             config.stash[_collection_digest] = digest
             config.workeroutput["collection_plugins_digest"] = digest
         elif not config.pluginmanager.hasplugin("dsession"):

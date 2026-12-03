@@ -278,6 +278,49 @@ Body text.
             self.assertEqual(split_frontmatter(source.read_text())[1]["labels"],
                              {"cyan", "green", "blue", "red", "white", 42, "42"})
 
+    def test_batch_plans_one_write_per_file_and_rejects_conflicting_aliases(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        for link in ("symlink", "hardlink"):
+            with self.subTest(link=link), tempfile.TemporaryDirectory() as temp_dir:
+                vault = Path(temp_dir)
+                seed_minimal_vault(vault)
+                raw = vault / "raw"
+                raw.mkdir(exist_ok=True)
+                source, alias = raw / "a.md", raw / "b.md"
+                source.write_text("# Shared title\n")
+                if link == "hardlink":
+                    alias.hardlink_to(source)
+                else:
+                    try:
+                        alias.symlink_to(source)
+                    except OSError as exc:
+                        if getattr(exc, "winerror", None) == 1314:
+                            self.skipTest("symlink creation requires Windows privileges")
+                        raise
+                args = ["--vault", str(vault), "--report-out", "report.json"]
+                for flags in ([], ["--write"]):
+                    main([*args, *flags])
+                    report = json.loads((vault / "report.json").read_bytes())
+                    self.assertEqual(report["stats"]["file_count"], 2)
+                    self.assertEqual(report["stats"]["changed_count"], 1)
+                digest = hashlib.sha256(source.read_bytes()).hexdigest()
+                self.assertEqual([row["post_sha256"] for row in report["results"]], [digest, digest])
+                self.assertTrue(source.samefile(alias))
+                main([*args, "--write"])
+                saved = (vault / "report.json").read_bytes()
+                self.assertEqual(json.loads(saved)["stats"]["changed_count"], 0)
+                # With no title, each filename supplies a different fallback.
+                source.write_text("Body only.\n")
+                earlier = raw / "0.md"
+                earlier.write_text("# Earlier\n")
+                for flags in ([], ["--write"]):
+                    with self.assertRaisesRegex(ValueError, "conflicting normalization"):
+                        main([*args, *flags])
+                    self.assertEqual(earlier.read_text(), "# Earlier\n")
+                    self.assertEqual(source.read_text(), "Body only.\n")
+                    self.assertEqual((vault / "report.json").read_bytes(), saved)
+
     def test_unreportable_metadata_preserves_sources_and_report(self) -> None:
         from tests.minimal_vault_runtime import seed_minimal_vault
 

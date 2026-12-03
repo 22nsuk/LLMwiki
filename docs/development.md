@@ -285,6 +285,9 @@ and execution report both describe a subset. A nonempty
 the run to a subset. If pytest enters its test loop in collect-only mode, the report records
 its exit status and is ineligible for full-suite coverage or reuse. Collection records active pytest skip and xfail marks,
 ordered per-test warning filters, and unittest skips and expected failures by node ID.
+For imported or inherited Python tests, the collected targets include the defining file.
+The per-node record also identifies the selected function in that file. An unreadable
+definition or opaque capture on an imported function requires fresh execution.
 Each item's record binds its ordered fixture names, resolved scopes and the functions
 pytest registered for those names, including overridden fixtures and `usefixtures`.
 For doctests this includes the namespace fixture pytest requests during setup.

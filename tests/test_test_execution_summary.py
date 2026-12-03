@@ -1176,20 +1176,24 @@ def test_configured_outcome_policy_controls_reuse(
     assert json.loads((tmp_path / "tmp/direct.json").read_bytes())["counts"][outcome] == 1
 
 
-@pytest.mark.parametrize("plugin", [
-    "def pytest_addoption(parser): parser.addini('opaque', 'plugin sentinel', default=object())\n"
-    "pytest_addoption.llmwiki_probe_safe = True\n",
-    'exec("def pytest_runtest_setup(): pass")\n',
-    "def decorate(func):\n"
-    "    def setup(): func()\n"
-    "    return setup\n"
-    "@decorate\ndef pytest_runtest_setup(): pass\n",
-], ids=["opaque-setting", "hook-without-source-file", "hook-with-opaque-capture"])
-def test_unverifiable_plugin_allows_execution_but_prevents_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugin: str) -> None:
+@pytest.mark.parametrize(("filename", "source"), [
+    ("conftest.py", "def pytest_addoption(parser): parser.addini('opaque', 'plugin sentinel', default=object())\n"
+     "pytest_addoption.llmwiki_probe_safe = True\n"),
+    ("conftest.py", 'exec("def pytest_runtest_setup(): pass")\n'),
+    ("conftest.py", "def decorate(func):\n"
+     "    def setup(): func()\n"
+     "    return setup\n"
+     "@decorate\ndef pytest_runtest_setup(): pass\n"),
+    ("test_example.py", 'exec("def test_generated(): pass")\n'),
+    ("test_example.py", "class Contract:\n    def check(self=None): assert self is not None\ntest_ok = Contract().check\n"),
+], ids=["opaque-setting", "hook-without-source-file", "hook-with-opaque-capture", "test-without-source-file", "bound-test"])
+def test_unverifiable_callable_or_setting_allows_fresh_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, filename: str, source: str,
+) -> None:
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
-    (tmp_path / "conftest.py").write_text(plugin)
     (tmp_path / "test_example.py").write_text("def test_ok(): pass\n")
+    (tmp_path / filename).write_text(source)
     args = ["--vault", str(tmp_path), "--suite", "full", "--out", "tmp/direct.json"]
     cmd = ["--", sys.executable, "-m", "pytest"]
     assert summary_main([*args, *cmd]) == 0
@@ -2049,7 +2053,7 @@ def test_partial_aggregate_rechecks_selected_directory_contents(tmp_path: Path, 
     assert summary_main([*args, "--out", shard, *command]) == 1
 
 
-@pytest.mark.parametrize("source", ["testpaths", "pyargs", "new_plugin", "nested_conftest", "imported_fixture"])
+@pytest.mark.parametrize("source", ["testpaths", "pyargs", "new_plugin", "nested_conftest", "imported_fixture", "imported_test"])
 def test_reuse_rechecks_collected_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> None:
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -2077,6 +2081,10 @@ def test_reuse_rechecks_collected_inputs(tmp_path: Path, monkeypatch: pytest.Mon
         )
         changed = package / "optional.py"
         replacement = "# optional plugin now available\n"
+    elif source == "imported_test":
+        target.write_text("from extsuite.contract import test_sample\n")
+        changed = package / "contract.py"
+        changed.write_text("def test_sample(): pass\n")
     elif source == "imported_fixture":
         (cases / "conftest.py").write_text("from extsuite.fixtures import database\n")
         target.write_text("def test_sample(database): assert database == 42\n")
@@ -2093,7 +2101,7 @@ def test_reuse_rechecks_collected_inputs(tmp_path: Path, monkeypatch: pytest.Mon
         replacement = fixture + "False\n"
     else:
         target.write_text("def test_sample(): pass\n")
-    full = source in {"testpaths", "new_plugin", "imported_fixture"}
+    full = source in {"testpaths", "new_plugin", "imported_fixture", "imported_test"}
     args = ["--vault", str(vault), "--suite", "full" if full else "unit"]
     direct = [*args, "--out", "tmp/run.json"]
     aggregate = [*args, "--out", "tmp/aggregate.json"]

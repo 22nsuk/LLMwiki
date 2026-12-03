@@ -72,16 +72,28 @@ def _normalize_with_report(
     policy, resolved_policy_path = load_policy(vault, policy_path)
     runtime_context = context or RuntimeContext.from_policy(policy)
     results = []
-    pending_writes: dict[Path, RawMarkdownNormalizationResult] = {}
+    pending_writes: list[tuple[Path, RawMarkdownNormalizationResult]] = []
+    # Several directory entries can name the same writable file. Keep the
+    # snapshot and proposed content for each inode until planning is complete.
+    file_plans: dict[tuple[int, int], tuple[Path, tuple[str, str]]] = {}
     changed_count = 0
     manual_review_count = 0
 
     for path in iter_raw_markdown_paths(target_path):
         result = normalize_raw_markdown_file(vault, path)
-        if result.changed:
-            changed_count += 1
-            if write:
-                pending_writes[path] = result
+        stat = path.stat()
+        identity = (stat.st_dev, stat.st_ino)
+        hashes = (result.pre_sha256, result.post_sha256)
+        if identity in file_plans:
+            first_path, first_hashes = file_plans[identity]
+            if first_hashes != hashes:
+                raise ValueError(f"conflicting normalization for {first_path} and {path}")
+        else:
+            file_plans[identity] = path, hashes
+            if result.changed:
+                changed_count += 1
+                if write:
+                    pending_writes.append((path, result))
         if result.manual_review_required:
             manual_review_count += 1
         results.append(
@@ -120,7 +132,7 @@ def _normalize_with_report(
     # The atomic text writer encodes as UTF-8. Reject lone surrogates before
     # committing any source in the batch.
     text.encode("utf-8")
-    for path, result in pending_writes.items():
+    for path, result in pending_writes:
         result.write_if_changed(path)
     return report, text
 
