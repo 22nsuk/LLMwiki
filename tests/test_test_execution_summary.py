@@ -380,7 +380,7 @@ def test_changed_parameter_ids_invalidate_direct_and_aggregate_reuse(
     assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
 
 
-@pytest.mark.parametrize("setting", ["parameter", "indirect", "filterwarnings"])
+@pytest.mark.parametrize("setting", ["parameter", "indirect", "filterwarnings", "usefixtures", "fixture_order"])
 def test_item_settings_with_stable_ids_invalidate_full_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str,
 ) -> None:
@@ -399,6 +399,17 @@ def test_item_settings_with_stable_ids_invalidate_full_evidence(
             "    metafunc.parametrize('value', [1], indirect=not enabled)\n"
             "def test_case(value): assert value == 1\n"
         ),
+        "usefixtures": (
+            "@pytest.fixture\ndef standard(): pass\n"
+            "@pytest.fixture\ndef verify(): pytest.fail('verification failed')\n"
+            "@pytest.mark.usefixtures('standard' if enabled else 'verify')\ndef test_case(): pass\n"
+        ),
+        "fixture_order": (
+            "seen = []\n@pytest.fixture\ndef first(): seen.append(1)\n"
+            "@pytest.fixture\ndef second(): seen.append(2)\n"
+            "@pytest.mark.usefixtures(*(('first', 'second') if enabled else ('second', 'first')))\n"
+            "def test_case(): assert seen == [1, 2]\n"
+        ),
         "filterwarnings": (
             "@pytest.mark.filterwarnings(('ignore' if enabled else 'error') + '::UserWarning')\n"
             "def test_case(): warnings.warn('case', UserWarning)\n"
@@ -413,7 +424,7 @@ def test_item_settings_with_stable_ids_invalidate_full_evidence(
     agg = [*common, "--out", "tmp/aggregate.json"]
     cmd = ["--", sys.executable, "-m", "pytest"]
     assert summary_main([*common, "--collection-only", "--collect-nodeids", "--out", manifest, *cmd]) == 0
-    expected_id = {"parameter": "[case]", "indirect": "[1]", "filterwarnings": ""}[setting]
+    expected_id = {"parameter": "[case]", "indirect": "[1]"}.get(setting, "")
     assert json.loads((tmp_path / manifest).read_bytes())["nodeids"] == [f"test_case.py::test_case{expected_id}"]
     command = [*cmd, "--junitxml", junit]
     assert summary_main([*direct, "--collect-nodeids", "--collection-manifest", manifest, "--junit-xml-path", junit, *command]) == 0
@@ -423,7 +434,8 @@ def test_item_settings_with_stable_ids_invalidate_full_evidence(
         assert summary_main([*direct, "--collect-nodeids", "--collection-manifest", manifest, "--reuse-only", *command]) == expected
         assert summary_main([*agg, "--aggregate", "--reuse-only", *command]) == expected
     assert summary_main([*direct, *command]) == 1
-    assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
+    outcome = "errors" if setting == "usefixtures" else "failed"
+    assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"][outcome] == 1
 
 
 @pytest.mark.parametrize("distributed", [False, True], ids=["opaque-object", "worker-specific-value"])
@@ -711,6 +723,38 @@ def test_configured_result_files_belong_to_execution(tmp_path: Path, monkeypatch
     assert summary_main([*run, "--reuse-only", *cmd]) == 0
     assert xml.read_bytes() == completed
     assert log.read_bytes() == completed_log
+
+
+@pytest.mark.parametrize("workers", [0, 2], ids=["serial", "xdist"])
+@pytest.mark.parametrize("collect", [False, True], ids=["direct", "with-manifest"])
+def test_execution_plugin_preserves_result_and_disables_reuse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int, collect: bool,
+) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "test_case.py").write_text(
+        "import pytest\nfrom pathlib import Path\n"
+        "class Reporter:\n"
+        "    def pytest_runtest_logreport(self, report):\n"
+        "        if report.when == 'call': Path('tmp/outcome').write_text(report.outcome)\n"
+        "@pytest.fixture(scope='session')\ndef reporter(pytestconfig):\n"
+        "    plugin = Reporter()\n    pytestconfig.pluginmanager.register(plugin)\n"
+        "    pytestconfig.add_cleanup(lambda: pytestconfig.pluginmanager.unregister(plugin))\n"
+        "def test_case(reporter): pass\n"
+    )
+    (tmp_path / "tmp").mkdir(exist_ok=True)
+    args = ["--vault", str(tmp_path), "--suite", "full", "--out", "tmp/run.json"]
+    if collect:
+        args.append("--collect-nodeids")
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    if workers:
+        cmd += ["-p", "xdist.plugin", "-n", str(workers)]
+    assert summary_main([*args, *cmd]) == 0
+    report = json.loads((tmp_path / "tmp/run.json").read_bytes())
+    assert (tmp_path / "tmp/outcome").read_text() == "passed"
+    assert report["returncode"] == 0 and report["counts"]["passed"] == 1
+    assert report["toolchain_fingerprint"] == "unavailable" and not report["represents_full_suite"]
+    assert summary_main([*args, "--reuse-only", *cmd]) == 1
 
 
 @pytest.mark.parametrize("process", ["serial", "xdist-worker", "xdist-controller"])
@@ -1514,6 +1558,34 @@ def test_aggregate_reuse_binds_requested_shards(tmp_path: Path, monkeypatch: pyt
     assert summary_main([*aggregate, "--reuse-if-current", *source("fail"), *cmd]) == 1
     report = json.loads((tmp_path / "tmp/aggregate.json").read_bytes())
     assert report["counts"]["failed"] == 1
+
+
+@pytest.mark.parametrize("changed", ["source", "junit"])
+def test_aggregate_checks_evidence_after_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str,
+) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "app.py").write_text("VALUE = 1\n")
+    (tmp_path / "test_value.py").write_text(
+        "import os\nfrom pathlib import Path\n"
+        "if os.getenv('CHANGE_INPUT') == 'source': Path('app.py').write_text('VALUE = 200\\n')\n"
+        "if os.getenv('CHANGE_INPUT') == 'junit': Path('tmp/results.xml').write_text('<empty/>')\n"
+        "from app import VALUE\ndef test_value(): assert VALUE == 1\n"
+    )
+    common = ["--vault", str(tmp_path), "--suite", "full"]
+    cmd = ["--", sys.executable, "-m", "pytest", "--junitxml=tmp/results.xml"]
+    direct = [*common, "--out", "tmp/shard.json", "--junit-xml-path", "tmp/results.xml"]
+    agg = [*common, "--aggregate", "--out", "tmp/aggregate.json"]
+    assert summary_main([*direct, *cmd]) == 0
+    assert summary_main([*agg, "--aggregate-from", "tmp/shard.json", *cmd]) == 0
+    assert summary_main([*agg, "--reuse-only", *cmd]) == 0
+    monkeypatch.setenv("CHANGE_INPUT", changed)
+    assert summary_main([*agg, "--reuse-only", *cmd]) == 1
+    if changed == "source":
+        assert summary_main([*direct, *cmd]) == 1
+    else:
+        assert (tmp_path / "tmp/results.xml").read_text() == "<empty/>"
 
 
 def test_aggregate_accepts_different_shard_selections(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2326,8 +2398,8 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, producer: str)
         env["plugin_autoload_policy"].pop("disable_autoload_option")
         legacy = f"{versions}|{plugin}"
     else:
-        # The preceding writer did not bind fixture routing or item warning filters.
-        legacy = (f"pytest-launcher-v28|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
+        # The preceding writer did not bind the ordered fixture names for each collected item.
+        legacy = (f"pytest-launcher-v29|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
                   f"|pytest_options={env['pytest_options_sha256']}|{plugin}"
                   f"|legacy_bracket_paths={env['junit_legacy_bracket_paths']}|junit_prefix={env['junit_prefix']}")
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]
@@ -4883,7 +4955,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
                 collect_nodeid_digest=digest,
             )
             shard["source_revision"] = "old-revision"
-            shard_dir = vault / "ops" / "reports" / "test-execution-summary-full-shards"
+            shard_dir = vault / "ops" / "reports" / "custom-shards"
             shard_dir.mkdir(parents=True)
             (shard_dir / "full-suite-shard-1.json").write_text(
                 json.dumps(shard, ensure_ascii=False, indent=2),
@@ -4891,7 +4963,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
             )
             aggregate = build_aggregate_report(
                 vault,
-                shard_paths=["ops/reports/test-execution-summary-full-shards/full-suite-shard-1.json"],
+                shard_paths=["ops/reports/custom-shards/full-suite-shard-1.json"],
                 suite="full",
                 context=_fixed_context(),
             )
@@ -4919,8 +4991,6 @@ class TestExecutionSummaryTest(unittest.TestCase):
                     "--suite",
                     "full",
                     "--aggregate",
-                    "--aggregate-dir",
-                    "ops/reports/test-execution-summary-full-shards",
                     "--reuse-if-current",
                     "--refresh-revision-if-same-tree",
                     "--reuse-from",
@@ -4930,6 +5000,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
             payload = json.loads(out_path.read_text(encoding="utf-8"))
 
             self.assertEqual(returncode, 0)
+            self.assertEqual(payload["shards"], aggregate["shards"])
             self.assertEqual(payload["source_revision"], "source_package_without_git")
             self.assertEqual(payload["source_tree_fingerprint"], shard["source_tree_fingerprint"])
             self.assertEqual(payload["counts"]["passed"], 2)

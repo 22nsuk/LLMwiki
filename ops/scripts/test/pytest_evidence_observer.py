@@ -452,6 +452,7 @@ _target_files = pytest.StashKey[dict[str, str]]()
 _collected_ids = pytest.StashKey[list[str]]()
 _release_conftests = pytest.StashKey[dict[str, str]]()
 _startup_plugins = pytest.StashKey[dict[str, object]]()
+_execution_blocker = pytest.StashKey[str]()
 _execution_runtime = pytest.StashKey[dict[str, Any]]()
 _worker_inputs = pytest.StashKey[dict[str, dict[str, Any]]]()
 
@@ -465,6 +466,8 @@ def pytest_xdist_node_collection_finished(node: WorkerController, ids: list[str]
 @pytest.hookimpl(optionalhook=True)
 def pytest_testnodedown(node: WorkerController, error: object) -> None:
     if _MODE != "runtime" and not error:
+        if blocker := node.workeroutput.get("execution_blocker"):
+            node.config.stash[_execution_blocker] = blocker
         settings = node.workeroutput["configuration_changes"]
         marks = node.workeroutput["outcome_marks"]
         first_settings = node.config.stash.setdefault(_worker_settings, settings)
@@ -581,9 +584,10 @@ def _item_evidence(item: pytest.Item) -> str | None:
     filters = [arg for mark in item.iter_markers("filterwarnings") for arg in mark.args]
     if disposition is None or any(type(arg) is not str for arg in filters):
         return None
-    if callspec is None and not filters:
+    fixtures = getattr(item, "fixturenames", ())
+    if callspec is None and not filters and not fixtures:
         return disposition
-    inputs: dict[str, Any] = {"outcome": disposition, "warning_filters": filters}
+    inputs: dict[str, Any] = {"outcome": disposition, "warning_filters": filters, "fixtures": fixtures}
     if callspec is not None:
         if not isinstance(item, pytest.Function):
             return None
@@ -709,9 +713,14 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
     if _MODE == "execution":
         local_digest = (config.stash[_applied_settings].get("controller_plugins", "")
                         if config.pluginmanager.hasplugin("dsession") else digest)
-        if _collection_plugins_digest(config) != local_digest:
-            raise pytest.UsageError("registered pytest plugins changed during execution")
+        try:
+            if _collection_plugins_digest(config) != local_digest:
+                config.stash[_execution_blocker] = "registered pytest plugins changed during execution"
+        except (ImportError, OSError, ValueError):
+            config.stash[_execution_blocker] = "cannot fingerprint the final pytest plugins"
+    blocker = config.stash.get(_execution_blocker, "")
     if hasattr(config, "workerinput"):
+        config.workeroutput["execution_blocker"] = blocker
         return
     if _collected_ids in config.stash:
         settings = config.stash[_applied_settings].copy()
@@ -720,7 +729,7 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
         if runtime:
             runtime["workers"] = config.stash[_worker_inputs]
         writer = config.stash.get(xml_key, None)
-        _write_observation(outcome_marks=config.stash[_outcome_marks], junit_writer_prefix=(writer.prefix or "") if writer else None,
+        _write_observation(execution_blocker=blocker, outcome_marks=config.stash[_outcome_marks], junit_writer_prefix=(writer.prefix or "") if writer else None,
                            runtime=runtime, configuration_changes=settings, nodeids=config.stash[_collected_ids], collection_plugins_digest=digest,
                            target_files=config.stash[_target_files])
 

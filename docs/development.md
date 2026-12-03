@@ -283,6 +283,7 @@ and execution report both describe a subset. A nonempty
 `pytest_deselected` notification from the controller or a worker also limits
 the run to a subset. Collection records active pytest skip and xfail marks,
 ordered per-test warning filters, and unittest skips and expected failures by node ID.
+Each item's record includes its ordered fixture list, including fixtures requested by `usefixtures`.
 For parametrized tests the per-node record also binds a digest of the collected values,
 including nested plain lists, tuples and dictionaries, their direct or indirect fixture bindings, and parameter scopes. Opaque parameters require a fresh run.
 Direct and aggregate reuse compare these records,
@@ -300,6 +301,8 @@ module search path before target-specific imports. Isolated launchers bind the p
 with the independent observation prevents certification. A timeout or other
 failed pytest run without a final collection observation retains its diagnostic
 report with an unavailable toolchain fingerprint.
+When the registered plugins differ between collection and session finish, the report preserves
+the actual exit status and counts and marks the toolchain unavailable for reuse.
 Reuse requires a complete, consistent set of worker observations from the local
 checkout. Worker configurations that require a proxy or synchronization into
 another checkout run the original pytest command and produce a diagnostic result
@@ -312,7 +315,8 @@ manifests together before requesting reuse. This covers implicit discovery, conf
 and nested `@argument-files`. Aggregation validates each shard and hashes the
 same bytes. Explicit shard files or an explicit shard directory must match the saved aggregate’s
 inputs, including repeated files. With no shard source specified, a reuse check verifies the recorded
-references. A reusable pass requires the same source-tree fingerprint before execution and after verification.
+references, including when rebinding to a new revision of the same tree. Aggregate checks
+finish pytest collection before reading the source tree, shard list and referenced artifacts. A reusable pass requires the same source-tree fingerprint before execution and after verification.
 If a plugin writes into the release tree, a limited run retains its diagnostic result with the
 starting fingerprint and an unavailable toolchain. Generating full-suite proof requires a stable tree.
 Rewritten reports and aggregates must match the tree of their original evidence. Shards with compatible launchers can use different selectors. The aggregate reports

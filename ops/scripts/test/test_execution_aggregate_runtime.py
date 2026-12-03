@@ -121,6 +121,8 @@ def reusable_aggregate_summary_diagnostics(
     command: list[str] | None = None,
     timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
+    if request is None:
+        request = requested_aggregate_inputs(vault, command or [], suite, timeout_seconds=timeout_seconds)
     path = Path(path_value)
     if not path.is_absolute():
         path = vault / path
@@ -150,8 +152,6 @@ def reusable_aggregate_summary_diagnostics(
         has_collection_manifest
         and collection_manifest_reference_is_rebindable(vault, digest)
     )
-    if request is None:
-        request = requested_aggregate_inputs(vault, command or [], suite, timeout_seconds=timeout_seconds)
     checks = {
         "artifact_kind": existing.get("artifact_kind") == "test_execution_summary",
         "status": existing.get("status") == "pass",
@@ -190,6 +190,8 @@ def reusable_aggregate_summary_diagnostics(
             set(failed) == {"source_revision", "collection_manifest"}
             and collection_manifest_rebindable
         )
+        if diagnostics["result_reusable"]:
+            diagnostics["shard_paths"] = [shard["path"] for shard in existing.get("shards", [])]
         diagnostics["collection_manifest_rebindable"] = (
             collection_manifest_rebindable
         )

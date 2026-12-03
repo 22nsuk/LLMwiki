@@ -298,6 +298,8 @@ class CollectedInputs:
     outcome_marks: dict[str, str] = field(default_factory=dict)
     junit_writer_prefix: str | None = field(default=None, compare=False)
 
+    execution_blocker: str = field(default="", compare=False)
+
     @property
     def outcome_marks_sha256(self) -> str | None:
         return outcome_marks_digest(self.outcome_marks)
@@ -338,7 +340,7 @@ class CollectedInputs:
             return None
         return cls(observation["collection_plugins_digest"], observation["target_files"], observation["nodeids"],
                    observation["configuration_changes"] or None, execution_environment,
-                   observation["outcome_marks"], observation.get("junit_writer_prefix"))
+                   observation["outcome_marks"], observation.get("junit_writer_prefix"), observation.get("execution_blocker", ""))
 
 
 def execute_test_command(
@@ -604,7 +606,7 @@ def toolchain_fingerprint(execution_environment: dict[str, Any]) -> str:
     if (not pytest_options or type(optimize) is not int or not options_hash or python_version in {"", "unavailable"}
             or pytest_version in {"", "unavailable"}):
         return "unavailable"
-    raw = (f"pytest-launcher-v29|optimize={optimize}|python={python_version}|pytest={pytest_version}"
+    raw = (f"pytest-launcher-v30|optimize={optimize}|python={python_version}|pytest={pytest_version}"
            f"|options={options_hash}|pytest_options={pytest_options}|plugin_autoload_disabled={autoload_disabled}"
            f"|legacy_bracket_paths={execution_environment.get('junit_legacy_bracket_paths')}"
            f"|junit_prefix={execution_environment.get('junit_prefix', '')}")

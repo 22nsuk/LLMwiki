@@ -512,7 +512,7 @@ def _test_execution_observations(
         test_target_fingerprints = _target_fingerprints(vault, request.executed_inputs.files)
         collection_fingerprints = request.executed_inputs.fingerprints
         changes = request.executed_inputs.configuration_changes or {}
-        probe_blocker = changes.get("unverifiable") or changes.get("worker_unverifiable", "")
+        probe_blocker = request.executed_inputs.execution_blocker or changes.get("unverifiable") or changes.get("worker_unverifiable", "")
         if (not probe_blocker and request.result.returncode == 0 and execution_environment["pytest_options_sha256"]
                 and not execution_environment["cache_dependent_selection"]):
             # A run can create new test files or enable a plugin. Verify the selection
@@ -1165,7 +1165,32 @@ def _write_and_print_report(vault: Path, report: dict[str, Any], out_path: str |
     print(f"\nwritten_to={display_path(vault, destination)}")
 
 
-def _run_aggregate_cli(vault: Path, args: argparse.Namespace, shard_paths: list[str] | None) -> int:
+def _run_aggregate_cli(vault: Path, args: argparse.Namespace) -> int:
+    from ops.scripts.test.test_execution_aggregate_runtime import (
+        requested_aggregate_inputs,
+    )
+
+    # Collection can run project hooks. Finish it before reading the tree,
+    # enumerating shards, or validating any artifacts that those hooks can change.
+    request = None
+    if args.reuse_if_current or args.command:
+        request = requested_aggregate_inputs(vault, args.command, args.suite, timeout_seconds=args.collect_timeout_seconds)
+    shard_paths = None
+    if args.aggregate_from or args.aggregate_dir is not None:
+        shard_paths = _summary_shard_paths(vault, args.aggregate_from, args.aggregate_dir)
+    if args.reuse_if_current:
+        diagnostics = reusable_aggregate_summary_diagnostics(
+            vault, args.reuse_from or args.out, shard_paths=shard_paths, suite=args.suite, request=request,
+        )
+        if diagnostics["reusable"]:
+            print(json.dumps({"summary_mode": "reused", **diagnostics}, ensure_ascii=False, indent=2))
+            return 0
+        if args.refresh_revision_if_same_tree and diagnostics.get("result_reusable"):
+            shard_paths = diagnostics["shard_paths"]
+        else:
+            print(json.dumps({"summary_mode": "aggregate", "reuse_diagnostics": diagnostics}, ensure_ascii=False, indent=2))
+            if args.reuse_only:
+                return 1
     if shard_paths is None:
         shard_paths = _summary_shard_paths(vault, [], None)
     if not shard_paths:
@@ -1177,12 +1202,7 @@ def _run_aggregate_cli(vault: Path, args: argparse.Namespace, shard_paths: list[
         suite=args.suite,
         policy_path=args.policy,
     )
-    if args.reuse_if_current or args.command:
-        from ops.scripts.test.test_execution_aggregate_runtime import (
-            requested_aggregate_inputs,
-        )
-
-        request = requested_aggregate_inputs(vault, args.command, args.suite, timeout_seconds=args.collect_timeout_seconds)
+    if request is not None:
         checks = request.checks(report)
         if not all(checks.values()):
             print("aggregate shard request mismatch:", ", ".join(k for k in checks if not checks[k]), file=sys.stderr)
@@ -1523,7 +1543,6 @@ def _executed_report_for_args(
     _validate_test_policy_inputs(
         vault, policy_inputs, report["input_fingerprints"], operation="test execution",
     )
-    observed_toolchain = report["toolchain_fingerprint"]
     if report["source_tree_fingerprint"] != tested_tree:
         if report["status"] == "pass" and report["represents_full_suite"]:
             raise ValueError("source tree changed during test execution")
@@ -1535,8 +1554,6 @@ def _executed_report_for_args(
     if executed_inputs is None and result.returncode:
         return report, 130 if interrupted else 1
     if manifest is not None:
-        if manifest.get("toolchain_fingerprint") != observed_toolchain:
-            raise ValueError("executed pytest plugins differ from the collection manifest")
         if initial_inputs != executed_inputs:
             raise ValueError("executed pytest inputs differ from the collection manifest")
     elif executed_inputs is not None:
@@ -1558,36 +1575,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.collection_only:
         return _run_collection_only_cli(vault, args)
     if args.aggregate or args.aggregate_from:
-        shard_paths = None
-        if args.aggregate_from or args.aggregate_dir is not None:
-            shard_paths = _summary_shard_paths(vault, args.aggregate_from, args.aggregate_dir)
-        if args.reuse_if_current:
-            diagnostics = reusable_aggregate_summary_diagnostics(
-                vault,
-                args.reuse_from or args.out,
-                shard_paths=shard_paths, suite=args.suite,
-                command=args.command,
-                timeout_seconds=args.collect_timeout_seconds,
-            )
-            if (
-                args.refresh_revision_if_same_tree
-                and not diagnostics.get("reusable")
-                and diagnostics.get("result_reusable")
-            ):
-                return _run_aggregate_cli(vault, args, shard_paths)
-            if diagnostics["reusable"]:
-                print(json.dumps({"summary_mode": "reused", **diagnostics}, ensure_ascii=False, indent=2))
-                return 0
-            print(
-                json.dumps(
-                    {"summary_mode": "aggregate", "reuse_diagnostics": diagnostics},
-                    ensure_ascii=False,
-                    indent=2,
-                )
-            )
-            if args.reuse_only:
-                return 1
-        return _run_aggregate_cli(vault, args, shard_paths)
+        return _run_aggregate_cli(vault, args)
 
     collect_nodeid_digest = _collect_nodeid_digest_for_args(vault, args)
     if args.reuse_if_current:
