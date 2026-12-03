@@ -1021,6 +1021,7 @@ def reusable_aggregate_summary_diagnostics(
     suite: str,
     expected_toolchain: str | None = None,
     request: AggregateRequest | None = None,
+    shard_paths: list[str] | None = None,
     command: list[str] | None = None,
     timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
@@ -1028,13 +1029,14 @@ def reusable_aggregate_summary_diagnostics(
         reusable_aggregate_summary_diagnostics as _diagnostics,
     )
 
-    return _diagnostics(vault, path_value, suite=suite, expected_toolchain=expected_toolchain, request=request, command=command, timeout_seconds=timeout_seconds)
+    return _diagnostics(vault, path_value, suite=suite, expected_toolchain=expected_toolchain, request=request,
+                        shard_paths=shard_paths, command=command, timeout_seconds=timeout_seconds)
 
 
-def _summary_shard_paths(vault: Path, aggregate_from: list[str], aggregate_dir: str) -> list[str]:
+def _summary_shard_paths(vault: Path, aggregate_from: list[str], aggregate_dir: str | None) -> list[str]:
     from ops.scripts.test.test_execution_aggregate_runtime import summary_shard_paths
 
-    return summary_shard_paths(vault, aggregate_from, aggregate_dir)
+    return summary_shard_paths(vault, aggregate_from, DEFAULT_SHARD_DIR if aggregate_dir is None else aggregate_dir)
 
 
 def build_aggregate_report(
@@ -1104,7 +1106,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--failed-nodeids-out")
     parser.add_argument("--deselection-policy")
     parser.add_argument("--aggregate", action="store_true")
-    parser.add_argument("--aggregate-dir", default=DEFAULT_SHARD_DIR)
+    parser.add_argument("--aggregate-dir")
     parser.add_argument("--aggregate-from", action="append", default=[])
     parser.add_argument("--reuse-if-current", action="store_true")
     parser.add_argument("--reuse-from")
@@ -1161,10 +1163,11 @@ def _write_and_print_report(vault: Path, report: dict[str, Any], out_path: str |
     print(f"\nwritten_to={display_path(vault, destination)}")
 
 
-def _run_aggregate_cli(vault: Path, args: argparse.Namespace) -> int:
-    shard_paths = _summary_shard_paths(vault, list(args.aggregate_from), args.aggregate_dir)
+def _run_aggregate_cli(vault: Path, args: argparse.Namespace, shard_paths: list[str] | None) -> int:
+    if shard_paths is None:
+        shard_paths = _summary_shard_paths(vault, [], None)
     if not shard_paths:
-        print(f"no test execution summary shards found under {args.aggregate_dir}", file=sys.stderr)
+        print(f"no test execution summary shards found under {DEFAULT_SHARD_DIR if args.aggregate_dir is None else args.aggregate_dir}", file=sys.stderr)
         return 1
     report = build_aggregate_report(
         vault,
@@ -1545,11 +1548,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.collection_only:
         return _run_collection_only_cli(vault, args)
     if args.aggregate or args.aggregate_from:
+        shard_paths = None
+        if args.aggregate_from or args.aggregate_dir is not None:
+            shard_paths = _summary_shard_paths(vault, args.aggregate_from, args.aggregate_dir)
         if args.reuse_if_current:
             diagnostics = reusable_aggregate_summary_diagnostics(
                 vault,
                 args.reuse_from or args.out,
-                suite=args.suite,
+                shard_paths=shard_paths, suite=args.suite,
                 command=args.command,
                 timeout_seconds=args.collect_timeout_seconds,
             )
@@ -1558,7 +1564,7 @@ def main(argv: list[str] | None = None) -> int:
                 and not diagnostics.get("reusable")
                 and diagnostics.get("result_reusable")
             ):
-                return _run_aggregate_cli(vault, args)
+                return _run_aggregate_cli(vault, args, shard_paths)
             if diagnostics["reusable"]:
                 print(json.dumps({"summary_mode": "reused", **diagnostics}, ensure_ascii=False, indent=2))
                 return 0
@@ -1571,7 +1577,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             if args.reuse_only:
                 return 1
-        return _run_aggregate_cli(vault, args)
+        return _run_aggregate_cli(vault, args, shard_paths)
 
     collect_nodeid_digest = _collect_nodeid_digest_for_args(vault, args)
     if args.reuse_if_current:

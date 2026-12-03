@@ -287,14 +287,16 @@ For parametrized tests the per-node record also binds a digest of the collected 
 including nested plain lists, tuples and dictionaries. Opaque parameters require a fresh run.
 Direct and aggregate reuse compare these records,
 and derived subsets must agree for each selected test. Deferred expressions or
-opaque xfail matchers require fresh execution.
+opaque xfail matchers require fresh execution, as do conditional boolean marks without a string reason.
+An unrestricted xfail matcher and an empty exception tuple have distinct fingerprints.
 For distributed runs the launcher starts the configured xdist workers, reads
 their runtime inputs, and shuts them down without collecting or executing test
 items. The reported Python version and optimization level describe the workers.
 The autoload environment value and CLI flag describe the controller. The report
 certifies disabled plugin autoload only when it was disabled on the controller
 and every worker. A controller/worker disagreement is reported as `custom`.
-The real test controller and workers also report their launcher inputs. A mismatch
+The real test controller and workers also report their launcher inputs, including the ordered Python
+module search path before target-specific imports. Isolated launchers bind the paths Python actually uses. A mismatch
 with the independent observation prevents certification. A timeout or other
 failed pytest run without a final collection observation retains its diagnostic
 report with an unavailable toolchain fingerprint.
@@ -308,7 +310,10 @@ matching. Full reports, derived reports, and trusted CI imports also check the
 observed order against the saved manifest. Regenerate older reports and
 manifests together before requesting reuse. This covers implicit discovery, configured `testpaths`, `--pyargs` imports, doctests,
 and nested `@argument-files`. Aggregation validates each shard and hashes the
-same bytes. Collected file paths retain their filesystem spelling so aggregation can
+same bytes. Explicit shard files or an explicit shard directory must match the saved aggregate’s
+inputs, including repeated files. With no shard source specified, a reuse check verifies the recorded
+references. Shards with compatible launchers can use different selectors. The aggregate reports
+limited coverage when any shard is limited. Collected file paths retain their filesystem spelling so aggregation can
 reopen Unicode filenames and follow the current targets of symlinks. Reuse verifies those hashes through nested aggregates.
 The fingerprint binds source-tree conftests by path and contents. Collection also
 fingerprints nested conftests loaded from outside the release tree. Conftests

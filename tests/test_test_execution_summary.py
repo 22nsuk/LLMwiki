@@ -1442,6 +1442,96 @@ def test_console_probe_respects_noconftest(tmp_path: Path, monkeypatch: pytest.M
     assert summary_main([*args, "--reuse-only", *command]) == 0
 
 
+@pytest.mark.parametrize("shard_option", ["--aggregate-from", "--aggregate-dir"])
+def test_aggregate_reuse_binds_requested_shards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shard_option: str) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "test_result.py").write_text("import os\ndef test_result(): assert os.environ['RESULT'] == 'pass'\n")
+    common = ["--vault", str(tmp_path), "--suite", "full"]
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    for status, code in [("fail", 1), ("pass", 0)]:
+        monkeypatch.setenv("RESULT", status)
+        assert summary_main([*common, "--out", f"tmp/{status}/shard.json", *cmd]) == code
+    aggregate = [*common, "--out", "tmp/aggregate.json", "--aggregate"]
+
+    def source(status: str) -> list[str]:
+        directory = f"tmp/{status}"
+        return [shard_option, directory if shard_option == "--aggregate-dir" else f"{directory}/shard.json"]
+
+    assert summary_main([*aggregate, *source("pass"), *cmd]) == 0
+    assert summary_main([*aggregate, "--reuse-only", *source("pass"), *cmd]) == 0
+    passing = (tmp_path / "tmp/aggregate.json").read_bytes()
+    assert summary_main([*aggregate, "--reuse-only", *source("fail"), *cmd]) == 1
+    assert (tmp_path / "tmp/aggregate.json").read_bytes() == passing
+    monkeypatch.setenv("RESULT", "fail")
+    assert summary_main([*aggregate, "--reuse-if-current", *source("fail"), *cmd]) == 1
+    report = json.loads((tmp_path / "tmp/aggregate.json").read_bytes())
+    assert report["counts"]["failed"] == 1
+
+
+def test_aggregate_accepts_different_shard_selections(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "test_pair.py").write_text("def test_one(): pass\ndef test_two(): pass\n")
+    common = ["--vault", str(tmp_path), "--suite", "unit"]
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    assert summary_main([*common, "--out", "tmp/one.json", *cmd, "test_pair.py::test_one"]) == 0
+    assert summary_main([*common, "--out", "tmp/two.json", *cmd, "test_pair.py", "-k", "two"]) == 0
+    assert summary_main([*common, "--aggregate-from", "tmp/one.json", "--aggregate-from", "tmp/two.json",
+                         "--out", "tmp/aggregate.json"]) == 0
+    report = json.loads((tmp_path / "tmp/aggregate.json").read_bytes())
+    assert report["counts"]["passed"] == 2
+    assert report["execution_environment"]["configured_selection"]
+    assert not report["represents_full_suite"]
+
+
+@pytest.mark.parametrize("flags", [[], ["-E"], ["-I"]], ids=["normal", "ignore-environment", "isolated"])
+def test_reuse_checks_effective_python_search_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str]) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    for directory, valid in [("v1", True), ("v2", False)]:
+        (tmp_path / directory).mkdir()
+        (tmp_path / directory / "case_adapter.py").write_text(f"valid = {valid}\n")
+    (tmp_path / "test_case.py").write_text(
+        "from importlib.util import find_spec\ndef test_case():\n"
+        "    if find_spec('case_adapter'):\n        from case_adapter import valid\n        assert valid\n"
+    )
+    args = ["--vault", str(tmp_path), "--suite", "full"]
+    run = [*args, "--out", "tmp/full.json"]
+    agg = [*args, "--out", "tmp/agg.json"]
+    cmd = ["--", sys.executable, *flags, "-m", "pytest"]
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(("v1", "v2")))
+    assert summary_main([*run, *cmd]) == 0
+    assert summary_main([*agg, "--aggregate-from", "tmp/full.json", *cmd]) == 0
+    for paths, code in [(("v1", "v2"), 0), (("v2", "v1"), 0 if flags else 1)]:
+        monkeypatch.setenv("PYTHONPATH", os.pathsep.join(paths))
+        assert summary_main([*run, "--reuse-only", *cmd]) == code
+        assert summary_main([*agg, "--aggregate", "--reuse-only", *cmd]) == code
+    assert summary_main([*run, *cmd]) == (0 if flags else 1)
+
+
+@pytest.mark.parametrize(("mark", "outcome"), [
+    ("xfail(raises=() if changed else None)", "failed"),
+    ("skipif(True, reason=None if changed else 'optional')", "errors"),
+], ids=["empty-raises", "invalid-reason"])
+def test_mark_change_rejects_cached_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mark: str, outcome: str) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    (tmp_path / "test_case.py").write_text(
+        "import os, pytest\nchanged = os.environ['CASE_MODE'] == 'changed'\ndef test_ok(): pass\n"
+        f"@pytest.mark.{mark}\ndef test_case(): raise ValueError('failed')\n"
+    )
+    run = ["--vault", str(tmp_path), "--suite", "full", "--out", "tmp/run.json"]
+    cmd = ["--", sys.executable, "-m", "pytest"]
+    monkeypatch.setenv("CASE_MODE", "original")
+    assert summary_main([*run, *cmd]) == 0
+    assert summary_main([*run, "--reuse-only", *cmd]) == 0
+    monkeypatch.setenv("CASE_MODE", "changed")
+    assert summary_main([*run, "--reuse-only", *cmd]) == 1
+    assert summary_main([*run, *cmd]) == 1
+    assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"][outcome] == 1
+
+
 def test_partial_aggregate_checks_requested_selection(tmp_path: Path) -> None:
     seed_minimal_vault(tmp_path)
     (tmp_path / "test_pair.py").write_text("def test_first(): pass\ndef test_second(): assert False\ndef test_third(): pass\n")
@@ -2141,8 +2231,8 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, producer: str)
         env["plugin_autoload_policy"].pop("disable_autoload_option")
         legacy = f"{versions}|{plugin}"
     else:
-        # The preceding writer omitted collected parameter values.
-        legacy = (f"pytest-launcher-v26|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
+        # The preceding writer omitted the launcher search path and collapsed distinct xfail matchers.
+        legacy = (f"pytest-launcher-v27|optimize={env['python_optimize']}|{versions}|options={env['python_options_sha256']}"
                   f"|pytest_options={env['pytest_options_sha256']}|{plugin}"
                   f"|legacy_bracket_paths={env['junit_legacy_bracket_paths']}|junit_prefix={env['junit_prefix']}")
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]

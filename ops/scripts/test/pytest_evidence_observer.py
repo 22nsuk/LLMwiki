@@ -35,6 +35,9 @@ if TYPE_CHECKING:
 
 _FRAMEWORK_MODULES = {"_pytest", "xdist", "__channelexec__", __name__}
 _MODE = os.environ.get("LLMWIKI_PYTEST_OBSERVATION")
+# Snapshot the launcher's effective search order before target-specific conftests
+# and test modules add their directories. Python has already applied -E/-I.
+_LAUNCHER_PATH = tuple(Path(entry) for entry in sys.path if Path(entry) != Path(__file__).parent)
 
 
 def _write_observation(**fields: object) -> None:
@@ -257,7 +260,8 @@ def _runtime_inputs(config: pytest.Config) -> dict[str, Any]:
                 "option.ignore", "option.ignore_glob", "option.collectonly", "option.xmlpath",
                 "option.quiet", "option.verbose", "option.basetemp", "option.debug"):
         parsed.pop(key, None)
-    settings = [parsed, tuple(sys.flags), sys.dont_write_bytecode, sys._xoptions, worker_argv, sys.warnoptions,
+    search_path = [_path_identity(invocation_dir / entry, invocation_dir) for entry in _LAUNCHER_PATH]
+    settings = [parsed, search_path, tuple(sys.flags), sys.dont_write_bytecode, sys._xoptions, worker_argv, sys.warnoptions,
                 None if sys.flags.ignore_environment else os.getenv("PYTHONHASHSEED") or "random",
                 configured_before, configured_after, os.getenv("PYTEST_ADDOPTS", ""), os.getenv("PYTEST_PLUGINS", ""),
                 config_digest, _path_identity(config_file, invocation_dir) if config_file else None,
@@ -587,6 +591,8 @@ def _mark_active(mark: pytest.Mark) -> bool | None:
     # Module-level boolean expressions have already run. Deferred expressions
     # and user-defined truth tests belong to pytest setup.
     conditions = (mark.kwargs["condition"],) if "condition" in mark.kwargs else mark.args
+    if (conditions or "reason" in mark.kwargs) and not isinstance(mark.kwargs.get("reason"), str):
+        return None
     for condition in conditions:
         if type(condition) not in (bool, int, float, type(None)):
             return None
@@ -609,22 +615,24 @@ def _collection_outcome(item: pytest.Item) -> str | None:
             disposition = "unittest_skip"
         elif any(getattr(owner, "__unittest_expecting_failure__", False) for owner in owners):
             disposition = "unittest_expected_failure"
-    if getattr(item.config.option, "runxfail", False):
-        return disposition
     for mark in item.iter_markers("xfail"):
         active = _mark_active(mark)
         if active is None:
             return None
         if active:
+            if getattr(item.config.option, "runxfail", False):
+                return disposition
             run, strict = mark.kwargs.get("run", True), mark.kwargs.get("strict")
             raises = mark.kwargs.get("raises")
-            exceptions = raises if isinstance(raises, tuple) else () if raises is None else (raises,)
-            if type(run) is not bool or type(strict) not in (bool, type(None)) or not all(
-                isinstance(exc, type) and issubclass(exc, BaseException) for exc in exceptions
-            ):
+            if type(run) is not bool or type(strict) not in (bool, type(None)):
                 return None
-            # Match pytest's first active xfail. Opaque exception matchers need a fresh run.
-            return json.dumps([disposition, "xfail", run, strict, [(exc.__module__, exc.__qualname__) for exc in exceptions]])
+            matcher = None
+            if raises is not None:
+                exceptions = raises if isinstance(raises, tuple) else (raises,)
+                if not all(isinstance(exc, type) and issubclass(exc, BaseException) for exc in exceptions):
+                    return None
+                matcher = [(exc.__module__, exc.__qualname__) for exc in exceptions]
+            return json.dumps([disposition, "xfail", run, strict, matcher])
     return disposition
 
 

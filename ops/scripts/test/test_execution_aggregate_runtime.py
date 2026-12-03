@@ -117,6 +117,7 @@ def reusable_aggregate_summary_diagnostics(
     suite: str,
     expected_toolchain: str | None = None,
     request: AggregateRequest | None = None,
+    shard_paths: list[str] | None = None,
     command: list[str] | None = None,
     timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
@@ -173,6 +174,11 @@ def reusable_aggregate_summary_diagnostics(
             or collection_manifest_current
         ),
     }
+    if shard_paths is not None:
+        # The recursive artifact check above verifies the bytes at every recorded path.
+        # Match the requested inputs as a multiset, retaining duplicate shards.
+        recorded = sorted(vault / shard["path"] for shard in existing.get("shards", []))
+        checks["shard_paths"] = bool(shard_paths) and recorded == sorted(vault / path for path in shard_paths)
     if expected_toolchain is not None and request.toolchain != expected_toolchain:
         checks["toolchain_fingerprint"] = False
     if not local_corpus_policy_is_current(vault, existing):
@@ -257,6 +263,11 @@ def aggregate_execution_environment(shards: list[dict[str, Any]]) -> dict[str, A
         environments.append(environment)
     if not environments:
         raise ValueError("aggregate report received no shard execution environments")
+    # Selection describes coverage of each shard. All other environment fields
+    # must still agree for the aggregate to describe a single launcher.
+    if any("configured_selection" in env for env in environments):
+        limited = any(env.get("configured_selection") for env in environments)
+        environments = [{**env, "configured_selection": limited} for env in environments]
     first = environments[0]
     if any(environment != first for environment in environments[1:]):
         raise ValueError("aggregate shard execution_environment mismatch")
@@ -271,7 +282,8 @@ def summary_shard_paths(vault: Path, aggregate_from: list[str], aggregate_dir: s
         directory = vault / directory
     if not directory.is_dir():
         return []
-    return sorted(report_path(vault, path) for path in directory.glob("*.json") if path.is_file())
+    return sorted((path.relative_to(vault) if path.is_relative_to(vault) else path).as_posix()
+                  for path in directory.glob("*.json") if path.is_file())
 
 
 def aggregate_deselection_lifecycle(
