@@ -401,7 +401,7 @@ def test_changed_parameter_ids_invalidate_direct_and_aggregate_reuse(
     assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
 
 
-@pytest.mark.parametrize("setting", ["parameter", "shared_parameter", "indirect", "filterwarnings", "usefixtures", "fixture_order", "fixture_scope", "fixture_function", "fixture_factory"])
+@pytest.mark.parametrize("setting", ["parameter", "shared_parameter", "indirect", "filterwarnings", "usefixtures", "fixture_order", "fixture_scope", "fixture_function", "fixture_factory", "shared_capture"])
 def test_item_settings_with_stable_ids_invalidate_full_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str,
 ) -> None:
@@ -446,6 +446,13 @@ def test_item_settings_with_stable_ids_invalidate_full_evidence(
             "    @pytest.fixture\n    def database(): return mode\n"
             "    return database\n"
             "database = make_fixture(enabled)\ndef test_case(database): assert database\n"
+        ),
+        "shared_capture": (
+            "def make_fixture(values):\n"
+            "    @pytest.fixture\n    def fixture(): return values\n"
+            "    return fixture\n"
+            "values = []\nfirst = make_fixture(values)\nsecond = make_fixture([] if enabled else values)\n"
+            "def test_case(first, second):\n    first.append(1)\n    assert not second\n"
         ),
         "fixture_scope": (
             "@pytest.fixture\ndef values(values): return values\n"
@@ -542,6 +549,26 @@ def test_unverifiable_parameter_allows_fresh_execution_only(
     assert summary_main([*args, "--reuse-only", *cmd]) == 1
 
 
+def test_duplicate_nodeids_require_fresh_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.setenv("FIRST_VALUE", "pass")
+    (tmp_path / "test_sample.py").write_text(
+        "import os\nvalues = iter([os.environ['FIRST_VALUE'], 'pass'])\n"
+        "def pytest_generate_tests(metafunc): metafunc.parametrize('value', [next(values)], ids=['case'])\n"
+        "def test_case(value): assert value == 'pass'\n"
+    )
+    run = ["--vault", str(tmp_path), "--out", "tmp/run.json"]
+    cmd = ["--", sys.executable, "-m", "pytest", "--keep-duplicates", "test_sample.py", "test_sample.py"]
+    assert summary_main([*run, *cmd]) == 0
+    assert json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]["passed"] == 2
+    monkeypatch.setenv("FIRST_VALUE", "fail")
+    assert summary_main([*run, "--reuse-only", *cmd]) == 1
+    assert summary_main([*run, *cmd]) == 1
+    counts = json.loads((tmp_path / "tmp/run.json").read_bytes())["counts"]
+    assert (counts["failed"], counts["passed"]) == (1, 1)
+
+
 def test_socket_worker_runs_without_controller_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import execnet
     from execnet.script import socketserver
@@ -623,7 +650,7 @@ def test_unverified_cmdline_wrapper_only_runs_for_execution(tmp_path: Path, monk
 
 @pytest.mark.parametrize(("hook", "distributed"), [
     (hook, distributed)
-    for hook in ("pytest_collection_finish", "pytest_collection_modifyitems", "pytest_collectreport")
+    for hook in ("pytest_collection", "pytest_collection_finish", "pytest_collection_modifyitems", "pytest_collectreport")
     for distributed in (False, True)
 ] + [("pytest_report_collectionfinish", False)])  # The terminal reporter runs this hook in serial collection.
 def test_unverified_collection_hook_preserves_execution_result(

@@ -289,8 +289,9 @@ Each user fixture binds its implementation file's contents, including files impo
 from outside the release tree. Unreadable implementations require fresh execution.
 Fixture factories also bind plain captured values. Opaque captures and fixtures bound to an instance or class require fresh execution.
 For parametrized tests the per-node record also binds a digest of the collected values,
-including nested plain lists, tuples and dictionaries, their direct or indirect fixture bindings, and parameter scopes. When items share a mutable container, their records bind the group of items
-that can modify it. Opaque parameters require a fresh run.
+including nested plain lists, tuples and dictionaries, their direct or indirect fixture bindings, and parameter scopes. Each record tracks shared containers across parameters and fixture captures.
+When several items share a mutable container, their records bind the group of items that can modify it.
+Opaque parameters and duplicate node IDs require a fresh run.
 Direct and aggregate reuse compare these records,
 and derived subsets must agree for each selected test. Direct reuse checks the saved summary and
 referenced collection manifest against their on-disk bytes after pytest collection. Deferred expressions or
@@ -346,7 +347,7 @@ run owns JUnit, log files, Pastebin submissions and third-party result reporting
 Independent collection suppresses the JUnit writer and routes pytest file logging
 to the null device, including paths set by configuration and session hooks.
 Independent probes check `pytest_load_initial_conftests`, `pytest_cmdline_main`,
-`pytest_configure`, `pytest_sessionstart`, `pytest_collection_modifyitems`, `pytest_collectreport`,
+`pytest_configure`, `pytest_sessionstart`, `pytest_collection`, `pytest_collection_modifyitems`, `pytest_collectreport`,
 `pytest_collection_finish`, and `pytest_report_collectionfinish` before their wrappers start.
 This includes configuration hooks registered during collection.
 Pytest, xdist and the Hypothesis plugin have supported startup paths. A custom

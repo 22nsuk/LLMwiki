@@ -275,6 +275,28 @@ Body text.
             self.assertEqual(split_frontmatter(source.read_text())[1]["labels"],
                              {"cyan", "green", "blue", "red", "white", 42, "42"})
 
+    def test_colliding_metadata_keys_preserve_sources_and_report(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            raw = vault / "raw"
+            raw.mkdir(exist_ok=True)
+            first, second = raw / "first.md", raw / "second.md"
+            first.write_text("# First\n")
+            report = vault / "report.json"
+            report.write_text("{}")
+            for typed, string in [("!!timestamp 2025-01-02", "2025-01-02"), ("42", "42")]:
+                with self.subTest(typed=typed):
+                    source = f"---\nextra: {{{typed}: first, '{string}': second}}\n---\nBody.\n"
+                    second.write_text(source)
+                    with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
+                        main(["--vault", str(vault), "--write", "--report-out", "report.json"])
+                    self.assertEqual(first.read_text(), "# First\n")
+                    self.assertEqual(second.read_text(), source)
+                    self.assertEqual(report.read_text(), "{}")
+
     def test_report_serialization_failure_preserves_all_sources(self) -> None:
         from tests.minimal_vault_runtime import seed_minimal_vault
 

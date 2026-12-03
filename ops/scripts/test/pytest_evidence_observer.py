@@ -369,7 +369,7 @@ def _install_observer_dispatch(manager: pytest.PytestPluginManager) -> None:
             # The metadata probe only needs the framework's worker lifecycle.
             methods = [impl for impl in methods if _probe_safe_hook(impl)]
         elif name in {
-            "pytest_configure", "pytest_sessionstart", "pytest_collection_modifyitems",
+            "pytest_configure", "pytest_sessionstart", "pytest_collection", "pytest_collection_modifyitems",
             "pytest_collectreport", "pytest_collection_finish", "pytest_report_collectionfinish",
         }:
             # Check the whole dispatch before the first hook can acquire a
@@ -541,31 +541,39 @@ def pytest_collection(session: pytest.Session) -> Iterator[None]:
         if controller_plugins:
             changes["controller_plugins"] = controller_plugins
     else:
-        marks = {}
-        fixture_files: dict[str, str] = {}
-        parameter_owners: dict[int, list[tuple[str, int]]] = {}
-        for item in session.items:
-            marked = _item_evidence(item, fixture_files, parameter_owners)
-            if marked is None:
-                reason = "cannot fingerprint collected pytest parameters or outcome marks"
-                if _MODE != "execution":
-                    _block_probe(reason)
-                changes["unverifiable"] = reason
-            elif marked:
-                marks[item.nodeid] = marked
-        # A subset can reuse an item's outcome only with the same group of tests
-        # sharing each mutable parameter. Local indices distinguish equal containers.
-        for group in parameter_owners.values():
-            if len(group) > 1:
-                group_hash = hashlib.sha256(json.dumps(group).encode()).digest()
-                for nodeid, index in group:
-                    marks[nodeid] = hashlib.sha256(f"{marks[nodeid]}:{index}".encode() + group_hash).hexdigest()
+        try:
+            marks = _collected_item_marks(session.items)
+        except ValueError as exc:
+            if _MODE != "execution":
+                _block_probe(str(exc))
+            changes["unverifiable"] = str(exc)
+            marks = {}
         config.stash[_outcome_marks] = marks
         if hasattr(config, "workerinput"):
             config.workeroutput["outcome_marks"] = marks
     config.stash[_applied_settings] = changes
     if hasattr(config, "workerinput"):
         config.workeroutput["configuration_changes"] = changes
+
+
+def _collected_item_marks(items: Sequence[pytest.Item]) -> dict[str, str]:
+    marks: dict[str, str] = {}
+    fixture_files: dict[str, str] = {}
+    owners: dict[int, list[tuple[str, int]]] = {}
+    for item in items:
+        if item.nodeid in marks:
+            raise ValueError(f"cannot distinguish duplicate pytest node ID: {item.nodeid}")
+        marked = _item_evidence(item, fixture_files, owners)
+        if marked is None:
+            raise ValueError("cannot fingerprint collected pytest parameters or outcome marks")
+        marks[item.nodeid] = marked
+    # A subset must retain every item sharing a mutable parameter or fixture capture.
+    for group in owners.values():
+        if len(group) > 1:
+            group_hash = hashlib.sha256(json.dumps(group).encode()).digest()
+            for nodeid, index in group:
+                marks[nodeid] = hashlib.sha256(f"{marks[nodeid]}:{index}".encode() + group_hash).hexdigest()
+    return {nodeid: mark for nodeid, mark in marks.items() if mark}
 
 
 def _parameter_value(value: Any, containers: dict[int, tuple[int, Any]]) -> Any:
@@ -590,7 +598,9 @@ def _parameter_value(value: Any, containers: dict[int, tuple[int, Any]]) -> Any:
     return [kind.__name__, [_parameter_value(element, containers) for element in value]]
 
 
-def _fixture_binding(definition: Any, invocation_dir: Path, files: dict[str, str]) -> tuple:
+def _fixture_binding(
+    definition: Any, invocation_dir: Path, files: dict[str, str], containers: dict[int, tuple[int, Any]],
+) -> tuple:
     func = definition.func
     # Bound methods depend on receiver state that the function cannot describe.
     if not isinstance(func, FunctionType):
@@ -606,12 +616,12 @@ def _fixture_binding(definition: Any, invocation_dir: Path, files: dict[str, str
             files[origin] = hashlib.sha256(Path(code.co_filename).read_bytes()).hexdigest()
         digest = files[origin]
         state = (func.__defaults__, func.__kwdefaults__, tuple(cell.cell_contents for cell in func.__closure__ or ()))
-        captures = _parameter_value(state, {})
+        captures = _parameter_value(state, containers)
     return definition.scope, func.__module__, func.__qualname__, origin, code.co_firstlineno, digest, captures
 
 
 def _item_evidence(
-    item: pytest.Item, fixture_files: dict[str, str], parameter_owners: dict[int, list[tuple[str, int]]],
+    item: pytest.Item, fixture_files: dict[str, str], owners: dict[int, list[tuple[str, int]]],
 ) -> str | None:
     disposition = _collection_outcome(item)
     callspec = getattr(item, "callspec", None)
@@ -637,22 +647,24 @@ def _item_evidence(
             bindings[name] = (direct, callspec._arg2scope[name].value)
         inputs["bindings"] = bindings
     try:
-        # An overriding fixture can request its parent by the same name.
-        root = item.config.invocation_params.dir
-        inputs["fixtures"] = [
-            (name, [_fixture_binding(definition, root, fixture_files) for definition in definitions.get(name, ())])
-            for name in fixtures
-        ]
+        # One identity map covers every value the item can receive, including
+        # aliases between fixture captures and parametrized inputs.
         containers: dict[int, tuple[int, Any]] = {}
         if callspec is not None:
             inputs["parameters"] = _parameter_value(callspec.params, containers)
+        # An overriding fixture can request its parent by the same name.
+        root = item.config.invocation_params.dir
+        inputs["fixtures"] = [
+            (name, [_fixture_binding(definition, root, fixture_files, containers) for definition in definitions.get(name, ())])
+            for name in fixtures
+        ]
         encoded = json.dumps(inputs, separators=(",", ":")).encode()
     except (OSError, ValueError, RecursionError):
         return None
-    # Index zero is pytest's own parameter mapping, never a value passed to the test.
+    # pytest's outer parameter mapping is bookkeeping, not a test input.
     for identity, (index, container) in containers.items():
-        if index and type(container) in (list, dict):
-            parameter_owners.setdefault(identity, []).append((item.nodeid, index))
+        if type(container) in (list, dict) and (callspec is None or container is not callspec.params):
+            owners.setdefault(identity, []).append((item.nodeid, index))
     # Only the digest crosses the worker and report boundaries.
     return hashlib.sha256(encoded).hexdigest()
 

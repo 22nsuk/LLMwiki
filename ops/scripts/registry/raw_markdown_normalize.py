@@ -48,7 +48,16 @@ def _report_value(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_report_value(item) for item in value]
     if isinstance(value, dict):
-        return {_report_value(key): _report_value(item) for key, item in value.items()}
+        projected = {}
+        for key, item in value.items():
+            name = _report_value(key)
+            # JSON object names are strings, including numeric, boolean and null keys.
+            if not isinstance(name, str):
+                name = json.dumps(name)
+            if name in projected:
+                raise ValueError(f"duplicate JSON key in YAML metadata: {name!r}")
+            projected[name] = _report_value(item)
+        return projected
     return value
 
 

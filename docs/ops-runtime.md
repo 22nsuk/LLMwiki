@@ -426,7 +426,8 @@ preserves lines inside multiline code spans and link destinations. Cookie and
 blob cleanup preserve HTML quotations, code examples and comments, including
 opening tags and comments that span Markdown blocks. Metadata repairs retain structured
 YAML values and explicit timestamp types. The JSON report represents dates as ISO text, binary values as Base64 text,
-and sets as sorted arrays. Write mode serializes the report for all selected files before editing a source.
+and sets as sorted arrays. If two keys in a YAML mapping produce the same JSON object name,
+normalization reports an error. Write mode serializes the report for all selected files before editing a source.
 Body-only cleanup preserves the original frontmatter.
 
 Both report producers bind the complete raw and source-page file sets in
