@@ -7,6 +7,8 @@ PYTEST_PARALLEL_FLAGS ?= $(PYTEST_LOADFILE_FLAGS)
 PYTEST_CACHE_ISOLATION_FLAGS ?= -p no:cacheprovider
 PYTEST_FLAGS ?= $(PYTEST_PARALLEL_FLAGS) $(PYTEST_CACHE_ISOLATION_FLAGS)
 PYTEST_REPORT_CONTRACT_FLAGS ?= $(PYTEST_LOADFILE_FLAGS) $(PYTEST_CACHE_ISOLATION_FLAGS)
+# Direct checks can collect timing diagnostics without changing release-evidence commands.
+PYTEST_REPORT_CONTRACT_DIRECT_FLAGS ?= $(PYTEST_REPORT_CONTRACT_FLAGS)
 PYTEST_RELEASE_SEALING_FLAGS ?= $(PYTEST_LOADFILE_FLAGS) $(PYTEST_CACHE_ISOLATION_FLAGS)
 PYTEST_DISABLE_PLUGIN_AUTOLOAD ?= 1
 LLMWIKI_MAKE_PYTEST_ENTRYPOINT ?= 1
@@ -128,6 +130,7 @@ release-closeout-cost-evidence-ci-artifact:
 	$(PYTHON) -m ops.scripts.release_closeout_fixed_point_cost_trend --vault "$(VAULT)" --previous "$(RELEASE_CLOSEOUT_FIXED_POINT_COST_TREND_OUT)" --out "$(RELEASE_CLOSEOUT_COST_EVIDENCE_CI_OUT)" --no-fail
 
 ci-report-contract-tier:
+	$(MAKE) workflow-action-pins-sync-check
 	@case "$(CI_REPORT_CONTRACT_EVENT_NAME):$(CI_REPORT_CONTRACT_REF)" in \
 		workflow_dispatch:*|push:refs/heads/release/*|push:refs/tags/*) \
 			$(MAKE) test-report-contract-all ;; \
@@ -137,10 +140,10 @@ ci-report-contract-tier:
 	$(MAKE) external-report-reference-manifest-release-check
 
 test-report-contract-core:
-	$(PYTHON) -m pytest $(REPORT_CONTRACT_SUMMARY_TESTS) $(PYTEST_REPORT_CONTRACT_FLAGS)
+	$(PYTHON) -m pytest $(REPORT_CONTRACT_SUMMARY_TESTS) $(PYTEST_REPORT_CONTRACT_DIRECT_FLAGS)
 
 test-report-contract-all:
-	$(PYTHON) -m pytest $(REPORT_CONTRACT_ALL_TESTS) $(PYTEST_REPORT_CONTRACT_FLAGS)
+	$(PYTHON) -m pytest $(REPORT_CONTRACT_ALL_TESTS) $(PYTEST_REPORT_CONTRACT_DIRECT_FLAGS)
 
 test-release-sealing-core:
 	$(PYTHON) -m pytest $(RELEASE_SEALING_TESTS) $(PYTEST_RELEASE_SEALING_FLAGS)
