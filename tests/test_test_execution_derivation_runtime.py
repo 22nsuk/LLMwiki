@@ -8,6 +8,7 @@ import subprocess
 import sys
 from copy import deepcopy
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -26,6 +27,7 @@ from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
 from ops.scripts.test.test_execution_command_runtime import (
     observe_execution_inputs,
     ordered_nodeid_digest,
+    probe_collected_inputs,
     toolchain_fingerprint,
 )
 from ops.scripts.test.test_execution_derivation_runtime import (
@@ -869,6 +871,8 @@ def test_native_derived_evidence_reuse_and_aggregation_lifecycle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, transition: str, policy_scope: str,
 ) -> None:
     """Carry real collection/JUnit evidence through derivation, reuse and aggregation."""
+    collections = Mock(wraps=probe_collected_inputs)
+    monkeypatch.setattr("ops.scripts.test.test_execution_command_runtime.probe_collected_inputs", collections)
     seed_minimal_vault(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
@@ -888,16 +892,15 @@ def test_native_derived_evidence_reuse_and_aggregation_lifecycle(
     (tests / "test_policy_flow.py").write_text(
         "from pathlib import Path\n"
         "import pytest\n"
-        "def record(name):\n"
-        "    path = Path('tmp') / name\n"
+        "def record_execution():\n"
+        "    path = Path('tmp/executions.txt')\n"
         "    path.parent.mkdir(exist_ok=True)\n"
         "    path.write_text(str(int(path.read_text()) + 1) if path.exists() else '1')\n"
-        "record('collections.txt')\n"
         "@pytest.mark.selected\n"
         "def test_selected():\n"
-        "    record('executions.txt')\n"
+        "    record_execution()\n"
         "def test_other():\n"
-        "    record('executions.txt')\n",
+        "    record_execution()\n",
         encoding="utf-8",
     )
     git = [
@@ -1012,7 +1015,7 @@ def test_native_derived_evidence_reuse_and_aggregation_lifecycle(
         assert aggregate.stat().st_mtime_ns == before_mtime
     # Reuse verifies collection inputs without executing the selected tests.
     assert (tmp_path / "tmp/executions.txt").read_text() == "2"
-    assert int((tmp_path / "tmp/collections.txt").read_text()) > 3
+    assert collections.call_count > 3
 
 
 @pytest.mark.parametrize("custom_policy", [False, True], ids=["default", "custom"])

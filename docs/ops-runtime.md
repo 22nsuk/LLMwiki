@@ -429,7 +429,9 @@ YAML values and explicit timestamp types. The JSON report represents dates as IS
 and sets as sorted arrays. If distinct YAML keys compare equal in Python (such as `true` and `1`) or produce the same JSON object name,
 normalization reports an error. Write mode checks that the complete report is valid UTF-8 JSON before editing any source.
 Non-finite numeric values and unpaired Unicode surrogates cause this check to fail.
-Preview and write mode report the original and proposed SHA-256 hashes for every path.
+Preview and write mode hash the original file bytes and the proposed output bytes.
+Unchanged files retain their line endings and hash. Before writing a changed file,
+the normalizer rechecks the original byte hash, including any change in line endings.
 When symbolic links or hard links name the same file, `changed_count` counts the
 file once and write mode edits it once. If the paths imply different content
 (for example, different filename-derived titles), the batch fails before writing.

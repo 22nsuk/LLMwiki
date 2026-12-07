@@ -11,11 +11,12 @@ import pkgutil
 import platform
 import shutil
 import sys
+import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from importlib.machinery import EXTENSION_SUFFIXES
 from importlib.util import find_spec
 from pathlib import Path
-from types import FunctionType, MethodType, ModuleType
+from types import FrameType, FunctionType, MethodType, ModuleType
 from typing import TYPE_CHECKING, Any, NoReturn, TypeVar
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -68,6 +69,31 @@ _CODE_SUFFIXES = (".py", ".pyc", *EXTENSION_SUFFIXES)
 def _block_probe(reason: str) -> NoReturn:
     Path(__file__).with_suffix(".blocked").write_text(reason, encoding="utf-8")
     raise pytest.UsageError(reason)
+
+
+def _guard_import_outputs(event: str, args: tuple[Any, ...]) -> None:
+    # Module initialization precedes pluggy registration. A conftest, plugin or
+    # test module can open its result log before we can inspect its hooks.
+    if event == "open":
+        if not args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND):
+            return
+    elif event not in {"os.remove", "os.rename", "os.truncate", "os.rmdir"}:
+        return
+
+    frame: FrameType | None = sys._getframe(1)
+    while frame is not None:
+        code = frame.f_code
+        module = frame.f_globals.get("__name__", "")
+        # Stop at the loader itself (e.g. a bytecode-cache write), the
+        # enclosing pytest invocation, or our own refusal marker.
+        if module == __name__ or (module == "_pytest.config" and code.co_name == "main"):
+            return
+        if code.co_name == "exec_module" and module in {"_frozen_importlib_external", "importlib._bootstrap_external",
+                                                        "_pytest.assertion.rewrite"}:
+            return
+        if code.co_name == "<module>" and frame.f_globals.get("__spec__") is not None:
+            _block_probe(f"independent collection cannot replay a file mutation while importing {module}")
+        frame = frame.f_back
 
 
 def _package_hashes(roots: Sequence[str]) -> dict[str, str]:
@@ -664,7 +690,7 @@ def _fixture_binding(
 
 def _test_function_binding(
     item: pytest.Function, files: dict[Path, str], containers: dict[int, tuple[int, Any]],
-) -> tuple | None:
+) -> tuple:
     # As in pytest's own source reporting, unwrap a decorated test to find its
     # definition. Imported and inherited tests can live outside the collector.
     func = item.obj
@@ -675,18 +701,26 @@ def _test_function_binding(
     definition = get_real_func(func)
     if not isinstance(definition, FunctionType):
         raise ValueError("opaque pytest test definition")
+    # Hypothesis publishes the user test separately from its generated runner.
+    # Fingerprint the actual selected definition and its captures.
+    if getattr(definition, "is_hypothesis_test", False):
+        definition = getattr(getattr(definition, "hypothesis", None), "inner_test", None)
+        if not isinstance(definition, FunctionType):
+            raise ValueError("opaque Hypothesis test definition")
     code = definition.__code__
     path = Path(code.co_filename)
-    if path == item.path:
-        return None
     if not path.is_absolute():
         raise ValueError("missing pytest test definition file")
-    targets = item.config.stash[_target_files]
-    targets[str(path)] = _source_file_digest(path, files)
-    # Reopening the target checks its bytes. Bind the selected implementation
-    # to this node as well, including state from external function factories.
-    return (_path_identity(path, item.config.invocation_params.dir), code.co_firstlineno,
-            code.co_qualname, _function_inputs(func, files, containers))
+    # A file digest cannot distinguish two implementations selected under one
+    # node ID. Record the definition even when the collector owns its file.
+    location = (_path_identity(path, item.config.invocation_params.dir), code.co_firstlineno, code.co_qualname)
+    inputs = _function_inputs(definition, files, containers)
+    if path != item.path:
+        item.config.stash[_target_files][str(path)] = files[path]
+        if func is not definition:
+            # Imported wrappers also contribute their implementation file and captures.
+            return (*location, inputs, _function_inputs(func, files, containers))
+    return (*location, inputs)
 
 
 def _item_evidence(
@@ -726,10 +760,8 @@ def _item_evidence(
         # aliases between fixture captures and parametrized inputs.
         containers: dict[int, tuple[int, Any]] = {}
         if isinstance(item, pytest.Function):
-            binding = _test_function_binding(item, source_files, containers)
-            if binding is not None:
-                inputs["test_function"] = binding
-        if callspec is None and not filters and not fixtures and "test_function" not in inputs:
+            inputs["test_function"] = _test_function_binding(item, source_files, containers)
+        elif callspec is None and not filters and not fixtures:
             return disposition
         if callspec is not None:
             inputs["parameters"] = _parameter_value(callspec.params, containers)
@@ -887,6 +919,11 @@ def pytest_load_initial_conftests(early_config: pytest.Config, args: list[str]) 
 
 def pytest_addhooks(pluginmanager: pytest.PytestPluginManager) -> None:
     # Observe the parsed settings before any cmdline hook or wrapper can mutate them.
+    if _MODE != "execution":
+        # Resolve the standard temp directory before a module queries it. Its
+        # first lookup creates and unlinks a disposable permission-check file.
+        tempfile.gettempdir()
+        sys.addaudithook(_guard_import_outputs)
     _install_observer_dispatch(pluginmanager)
     pluginmanager.register(_ExecutionHooks() if _MODE == "execution" else _ProbeHooks())
 

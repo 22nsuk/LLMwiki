@@ -285,9 +285,11 @@ and execution report both describe a subset. A nonempty
 the run to a subset. If pytest enters its test loop in collect-only mode, the report records
 its exit status and is ineligible for full-suite coverage or reuse. Collection records active pytest skip and xfail marks,
 ordered per-test warning filters, and unittest skips and expected failures by node ID.
-For imported or inherited Python tests, the collected targets include the defining file.
-The per-node record also identifies the selected function in that file. An unreadable
-definition or opaque capture on an imported function requires fresh execution.
+Each Python test's per-node record identifies the selected definition by file, line and
+qualified name, including inherited methods defined in the collection file. Imported
+definitions also add their source files to the collected targets. Each definition binds
+its defaults and closure values, including those on the user test exposed by Hypothesis.
+An unreadable definition or opaque capture requires fresh execution.
 Each item's record binds its ordered fixture names, resolved scopes and the functions
 pytest registered for those names, including overridden fixtures and `usefixtures`.
 For doctests this includes the namespace fixture pytest requests during setup.
@@ -358,6 +360,9 @@ a private copy of the pytest cache, including dangling links and links back to a
 run owns JUnit, log files, Pastebin submissions and third-party result reporting.
 Independent collection suppresses the JUnit writer and routes pytest file logging
 to the null device, including paths set by configuration and session hooks.
+If an imported module opens a file for writing or uses Python to remove, rename or
+truncate a file during initialization, the probe stops before that operation. The
+original test execution can still produce its result, and verification requires a fresh run.
 Before an independent probe dispatches a hook, it checks the implementations that would run,
 including wrappers, late registrations and plugin-defined hooks. Pytest, xdist, Hypothesis and
 the observer have supported probe paths. To allow a custom hook that only reads inputs or

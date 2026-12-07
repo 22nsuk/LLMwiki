@@ -1515,6 +1515,10 @@ def _executed_report_for_args(
     if manifest is not None:
         if manifest.get("toolchain_fingerprint") != _toolchain_fingerprint(initial_environment):
             raise ValueError("collection pytest launcher fingerprint mismatch; regenerate the collection manifest")
+        if initial_environment["cache_dependent_selection"] and (
+            initial_inputs is None or ordered_nodeid_digest(initial_inputs.nodeids) != manifest.get("ordered_nodeids_sha256")
+        ):
+            raise ValueError("pytest collection changed the selected node IDs; regenerate the collection manifest")
         if initial_inputs is not None and initial_inputs.outcome_marks_sha256 != manifest.get("outcome_marks_sha256"):
             raise ValueError("pytest outcome marks changed; regenerate the collection manifest")
         expected_targets = manifest.get("test_targets_sha256")
@@ -1522,10 +1526,6 @@ def _executed_report_for_args(
             initial_inputs is None or canonical_json_sha256(_target_fingerprints(vault, initial_inputs.files)) != expected_targets
         ):
             raise ValueError("collection pytest targets changed; regenerate the collection manifest")
-        if initial_environment["cache_dependent_selection"] and (
-            initial_inputs is None or ordered_nodeid_digest(initial_inputs.nodeids) != manifest.get("ordered_nodeids_sha256")
-        ):
-            raise ValueError("pytest collection changed the selected node IDs; regenerate the collection manifest")
     interrupted = False
     executed_inputs = None
     started_at = time.monotonic()

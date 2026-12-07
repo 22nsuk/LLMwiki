@@ -217,10 +217,10 @@ Body text.
             path = vault / "article.md"
             compact = banner.replace("\n\n", "\n")
             header = "---\n# Curator note\ntitle: Article\nsource: example\npublished: unknown\ncreated: unknown\n---\n"
-            path.write_text(f"{header}\n{banner}\n\n{article}\n\n{compact}\n", encoding="utf-8")
+            path.write_text(f"{header}\n{banner}\n\n{article}\n\n{compact}\n", encoding="utf-8", newline="\r\n")
             result = apply_raw_markdown_normalization(vault, path)
             self.assertEqual(result.removed_noise_classes, ["cookie_banner"])
-            self.assertEqual(path.read_text(encoding="utf-8"), f"{header}\n{article}\n")
+            self.assertEqual(path.read_bytes(), f"{header}\n{article}\n".encode())
             self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
 
     def test_write_report_preserves_typed_yaml_and_code_examples(self) -> None:
@@ -449,12 +449,38 @@ created: "unknown"
 
 Body text.
 """
-            path.write_text(text, encoding="utf-8")
+            for newline in (b"\n", b"\r\n", b"\r"):
+                with self.subTest(newline=newline):
+                    original = text.encode().replace(b"\n", newline)
+                    path.write_bytes(original)
+                    result = apply_raw_markdown_normalization(vault, path)
+                    self.assertFalse(result.changed)
+                    self.assertEqual(path.read_bytes(), original)
+                    self.assertEqual(result.text.encode(), original)
+                    digest = hashlib.sha256(original).hexdigest()
+                    self.assertEqual((result.pre_sha256, result.post_sha256), (digest, digest))
 
-            result = normalize_raw_markdown_file(vault, path)
+    def test_newline_edit_invalidates_planned_write(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
 
-            self.assertFalse(result.changed)
-            self.assertEqual(result.text, text)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            path = vault / "sample.md"
+            path.write_bytes(b"# Sample\n")
+            plan = normalize_raw_markdown_file(vault, path)
+            edited = b"# Sample\r\n"
+            path.write_bytes(edited)
+            with self.assertRaisesRegex(ValueError, "source changed since normalization"):
+                plan.write_if_changed(path)
+            self.assertEqual(path.read_bytes(), edited)
+
+            preview = build_report(vault, path, write=False)["results"][0]
+            written = build_report(vault, path, write=True)["results"][0]
+            self.assertEqual(written, preview)
+            self.assertEqual(written["pre_sha256"], hashlib.sha256(edited).hexdigest())
+            self.assertEqual(written["post_sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+            self.assertNotIn(b"\r", path.read_bytes())
 
     def test_normalizer_flags_replacement_char_for_manual_review(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

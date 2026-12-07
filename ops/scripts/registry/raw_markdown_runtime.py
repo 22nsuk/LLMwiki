@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import re
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_bytes
 from ops.scripts.core.policy_runtime import report_path
 from ops.scripts.core.yaml_runtime import (
     YamlKeyCollision,
@@ -119,13 +119,9 @@ class RawMarkdownNormalizationResult:
 
     def write_if_changed(self, path: Path) -> None:
         if self.changed:
-            if _sha256_text(path.read_text(encoding="utf-8")) != self.pre_sha256:
+            if sha256_bytes(path.read_bytes()) != self.pre_sha256:
                 raise ValueError(f"source changed since normalization: {self.path}")
-            path.write_text(self.text, encoding="utf-8", newline="\n")
-
-
-def _sha256_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+            path.write_bytes(self.text.encode("utf-8"))
 
 
 def _normalized_newlines(text: str) -> str:
@@ -155,7 +151,10 @@ def split_frontmatter(text: str, *, preserve_invalid_header: bool = True, for_re
 
 
 def load_raw_markdown_document(path: Path, *, for_rewrite: bool = False) -> RawMarkdownDocument:
-    text = _normalized_newlines(path.read_text(encoding="utf-8"))
+    return _parse_document(path, path.read_text(encoding="utf-8"), for_rewrite=for_rewrite)
+
+
+def _parse_document(path: Path, text: str, *, for_rewrite: bool) -> RawMarkdownDocument:
     frontmatter_present, frontmatter, body = split_frontmatter(text, for_rewrite=for_rewrite)
     return RawMarkdownDocument(
         path=path,
@@ -337,10 +336,6 @@ def _metadata_changed(document: RawMarkdownDocument, metadata: dict[str, Any]) -
         if _frontmatter_field_changed(document.frontmatter.get(key), target, key=key):
             return True
     return False
-
-
-def _body_changed(original: str, cleaned: str) -> bool:
-    return _normalized_newlines(original).strip("\n") != _normalized_newlines(cleaned).strip("\n")
 
 
 def _build_normalized_metadata(document: RawMarkdownDocument) -> dict[str, Any]:
@@ -538,7 +533,8 @@ def _quality_report(
 
 
 def normalize_raw_markdown_file(vault: Path, path: Path) -> RawMarkdownNormalizationResult:
-    document = load_raw_markdown_document(path, for_rewrite=True)
+    source = path.read_bytes()
+    document = _parse_document(path, source.decode("utf-8"), for_rewrite=True)
     metadata = _build_normalized_metadata(document)
     cleaned_body, removed_noise_classes = _cleanup_body(document, metadata)
     quality = _quality_report(vault, document, cleaned_body, removed_noise_classes)
@@ -553,15 +549,16 @@ def normalize_raw_markdown_file(vault: Path, path: Path) -> RawMarkdownNormaliza
     normalized_text = document.text
     if _metadata_changed(document, metadata):
         normalized_text = _compose_text(_render_frontmatter(metadata), cleaned_body)
-    elif _body_changed(document.body, cleaned_body):
-        original_header = document.text.removesuffix(document.body).removesuffix("\n")
+    elif document.body.strip("\n") != cleaned_body.strip("\n"):
+        original_header = _normalized_newlines(document.text).removesuffix(document.body).removesuffix("\n")
         normalized_text = _compose_text(original_header, cleaned_body)
-    pre_sha256 = _sha256_text(document.text)
-    post_sha256 = _sha256_text(normalized_text)
+    changed = normalized_text != document.text
+    pre_sha256 = sha256_bytes(source)
+    post_sha256 = sha256_bytes(normalized_text.encode("utf-8")) if changed else pre_sha256
 
     return RawMarkdownNormalizationResult(
         path=report_path(vault, path),
-        changed=document.text != normalized_text,
+        changed=changed,
         frontmatter_present_before=document.frontmatter_present,
         pre_sha256=pre_sha256,
         post_sha256=post_sha256,

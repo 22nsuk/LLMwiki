@@ -17,7 +17,10 @@ from ops.scripts.core.command_runtime import TimedProcessResult
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.test import trusted_ci_evidence_runtime as trusted_runtime
 from ops.scripts.test.test_execution_aggregate_runtime import build_aggregate_report
-from ops.scripts.test.test_execution_command_runtime import toolchain_fingerprint
+from ops.scripts.test.test_execution_command_runtime import (
+    probe_collected_inputs,
+    toolchain_fingerprint,
+)
 from ops.scripts.test.test_execution_derivation_runtime import (
     build_collection_manifest,
     load_collection_manifest_digest,
@@ -148,12 +151,15 @@ def _seed_evidence(vault: Path, *, subtests_passed: int = 0) -> Path:
         "next_action": "none",
         "blockers": [],
     }
+    inputs = probe_collected_inputs(vault, [sys.executable, "-m", "pytest"], timeout_seconds=30)
+    assert inputs is not None
     collection = build_collection_manifest(
         vault,
         suite=contract["collection_suite"],
         toolchain_fingerprint=toolchain_fingerprint(_ci_environment()),
         semantic_command=contract["collection_semantic_command"],
-        nodeids=["tests/test_sample.py::test_sample"],
+        nodeids=inputs.nodeids,
+        outcome_marks=inputs.outcome_marks,
         selection_kind="full_suite",
         deselected_tests=[],
         deselection_lifecycle=lifecycle,
