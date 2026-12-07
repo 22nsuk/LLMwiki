@@ -22,6 +22,7 @@ from ops.scripts.registry.raw_markdown_normalize import build_report, main
 from ops.scripts.registry.raw_markdown_runtime import (
     apply_raw_markdown_normalization,
     normalize_raw_markdown_file,
+    raw_normalization_recovery_root,
     split_frontmatter,
     write_raw_markdown_updates,
 )
@@ -34,6 +35,11 @@ def fixed_context() -> RuntimeContext:
         display_timezone=dt.UTC,
         clock=lambda: dt.datetime(2026, 4, 15, 3, 45, tzinfo=dt.UTC),
     )
+
+
+def _recovery_backup(vault: Path, path: Path) -> Path:
+    info = path.stat()
+    return raw_normalization_recovery_root(vault) / f"{info.st_dev:x}-{info.st_ino:x}" / "original.bak"
 
 
 class RawMarkdownNormalizeTest(unittest.TestCase):
@@ -547,7 +553,7 @@ Body text.
                     raise OSError("injected partial write")
                 writer(handle, content)
 
-            backup_dir = vault / ".source.md.raw-normalize-backup"
+            backup_dir = raw_normalization_recovery_root(vault)
             with patch.object(raw_markdown_runtime, "_write_source_bytes", side_effect=fail_normalized_write):
                 with self.assertRaisesRegex(OSError, "injected partial write"):
                     plan.write_if_changed(path)
@@ -581,8 +587,11 @@ Body text.
             with patch.object(raw_markdown_runtime, "_write_source_bytes", side_effect=fail_write):
                 with self.assertRaisesRegex(OSError, "recovery backup retained"):
                     plan.write_if_changed(path)
-            backup = vault / ".source.md.raw-normalize-backup" / "original.bak"
+            backup = _recovery_backup(vault, path)
             self.assertEqual(backup.read_bytes(), original)
+            recovery_info = json.loads((backup.parent / "source.json").read_bytes())
+            self.assertEqual(recovery_info["source"], str(path.resolve()))
+            self.assertEqual(recovery_info["pre_sha256"], hashlib.sha256(original).hexdigest())
             damaged = path.read_bytes()
             retry = normalize_raw_markdown_file(vault, path)
             self.assertTrue(retry.changed)
@@ -605,7 +614,7 @@ Body text.
                 write_raw_markdown_updates(plans)
             self.assertEqual(first.read_bytes(), b"# First\n")
             self.assertEqual(second.read_bytes(), b"# Second\n")
-            self.assertFalse(list(vault.glob(".*.raw-normalize-backup")))
+            self.assertFalse(raw_normalization_recovery_root(vault).exists())
 
     def test_batch_write_failure_rolls_back_and_retains_conflicting_source_backup(self) -> None:
         for conflict in (False, True):
@@ -627,8 +636,8 @@ Body text.
             report.write_bytes(b"{}")
             second_plan = normalize_raw_markdown_file(vault, second)
             writer = raw_markdown_runtime._write_source_bytes
-            first_backup = raw / ".a.md.raw-normalize-backup" / "original.bak"
-            second_backup = raw / ".b.md.raw-normalize-backup" / "original.bak"
+            first_backup = _recovery_backup(vault, first)
+            second_backup = _recovery_backup(vault, second)
 
             def fail_second_write(handle: BinaryIO, content: bytes) -> None:
                 self.assertEqual(first_backup.read_bytes(), b"# First\r\n")
@@ -668,8 +677,8 @@ Body text.
             second.write_bytes(b"# Second\n")
             apply_raw_markdown_normalization(vault, second)
             unchanged = second.read_bytes()
-            backup = raw / ".b.md.raw-normalize-backup" / "original.bak"
-            backup.parent.mkdir()
+            backup = _recovery_backup(vault, second)
+            backup.parent.mkdir(parents=True)
             backup.write_bytes(b"# Saved original\n")
             with self.assertRaisesRegex(FileExistsError, "recovery directory already exists"):
                 main(["--vault", str(vault), "--write", "--report-out", "report.json"])
@@ -686,8 +695,8 @@ Body text.
             seed_minimal_vault(vault)
             path = vault / "source.md"
             path.write_bytes(b"# Source\n")
-            backup = vault / ".source.md.raw-normalize-backup" / "original.bak"
-            backup.parent.mkdir()
+            backup = _recovery_backup(vault, path)
+            backup.parent.mkdir(parents=True)
             backup.write_bytes(b"# Saved original\n")
             for flags in ([], ["--write"]):
                 with self.assertRaisesRegex(ValueError, "reserved recovery directory"):

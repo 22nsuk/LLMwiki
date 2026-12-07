@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import re
 import stat
@@ -23,7 +24,7 @@ from ops.scripts.registry.raw_capture_review_runtime import (
     markdown_row_blocks,
 )
 
-RAW_NORMALIZATION_BACKUP_SUFFIX = ".raw-normalize-backup"
+RAW_NORMALIZATION_RECOVERY_PATH = Path("ops/operator/raw-normalization-recovery")
 
 FRONTMATTER_END = re.compile(r"^---(?:\n|\Z)", re.MULTILINE)
 FRONTMATTER_FIELD_ORDER = [
@@ -122,6 +123,7 @@ class RawMarkdownNormalizationResult:
     quality: RawMarkdownQualityReport
     text: str
     source_identity: tuple[int, int]
+    recovery_root: Path
 
     def write_if_changed(self, path: Path) -> None:
         write_raw_markdown_updates([(path, self)])
@@ -183,36 +185,50 @@ class _PreparedRawWrite:
     retain_backup: bool = False
 
 
-def _raw_recovery_directory(path: Path) -> Path:
-    resolved = path.resolve(strict=True)
-    return resolved.with_name(f".{resolved.name}{RAW_NORMALIZATION_BACKUP_SUFFIX}")
+def raw_normalization_recovery_root(vault: Path) -> Path:
+    # The operator subtree is excluded from raw inventory, public exports and
+    # generated-artifact retention cleanup. Do not redirect private backups.
+    root = vault.resolve() / RAW_NORMALIZATION_RECOVERY_PATH
+    if root.resolve() != root:
+        raise ValueError("raw normalization recovery path must not traverse a symlink")
+    return root
 
 
-def require_raw_recovery_clear(path: Path) -> None:
-    directory = _raw_recovery_directory(path)
-    if directory.exists() or directory.is_symlink():
-        raise FileExistsError(f"raw normalization recovery directory already exists: {directory}")
+def require_raw_recovery_clear(root: Path) -> None:
+    if root.exists() or root.is_symlink():
+        raise FileExistsError(f"raw normalization recovery directory already exists: {root}")
 
 
 def _prepare_raw_write(path: Path, result: RawMarkdownNormalizationResult) -> _PreparedRawWrite:
     # Opening read/write without truncation also checks source write access.
     with path.open("r+b", buffering=0) as handle:
         original = _verified_source_bytes(handle, path, result, result.pre_sha256)
-    directory = _raw_recovery_directory(path)
-    # Exclusive creation protects recovery data from a previous interruption.
+    device, inode = result.source_identity
+    directory = result.recovery_root / f"{device:x}-{inode:x}"
     directory.mkdir(mode=0o700)
     pending, backup = directory / "original.pending", directory / "original.bak"
+    metadata = directory / "source.json"
     try:
-        with pending.open("xb", buffering=0) as handle:
-            if handle.write(original) != len(original):
-                raise OSError("short raw normalization backup write")
-            os.fsync(handle.fileno())
+        recovery_info = json.dumps({
+            "version": 1,
+            "source": str(path.resolve(strict=True)),
+            "device": device,
+            "inode": inode,
+            "pre_sha256": result.pre_sha256,
+            "post_sha256": result.post_sha256,
+        }, indent=2).encode("utf-8")
+        for destination, content in ((metadata, recovery_info), (pending, original)):
+            with destination.open("xb", buffering=0) as handle:
+                if handle.write(content) != len(content):
+                    raise OSError("short raw normalization backup write")
+                os.fsync(handle.fileno())
         pending.rename(backup)
         _sync_directory(directory)
         _sync_directory(directory.parent)
-    except (OSError, KeyboardInterrupt):
+    except (OSError, ValueError, KeyboardInterrupt):
         pending.unlink(missing_ok=True)
         backup.unlink(missing_ok=True)
+        metadata.unlink(missing_ok=True)
         directory.rmdir()
         raise
     return _PreparedRawWrite(path, result, backup)
@@ -269,6 +285,7 @@ def _cleanup_raw_backups(prepared: Sequence[_PreparedRawWrite]) -> list[str]:
         if not update.retain_backup:
             try:
                 update.backup.unlink()
+                (update.backup.parent / "source.json").unlink()
                 update.backup.parent.rmdir()
             except OSError as exc:
                 errors.append(f"{update.backup}: {exc}")
@@ -277,10 +294,24 @@ def _cleanup_raw_backups(prepared: Sequence[_PreparedRawWrite]) -> list[str]:
 
 def write_raw_markdown_updates(updates: Sequence[tuple[Path, RawMarkdownNormalizationResult]]) -> None:
     """Recoverable same-inode writes; callers must exclude concurrent editors."""
+    if not updates:
+        return
+    root = updates[0][1].recovery_root
+    if root.resolve() != root:
+        raise ValueError("raw normalization recovery path must not traverse a symlink")
+    if any(result.recovery_root != root for _, result in updates):
+        raise ValueError("raw normalization write batch must belong to one vault")
+    require_raw_recovery_clear(root)
+    if not any(result.changed for _, result in updates):
+        return
+    # Exclusive creation protects unresolved recovery data and excludes another
+    # normalizer using this vault. External editors still require coordination.
+    root.mkdir(mode=0o700, parents=True)
     prepared: list[_PreparedRawWrite] = []
     try:
-        for path, _ in updates:
-            require_raw_recovery_clear(path)
+        # The operator directory may have just been created with its parents.
+        for parent in (root.parent, root.parent.parent, root.parent.parent.parent):
+            _sync_directory(parent)
         for path, result in updates:
             if result.changed:
                 prepared.append(_prepare_raw_write(path, result))
@@ -296,10 +327,19 @@ def write_raw_markdown_updates(updates: Sequence[tuple[Path, RawMarkdownNormaliz
                     update.retain_backup = True
                     errors.append(f"{restore_exc}; recovery backup retained: {update.backup}")
         errors.extend(_cleanup_raw_backups(prepared))
+        if not any(update.retain_backup for update in prepared):
+            try:
+                root.rmdir()
+            except OSError as cleanup_exc:
+                errors.append(f"{root}: {cleanup_exc}")
         if errors:
             raise OSError(f"raw normalization failed: {exc}; rollback/cleanup issues: {'; '.join(errors)}") from exc
         raise
     errors = _cleanup_raw_backups(prepared)
+    try:
+        root.rmdir()
+    except OSError as cleanup_exc:
+        errors.append(f"{root}: {cleanup_exc}")
     if errors:
         raise OSError(f"raw normalization sources committed; backup cleanup failed: {'; '.join(errors)}")
 
@@ -750,6 +790,7 @@ def normalize_raw_markdown_file(vault: Path, path: Path) -> RawMarkdownNormaliza
         quality=quality,
         text=normalized_text,
         source_identity=source_identity,
+        recovery_root=vault.resolve() / RAW_NORMALIZATION_RECOVERY_PATH,
     )
 
 

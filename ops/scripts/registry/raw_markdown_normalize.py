@@ -18,10 +18,10 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         RAW_MARKDOWN_NORMALIZATION_REPORT_SCHEMA_PATH,
     )
     from ops.scripts.registry.raw_markdown_runtime import (
-        RAW_NORMALIZATION_BACKUP_SUFFIX,
         RawMarkdownNormalizationResult,
         iter_raw_markdown_paths,
         normalize_raw_markdown_file,
+        raw_normalization_recovery_root,
         require_raw_recovery_clear,
         write_raw_markdown_updates,
     )
@@ -34,10 +34,10 @@ else:
     )
 
     from .raw_markdown_runtime import (
-        RAW_NORMALIZATION_BACKUP_SUFFIX,
         RawMarkdownNormalizationResult,
         iter_raw_markdown_paths,
         normalize_raw_markdown_file,
+        raw_normalization_recovery_root,
         require_raw_recovery_clear,
         write_raw_markdown_updates,
     )
@@ -78,11 +78,11 @@ def _normalize_with_report(
 ) -> tuple[dict, str]:
     policy, resolved_policy_path = load_policy(vault, policy_path)
     runtime_context = context or RuntimeContext.from_policy(policy)
-    if report_destination is not None and any(
-        part.startswith(".") and part.endswith(RAW_NORMALIZATION_BACKUP_SUFFIX)
-        for part in report_destination.resolve().parts
-    ):
+    recovery_root = raw_normalization_recovery_root(vault)
+    if report_destination is not None and report_destination.resolve().is_relative_to(recovery_root):
         raise ValueError("normalization report cannot use a reserved recovery directory")
+    if write:
+        require_raw_recovery_clear(recovery_root)
     results = []
     pending_writes: list[tuple[Path, RawMarkdownNormalizationResult]] = []
     # Several directory entries can name the same writable file. Keep the
@@ -92,8 +92,6 @@ def _normalize_with_report(
     manual_review_count = 0
 
     for path in iter_raw_markdown_paths(target_path):
-        if write:
-            require_raw_recovery_clear(path)
         result = normalize_raw_markdown_file(vault, path)
         identity = result.source_identity
         hashes = (result.pre_sha256, result.post_sha256)

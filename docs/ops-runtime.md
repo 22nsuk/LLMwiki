@@ -441,13 +441,16 @@ frontmatter.
 Run normalization writes with exclusive access to the affected sources and
 their containing directories. Before changing any source, write mode opens
 each changed source without truncation, checks its identity and bytes, and
-stages the exact original bytes in a sibling recovery directory named
-`.<filename>.raw-normalize-backup`. The backup is flushed before it is named
-`original.bak`; `original.pending` denotes incomplete staging. POSIX directory
-entries are also synced before mutation. The source is rechecked on the same
-open file handle immediately before writing. Writes retain inode identity
-and link relationships, without replacing the file or changing its access mode
-explicitly. The containing directory must be writable to create recovery data.
+stages the exact original bytes under the private operator directory
+`ops/operator/raw-normalization-recovery/`. This keeps recovery data out of
+the raw registry, public exports and generated-artifact retention cleanup.
+Each device/inode directory contains `source.json` (local resolved path,
+file identity, original and proposed hashes) and a flushed `original.bak`;
+`original.pending` denotes incomplete staging. POSIX directory entries are
+also synced before mutation. The source is rechecked on the same open file
+handle immediately before writing. Writes retain inode identity and link
+relationships, without replacing the file or changing its access mode
+explicitly. The recovery directory must be creatable in the vault.
 
 On a handled write failure, the current source is restored through the open
 file handle; earlier completed writes are rolled back in reverse order, only
@@ -459,15 +462,16 @@ writer lock, or a crash-atomic transaction. Abrupt process termination or a
 filesystem failure can leave some sources changed and recovery copies present;
 Windows has no portable directory sync guarantee here.
 
-An existing recovery directory stops write mode through that source path,
-even when the current source would not need normalization.
-After an interruption, inspect the affected paths (including link aliases) and
-recovery directories before retrying. Compare `original.bak` with the source and
-recover the intended original bytes into the same inode if needed. Do not use
-`original.pending` as a complete backup or blindly replace a newer edit.
-Remove recovery directories only after deciding whether their originals are
-still needed. Keep these private copies out of exported artifacts. Report
-destinations cannot name a selected source or the reserved recovery directory.
+An existing recovery root stops normalization write mode in the vault, even
+when the selected source would not need normalization or is named by a
+different hardlink. After an interruption, inspect the recorded source paths
+(including link aliases) and recovery directories before retrying. Check the
+backup against the original hash in `source.json` and recover the intended
+original bytes into the same inode if needed. Do not use `original.pending`
+as a complete backup or blindly replace a newer edit. Remove the recovery
+root only after deciding whether its originals are still needed. Keep these
+private copies out of exported artifacts. Report destinations cannot name a
+selected source or the reserved recovery directory.
 The JSON report is published separately after successful source writes; report
 publication failure does not undo committed sources.
 
