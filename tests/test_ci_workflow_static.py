@@ -284,8 +284,14 @@ class CiWorkflowStaticTests(unittest.TestCase):
                     with self.subTest(workflow=str(workflow_path), job=job_name):
                         self.assertIsInstance(job, dict)
                         timeout_minutes = job.get("timeout-minutes")
-                        self.assertIsInstance(timeout_minutes, int)
-                        self.assertGreater(timeout_minutes, 0)
+                        if workflow_path == CI_WORKFLOW and job_name == "test-tier":
+                            self.assertEqual(
+                                timeout_minutes,
+                                "${{ matrix.tier == 'report-contract' && 60 || 40 }}",
+                            )
+                        else:
+                            self.assertIsInstance(timeout_minutes, int)
+                            self.assertGreater(timeout_minutes, 0)
 
         codeql = load_workflow(CODEQL_WORKFLOW)
         codeql_job = _job(codeql, "analyze")
@@ -447,6 +453,22 @@ class CiWorkflowStaticTests(unittest.TestCase):
 
         self.assertEqual(step.get("if"), "matrix.tier == 'report-contract'")
         self.assertEqual(_run_text(step), "make ci-report-contract-tier")
+        self.assertEqual(step.get("timeout-minutes"), 55)
+        env = workflow_mapping(step.get("env", {}), "report-contract step env")
+        self.assertEqual(
+            env.get("PYTEST_REPORT_CONTRACT_DIRECT_FLAGS"),
+            "$(PYTEST_REPORT_CONTRACT_FLAGS) -vv --durations=30 "
+            "--junit-xml=tmp/ci-report-contract.junit.xml",
+        )
+        upload = _step_by_name(job, "Upload report-contract timing diagnostics")
+        self.assertEqual(upload.get("if"), "always() && matrix.tier == 'report-contract'")
+        self.assertEqual(upload.get("uses"), PINNED_UPLOAD_ARTIFACT_ACTION)
+        self.assertEqual(_path_entries(upload), ("tmp/ci-report-contract.junit.xml",))
+        upload_with = workflow_mapping(upload.get("with", {}), "report-contract timing upload")
+        self.assertEqual(upload_with.get("name"), "report-contract-timing-${{ matrix.python-version }}")
+        self.assertEqual(upload_with.get("if-no-files-found"), "warn")
+        self.assertEqual(upload_with.get("retention-days"), 7)
+        self.assertLess(_steps(job).index(step), _steps(job).index(upload))
 
     def test_release_closeout_regression_tier_uploads_diagnostics_without_masking_root_failure(
         self,

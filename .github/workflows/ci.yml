@@ -27,7 +27,8 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.attestation_only != true
     name: ${{ matrix.tier }} / py${{ matrix.python-version }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # Temporary headroom for the expensive report lane; other budgets are unchanged.
+    timeout-minutes: ${{ matrix.tier == 'report-contract' && 60 || 40 }}
     env:
       PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
     strategy:
@@ -112,7 +113,20 @@ jobs:
 
       - name: Run report-contract tier
         if: matrix.tier == 'report-contract'
+        # Leave time for diagnostic upload if the test step reaches its limit.
+        timeout-minutes: 55
+        env:
+          PYTEST_REPORT_CONTRACT_DIRECT_FLAGS: $(PYTEST_REPORT_CONTRACT_FLAGS) -vv --durations=30 --junit-xml=tmp/ci-report-contract.junit.xml
         run: make ci-report-contract-tier
+
+      - name: Upload report-contract timing diagnostics
+        if: always() && matrix.tier == 'report-contract'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report-contract-timing-${{ matrix.python-version }}
+          path: tmp/ci-report-contract.junit.xml
+          retention-days: 7
+          if-no-files-found: warn
 
       - name: Run release closeout regression tier
         id: release_closeout_regression

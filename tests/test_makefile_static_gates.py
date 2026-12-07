@@ -853,6 +853,10 @@ class MakefileStaticGateTests(unittest.TestCase):
             text,
         )
         self.assertIn(
+            "PYTEST_REPORT_CONTRACT_DIRECT_FLAGS ?= $(PYTEST_REPORT_CONTRACT_FLAGS)",
+            text,
+        )
+        self.assertIn(
             "PYTEST_RELEASE_SEALING_FLAGS ?= $(PYTEST_LOADFILE_FLAGS) $(PYTEST_CACHE_ISOLATION_FLAGS)",
             text,
         )
@@ -1554,6 +1558,14 @@ class MakefileStaticGateTests(unittest.TestCase):
         self.assertIn("test-report-contract-all", _target_block(text, ".PHONY"))
         self.assertIn("ci-report-contract-tier", _target_block(text, ".PHONY"))
         ci_block = _target_block(text, "ci-report-contract-tier")
+        self.assertLess(
+            ci_block.index("$(MAKE) workflow-action-pins-sync-check"),
+            ci_block.index("$(MAKE) test-report-contract-all"),
+        )
+        self.assertLess(
+            ci_block.index("$(MAKE) workflow-action-pins-sync-check"),
+            ci_block.index("$(MAKE) test-report-contract-core"),
+        )
         self.assertIn("workflow_dispatch:*", ci_block)
         self.assertNotIn("push:refs/heads/main", ci_block)
         self.assertIn("push:refs/heads/release/*", ci_block)
@@ -1565,13 +1577,55 @@ class MakefileStaticGateTests(unittest.TestCase):
         )
         self.assertNotIn("REPORT_CONTRACT_EXTENDED_TESTS", text)
         self.assertIn(
-            "$(PYTHON) -m pytest $(REPORT_CONTRACT_SUMMARY_TESTS) $(PYTEST_REPORT_CONTRACT_FLAGS)",
+            "$(PYTHON) -m pytest $(REPORT_CONTRACT_SUMMARY_TESTS) $(PYTEST_REPORT_CONTRACT_DIRECT_FLAGS)",
             core_block,
         )
         self.assertIn(
-            "$(PYTHON) -m pytest $(REPORT_CONTRACT_ALL_TESTS) $(PYTEST_REPORT_CONTRACT_FLAGS)",
+            "$(PYTHON) -m pytest $(REPORT_CONTRACT_ALL_TESTS) $(PYTEST_REPORT_CONTRACT_DIRECT_FLAGS)",
             all_block,
         )
+
+    def test_report_contract_direct_diagnostics_preserve_selection_and_evidence_flags(self) -> None:
+        env = {
+            **os.environ,
+            "PYTEST_REPORT_CONTRACT_DIRECT_FLAGS": (
+                "$(subst --dist=loadfile,--dist=load,$(PYTEST_REPORT_CONTRACT_FLAGS)) "
+                "-vv --durations=30 --junit-xml=tmp/ci-report-contract.junit.xml"
+            ),
+        }
+        # Exercise the existing Make route, not a second copy of the selector.
+        for event, ref, marker in (
+            ("pull_request", "refs/pull/1/merge", "report_contract_core"),
+            ("workflow_dispatch", "refs/heads/main", "report_contract"),
+            ("push", "refs/heads/release/test", "report_contract"),
+            ("push", "refs/tags/test", "report_contract"),
+        ):
+            with self.subTest(event=event, ref=ref):
+                result = subprocess.run(
+                    ["make", "-n", "ci-report-contract-tier",
+                     f"CI_REPORT_CONTRACT_EVENT_NAME={event}", f"CI_REPORT_CONTRACT_REF={ref}"],
+                    cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                commands = [line for line in result.stdout.splitlines() if " -m pytest " in line]
+                self.assertEqual(len(commands), 1, result.stdout)
+                self.assertLess(
+                    result.stdout.index("ops.scripts.core.workflow_action_pins"),
+                    result.stdout.index(commands[0]),
+                )
+                self.assertIn(f'-m "{marker}"', commands[0])
+                self.assertIn("--dist=load ", commands[0])
+                self.assertNotIn("--dist=loadfile", commands[0])
+                self.assertIn("--durations=30 --junit-xml=tmp/ci-report-contract.junit.xml", commands[0])
+                self.assertIn("external-report-reference-manifest-release-check", result.stdout)
+        evidence = subprocess.run(
+            ["make", "-n", "test-execution-summary-current-check"],
+            cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(evidence.returncode, 0, evidence.stderr)
+        self.assertIn("--dist=loadfile", evidence.stdout)
+        self.assertNotIn("--durations=30", evidence.stdout)
+        self.assertNotIn("ci-report-contract.junit.xml", evidence.stdout)
 
     def test_report_contract_summary_uses_current_report_contract_lane(
         self,
@@ -1598,11 +1652,11 @@ class MakefileStaticGateTests(unittest.TestCase):
         self.assertNotIn("--deselect=tests/test_", core_block)
         self.assertNotIn("--deselect=tests/test_", all_block)
         self.assertIn(
-            "$(PYTHON) -m pytest $(REPORT_CONTRACT_SUMMARY_TESTS) $(PYTEST_REPORT_CONTRACT_FLAGS)",
+            "$(PYTHON) -m pytest $(REPORT_CONTRACT_SUMMARY_TESTS) $(PYTEST_REPORT_CONTRACT_DIRECT_FLAGS)",
             core_block,
         )
         self.assertIn(
-            "$(PYTHON) -m pytest $(REPORT_CONTRACT_ALL_TESTS) $(PYTEST_REPORT_CONTRACT_FLAGS)",
+            "$(PYTHON) -m pytest $(REPORT_CONTRACT_ALL_TESTS) $(PYTEST_REPORT_CONTRACT_DIRECT_FLAGS)",
             all_block,
         )
         self.assertNotIn("test-report-contract is a compatibility alias", text)

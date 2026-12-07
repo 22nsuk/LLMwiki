@@ -621,6 +621,31 @@ requests to keep review latency bounded. The full `make test-report-contract-all
 sweep remains a checkpoint-grade lane for workflow dispatch, release branch
 pushes, tag pushes, and the release workflow before release artifacts are built.
 
+The CI report-contract job temporarily has a separate, larger budget and a
+shorter test-step limit to leave time for diagnostic upload. The executable
+limits live in `.github/workflows/ci.yml`; other test-tier budgets are unchanged.
+The CI Make entrypoint validates workflow Action pins before running pytest,
+so invalid pins do not consume the slow lane's budget. This headroom is for
+diagnosing the slow lane, not a relaxation of test selection or exit status.
+Revisit the budget after the test-module distribution changes are integrated
+and representative runs show stable completion with sufficient margin. Direct CI checks set
+`PYTEST_REPORT_CONTRACT_DIRECT_FLAGS` for verbose per-test progress, the 30
+slowest durations, and a best-effort JUnit timing artifact under `tmp/`.
+The default for direct Make checks remains `PYTEST_REPORT_CONTRACT_FLAGS`;
+canonical report-contract and full-suite evidence commands keep their existing
+flags. A hard cancellation may prevent JUnit finalization or upload; the
+progress log remains the fallback. Timing artifacts are diagnostic, not
+release evidence.
+
+Keep file-based scheduling as the default. Distribute costly, independent
+contract tests by responsibility before changing the global scheduler. For a
+scheduler comparison, run the same revision and registry-backed selector
+with identical launcher, worker count, cache policy and diagnostics, changing
+only the direct scheduler from `loadfile` to `load`. Compare completed test
+identities and outcomes, slow-test durations, job wall time and total runner
+cost before changing a default. Do not keep an extra comparison job in the
+normal CI matrix after the experiment.
+
 Dependabot and other PR branches are checked through the `pull_request` event;
 the CI `push` trigger is limited to release branches and tags so one PR SHA does
 not spend two full CI waves. When a PR check run has empty job steps and its check-run
