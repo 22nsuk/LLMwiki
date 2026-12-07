@@ -34,7 +34,6 @@ from ops.scripts.test.test_execution_summary import (
     collect_pytest_nodeid_digest,
     main as summary_main,
     reuse_currentness_diagnostics,
-    semantic_command,
 )
 from tests.execution_summary_test_support import (
     _fixed_context,

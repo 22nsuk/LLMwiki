@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 
 from ops.scripts.test.test_execution_summary import main as summary_main
-from tests.execution_summary_test_support import python_for_test_commands as python_for_test_commands
+from tests.execution_summary_test_support import (
+    python_for_test_commands as python_for_test_commands,
+)
 from tests.minimal_vault_runtime import seed_minimal_vault
 
 pytestmark = [pytest.mark.report_contract, pytest.mark.report_contract_core]
