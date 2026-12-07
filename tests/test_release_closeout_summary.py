@@ -172,12 +172,21 @@ def _test_toolchain_evidence() -> dict[str, Any]:
         "python_optimize": 0,
         "python_options_sha256": "a" * 64,
         "pytest_options_sha256": "b" * 64,
-        "plugin_autoload_policy": {"autoload_disabled": True},
+        "plugin_autoload_policy": {
+            "env_var": "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+            "value": "1",
+            "autoload_disabled": True,
+            "policy": "disabled",
+        },
+        "interpreter_path_class": "repo_virtualenv",
         "toolchain_contract": {
             "status": "pass",
             "release_evidence_effect": "eligible",
             "python_supported": True,
             "pytest_supported": True,
+            "supported_python_major_minor": ["3.11", "3.12", "3.13", "3.14"],
+            "minimum_pytest_major": 8,
+            "reason": "synthetic supported launcher",
         },
     }
     return {
@@ -777,7 +786,10 @@ class ReleaseCloseoutSummaryTests(unittest.TestCase):
 
     def test_unverified_test_toolchain_blocks_release_authority(self) -> None:
         for name in ("test_summary", "live_make_check"):
-            for defect in ("missing", "unavailable", "mismatch", "legacy", "unsupported_python", "unsupported_pytest", "contract"):
+            for defect in (
+                "missing", "unavailable", "mismatch", "legacy",
+                "unsupported_python", "unsupported_pytest", "contract",
+            ):
                 with self.subTest(source=name, defect=defect):
                     self._write_happy_sources()
                     path = self.vault / self._source_spec(name).path

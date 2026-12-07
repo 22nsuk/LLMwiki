@@ -9,7 +9,6 @@ from typing import Any
 from ops.scripts.core.release_currentness_state_runtime import (
     components_match_current_source_tree,
 )
-
 from ops.scripts.test.test_execution_command_runtime import (
     recorded_release_toolchain_is_eligible,
 )

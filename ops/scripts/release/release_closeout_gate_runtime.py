@@ -25,7 +25,6 @@ from ops.scripts.learning.learning_readiness_vocabulary import (
     LEARNING_REVIEW_REQUIRED_BLOCKER_ID,
     LEARNING_STATUS_LIKELY,
 )
-
 from ops.scripts.test.test_execution_command_runtime import (
     recorded_release_toolchain_is_eligible,
 )
