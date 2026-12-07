@@ -72,7 +72,9 @@ make goal-runtime-publish-latest-successful-evidence
 
 The selector only accepts a completed auto-improve session that contains a
 non-quarantined `PROMOTE` iteration with a matching `PROMOTE` promotion report
-and finalized `PROMOTE` run telemetry. The publish target resolves that session
+and finalized `PROMOTE` run telemetry. The selector rechecks the promotion
+report's history status, so archiving or quarantining a run after session
+completion removes it from consideration. The publish target resolves that session
 id and passes it as an explicit `GOAL_RUN_ID` to
 `goal-runtime-status-finalize`, `goal-runtime-publish-local-evidence`, and
 `goal-runtime-certificate`, so other operators do not need to hand-copy the

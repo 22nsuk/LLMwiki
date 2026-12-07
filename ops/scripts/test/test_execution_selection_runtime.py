@@ -4,15 +4,11 @@ from __future__ import annotations
 from typing import Any
 
 from ops.scripts.test.test_execution_command_runtime import (
-    PYTEST_BOOLEAN_FLAGS,
-    PYTEST_CACHE_SELECTION_FLAGS,
     PYTEST_COLLECTION_FILTER_FLAGS,
-    PYTEST_JUNIT_OUTPUT_FLAGS,
-    PYTEST_OPTION_VALUE_FLAGS,
     RELEASE_BUILDER_ENVIRONMENT,
-    is_pytest_command,
     parsed_pytest_args,
     pytest_args as pytest_args,
+    pytest_limits_collection,
 )
 
 REPORT_CONTRACT_SUMMARY_SUITE = "report-contract-summary"
@@ -33,25 +29,6 @@ def pytest_collection_filter_args(command: list[str]) -> list[str]:
             if arg.option in PYTEST_COLLECTION_FILTER_FLAGS]
 
 
-def _unknown_or_nonexecuting_options(command: list[str]) -> bool:
-    if not is_pytest_command(command):
-        return True
-    for arg in parsed_pytest_args(command):
-        if arg.option is None or arg.option == "--":
-            continue
-        if arg.option in {"--collect-only", "--co"}:
-            return True
-        if arg.option not in PYTEST_OPTION_VALUE_FLAGS | PYTEST_BOOLEAN_FLAGS:
-            return True
-        if (
-            arg.option in {"-o", "--override-ini"}
-            and str(arg.value).startswith("addopts=")
-            and str(arg.value).removeprefix("addopts=").strip()
-        ):
-            return True
-    return False
-
-
 def suite_coverage(
     *,
     suite: str,
@@ -59,9 +36,7 @@ def suite_coverage(
     summary_mode: str = "single",
     shards: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    selectors = pytest_selector_args(command)
-    collection_filters = pytest_collection_filter_args(command)
-    collection_limited = bool(selectors or collection_filters) or _unknown_or_nonexecuting_options(command)
+    collection_limited = pytest_limits_collection(command)
     suite_key = suite.strip().lower().replace("_", "-")
     if suite_key == REPORT_CONTRACT_SUMMARY_SUITE:
         suite_scope = "report_contract_summary"
@@ -158,35 +133,6 @@ def pytest_collect_modifiers(command: list[str]) -> list[str]:
     return [token for arg in parsed_pytest_args(command)
             if arg.option in PYTEST_COLLECTION_FILTER_FLAGS
             for token in ([str(arg.option), arg.value] if arg.value is not None else [str(arg.option)])]
-
-
-def pytest_uses_selection_cache(command: list[str]) -> bool:
-    return bool(set(pytest_collection_filter_args(command)) & PYTEST_CACHE_SELECTION_FLAGS)
-
-
-def pytest_collection_args(command: list[str]) -> list[str]:
-    # Collection must retain config, plugins and selectors, but must not write
-    # execution evidence or change nodeid output formatting/start xdist workers.
-    omitted = PYTEST_JUNIT_OUTPUT_FLAGS | {
-        "-n", "--dist", "--maxprocesses", "--max-worker-restart",
-        "-q", "--quiet", "-v", "--verbose", "--verbosity", "-r",
-        "--collect-only", "--co", "--log-file",
-        "--ff", "--failed-first", "--nf", "--new-first",
-    }
-    if not pytest_uses_selection_cache(command):
-        omitted.update({"--cache-clear", "--lfnf", "--last-failed-no-failures"})
-    # The digest reader needs one nodeid per line, even when addopts or ini
-    # settings override global verbosity. Apply this after user overrides and
-    # before the delimiter, without changing the original execution command.
-    output_format = ["-o", "verbosity_test_cases=-1"]
-    parsed = parsed_pytest_args(command)
-    collected: list[str] = []
-    for index, arg in enumerate(parsed):
-        if arg.option == "--":
-            return [*collected, *output_format, *(token for item in parsed[index:] for token in item.tokens)]
-        if arg.option not in omitted:
-            collected.extend(arg.tokens)
-    return [*collected, *output_format]
 
 
 def pytest_deselected_nodeids(command: list[str]) -> list[str]:

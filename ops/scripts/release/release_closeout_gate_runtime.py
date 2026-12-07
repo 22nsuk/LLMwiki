@@ -25,6 +25,9 @@ from ops.scripts.learning.learning_readiness_vocabulary import (
     LEARNING_REVIEW_REQUIRED_BLOCKER_ID,
     LEARNING_STATUS_LIKELY,
 )
+from ops.scripts.test.test_execution_command_runtime import (
+    recorded_release_toolchain_is_eligible,
+)
 
 from .release_closeout_gate_decision_runtime import (
     FAILED_NODEID_RE,
@@ -357,6 +360,16 @@ def evaluate_test_summary(
         accepted_code="",
         accepted_message="",
     )
+    if not recorded_release_toolchain_is_eligible(payload):
+        blockers.append(
+            release_closeout_issue(
+                source=spec.name,
+                source_path=spec.path,
+                code="test_summary_toolchain_not_eligible",
+                message="report-contract test evidence has no verified eligible toolchain fingerprint.",
+                required_evidence=["Regenerate the report-contract test execution summary in a supported managed environment."],
+            )
+        )
     lifecycle = payload.get("deselection_lifecycle")
     if not isinstance(lifecycle, dict):
         blockers.append(
@@ -499,17 +512,17 @@ def evaluate_live_make_check(
     toolchain = toolchain if isinstance(toolchain, dict) else {}
     toolchain_status = str(toolchain.get("status", "unknown")).strip() or "unknown"
     toolchain_effect = str(toolchain.get("release_evidence_effect", "unknown")).strip() or "unknown"
-    if toolchain_status != "pass" or toolchain_effect != "eligible":
+    if not recorded_release_toolchain_is_eligible(payload):
         blockers.append(
             release_closeout_issue(
                 source=spec.name,
                 source_path=spec.path,
                 code="live_make_check_toolchain_not_eligible",
                 message=(
-                    "full-suite evidence was not produced by an eligible toolchain "
-                    f"(status={toolchain_status}; release_evidence_effect={toolchain_effect})."
+                    "full-suite evidence has no verified eligible toolchain fingerprint "
+                    f"(declared status={toolchain_status}; release_evidence_effect={toolchain_effect})."
                 ),
-                required_evidence=["Regenerate full-suite evidence with a supported Python/pytest toolchain."],
+                required_evidence=["Regenerate full-suite evidence with a supported managed Python/pytest toolchain."],
             )
         )
     return (

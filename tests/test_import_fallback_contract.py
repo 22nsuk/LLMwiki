@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import importlib
 import importlib.util
 import json
@@ -101,25 +102,16 @@ class ImportFallbackContractTests(unittest.TestCase):
         }
         self.assertEqual(duplicates, {})
 
-    def test_flat_script_reexport_supports_python_m_entrypoint(self) -> None:
-        env = os.environ.copy()
-        env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "ops.scripts.test_execution_summary",
-                "--help",
-            ],
-            cwd=Path(__file__).resolve().parents[1],
-            env=env,
-            text=True,
-            check=False,
-            capture_output=True,
-        )
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("usage:", result.stdout)
+    def test_execution_summary_supports_direct_and_module_entrypoints(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        for command in (["-m", "ops.scripts.test_execution_summary"],
+                        [str(root / "ops/scripts/test/test_execution_summary.py")]):
+            with self.subTest(command=command):
+                result = subprocess.run(
+                    [sys.executable, *command, "--help"], cwd=root, text=True, capture_output=True, timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("--reuse-only", result.stdout)
 
     def test_flat_script_reexport_supports_python_m_entrypoint_with_relative_imports(self) -> None:
         env = os.environ.copy()
@@ -208,9 +200,10 @@ class ImportFallbackContractTests(unittest.TestCase):
             with self.subTest(path=rel_path):
                 text = path.read_text(encoding="utf-8")
                 self.assertIn(DIRECT_SCRIPT_BRANCH, text)
-                self.assertIn(REPO_ROOT_BOOTSTRAP, text)
+                guard_line = text.splitlines().index(DIRECT_SCRIPT_BRANCH) + 1
+                guard = next(node for node in ast.parse(text).body if isinstance(node, ast.If) and node.lineno == guard_line)
+                self.assertIn(REPO_ROOT_BOOTSTRAP, [ast.unparse(stmt) for stmt in guard.body])
                 self.assertIn("from ops.scripts.", text)
-                self.assertIn("\nelse:\n", text)
                 self.assertIn('if __name__ == "__main__"', text)
 
     def test_direct_script_entrypoint_registry_paths_exist_under_scripts(self) -> None:

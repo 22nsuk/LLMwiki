@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,10 +15,11 @@ from ops.scripts.core.schema_constants_runtime import (
     RAW_MARKDOWN_NORMALIZATION_REPORT_SCHEMA_PATH,
 )
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
-from ops.scripts.registry.raw_markdown_normalize import build_report
+from ops.scripts.registry.raw_markdown_normalize import build_report, main
 from ops.scripts.registry.raw_markdown_runtime import (
     apply_raw_markdown_normalization,
     normalize_raw_markdown_file,
+    split_frontmatter,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -61,6 +67,41 @@ Body text.
             self.assertNotIn("Markdown Content:", result.text)
             self.assertTrue(result.text.startswith("---\n"))
 
+    def test_write_preserves_setext_title_after_transport_headers(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for title, underline in [("Article heading", "==="), ("Title: An article", "---")]:
+                with self.subTest(title=title):
+                    body = f"{title}\n{underline}\n\nBody text.\n"
+                    path.write_text("Title: Capture\nURL Source: https://example.org\n\nMarkdown Content:\n" + body)
+                    apply_raw_markdown_normalization(vault, path)
+                    self.assertEqual(split_frontmatter(path.read_text())[2], "\n" + body)
+                    self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
+    def test_write_keeps_header_like_paragraph_after_content_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for body in ("Title: Article material\nSample body\n",
+                         "Title: Tutorial example\nMarkdown Content:\nExample body.\n",
+                         "Title: `inline example\nMarkdown Content:\nend`\n"):
+                with self.subTest(body=body):
+                    path.write_text("Title: Feed title\nURL Source: https://example.org\nMarkdown Content:\n\n" + body)
+                    apply_raw_markdown_normalization(vault, path)
+                    self.assertEqual(split_frontmatter(path.read_text())[2], "\n" + body)
+                    self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
+    def test_explicit_boundary_preserves_duplicate_body_title_across_writes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            body = "Title: Feed title\n\nArticle body.\n"
+            path.write_text("Title: Feed title\nURL Source: https://example.org\nMarkdown Content:\n\n" + body)
+            apply_raw_markdown_normalization(vault, path)
+            self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+            self.assertTrue(path.read_text().endswith(body))
+
     def test_normalizer_uses_unknown_when_dates_are_not_extractable(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir)
@@ -102,6 +143,8 @@ Markdown Content:
 
 This website uses cookies
 
+![Logo](blob:http://localhost/banner)
+
 Allow all Customize Allow selection Deny
 
 1.   [Resources](https://iren.com/resources)
@@ -129,6 +172,265 @@ Body text.
             self.assertNotIn("blob:http://localhost", result.text)
             self.assertNotIn("Allow all Customize Allow selection Deny", result.text)
             self.assertIn("Body text.", result.text)
+            path.write_text(result.text, encoding="utf-8")
+            self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
+    def test_write_preserves_article_text_and_cookie_examples(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for excerpt in (
+                'The notice read "This website uses cookies" during the study.',
+                "This website uses cookies",
+                "This website uses cookies\n\nIndependent findings.\n\nAllow all Customize Allow selection Deny",
+                "```text\nThis website uses cookies\nAllow all Customize Allow selection Deny\n```",
+            ):
+                with self.subTest(excerpt=excerpt):
+                    body = f"# Consent study\n\n{excerpt}\n\n## Results\nThe survey ran for six months.\n"
+                    path.write_text(body, encoding="utf-8")
+                    result = apply_raw_markdown_normalization(vault, path)
+                    self.assertNotIn("cookie_banner", result.removed_noise_classes)
+                    self.assertTrue(path.read_text(encoding="utf-8").endswith(body))
+
+    def test_metadata_repair_preserves_types_and_first_code_block(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "example.md"
+            body = "    total = 4\n    print(total)\n"
+            path.write_text(
+                "---\ntitle: Example\nsource: https://example.org\n"
+                "provenance: {edition: 2, verified: false}\nsamples: [1, 2]\n---\n\n" + body,
+                encoding="utf-8",
+            )
+            apply_raw_markdown_normalization(vault, path)
+            _, metadata, written_body = split_frontmatter(path.read_text(encoding="utf-8"))
+            self.assertEqual(metadata["provenance"], {"edition": 2, "verified": False})
+            self.assertEqual(metadata["samples"], [1, 2])
+            self.assertEqual(written_body, "\n" + body)
+            self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
+    def test_write_removes_complete_checkbox_banners_and_preserves_article_lists(self) -> None:
+        banner = "This website uses cookies\n\n- [x]\n- [x]\n\nAllow all Customize Allow selection Deny"
+        article = banner.replace("- [x]\n- [x]", "- [x]\n- Findings")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            compact = banner.replace("\n\n", "\n")
+            header = "---\n# Curator note\ntitle: Article\nsource: example\npublished: unknown\ncreated: unknown\n---\n"
+            path.write_text(f"{header}\n{banner}\n\n{article}\n\n{compact}\n", encoding="utf-8", newline="\r\n")
+            result = apply_raw_markdown_normalization(vault, path)
+            self.assertEqual(result.removed_noise_classes, ["cookie_banner"])
+            self.assertEqual(path.read_bytes(), f"{header}\n{article}\n".encode())
+            self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
+    def test_write_report_preserves_typed_yaml_and_code_examples(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            path = vault / "source.md"
+            body = "    Title: Example\n    print(value)\n\n```md\n![Photo](blob:http://localhost/123)\n```\n"
+            path.write_text(
+                "---\ntitle: Example\nsource: https://example.org\n"
+                "signature: !!binary SGVsbG8=\nlabels: !!set {red: null, blue: null}\n"
+                "credits: !!omap [{lead: Alice}, {review: Bob}]\n"
+                "roles: !!pairs [{role: author}, {role: editor}]\n"
+                "history: [!!timestamp 2025-12-03, 2025-12-04]\n"
+                "provenance:\n  sample: |\n    first\n    second\n---\n\n" + body,
+                encoding="utf-8",
+            )
+            main(["--vault", str(vault), "--path", path.name, "--write", "--report-out", "report.json"])
+            _, metadata, written_body = split_frontmatter(path.read_text(encoding="utf-8"))
+            self.assertEqual(written_body, "\n" + body)
+            self.assertEqual(metadata["history"], [dt.date(2025, 12, 3), "2025-12-04"])
+            self.assertEqual(metadata["provenance"]["sample"], "first\nsecond\n")
+            self.assertEqual(metadata["credits"], [("lead", "Alice"), ("review", "Bob")])
+            self.assertEqual(metadata["roles"], [("role", "author"), ("role", "editor")])
+            self.assertIn("!!omap", path.read_text())
+            self.assertIn("!!pairs", path.read_text())
+            self.assertEqual(metadata["created"], "unknown")
+            self.assertEqual(metadata["signature"], b"Hello")
+            self.assertEqual(metadata["labels"], {"blue", "red"})
+            rendered = json.loads((vault / "report.json").read_bytes())
+            self.assertEqual(rendered["results"][0]["metadata"]["signature"], "SGVsbG8=")
+            self.assertEqual(rendered["results"][0]["metadata"]["labels"], ["blue", "red"])
+            self.assertEqual(rendered["results"][0]["metadata"]["history"], ["2025-12-03", "2025-12-04"])
+            self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
+    def test_preview_hash_matches_write_across_hash_seeds(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            source = vault / "article.md"
+            source.write_text("---\nlabels: !!set {cyan, green, blue, red, white, 42, '42'}\n---\nBody.\n")
+            command = [sys.executable, "-m", "ops.scripts.registry.raw_markdown_normalize",
+                       "--vault", str(vault), "--path", source.name]
+            for seed, args in [("1", []), ("2", ["--write"])]:
+                subprocess.run([*command, "--report-out", f"{seed}.json", *args], check=True,
+                               env={**os.environ, "PYTHONHASHSEED": seed}, cwd=REPO_ROOT, timeout=30)
+            written = hashlib.sha256(source.read_bytes()).hexdigest()
+            for seed in ("1", "2"):
+                report = json.loads((vault / f"{seed}.json").read_bytes())
+                self.assertEqual(report["results"][0]["post_sha256"], written)
+            self.assertEqual(split_frontmatter(source.read_text())[1]["labels"],
+                             {"cyan", "green", "blue", "red", "white", 42, "42"})
+
+    def test_batch_plans_one_write_per_file_and_rejects_conflicting_aliases(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        for link in ("symlink", "hardlink"):
+            with self.subTest(link=link), tempfile.TemporaryDirectory() as temp_dir:
+                vault = Path(temp_dir)
+                seed_minimal_vault(vault)
+                raw = vault / "raw"
+                raw.mkdir(exist_ok=True)
+                source, alias = raw / "a.md", raw / "b.md"
+                source.write_text("# Shared title\n")
+                if link == "hardlink":
+                    alias.hardlink_to(source)
+                else:
+                    try:
+                        alias.symlink_to(source)
+                    except OSError as exc:
+                        if getattr(exc, "winerror", None) == 1314:
+                            self.skipTest("symlink creation requires Windows privileges")
+                        raise
+                args = ["--vault", str(vault), "--report-out", "report.json"]
+                for flags in ([], ["--write"]):
+                    main([*args, *flags])
+                    report = json.loads((vault / "report.json").read_bytes())
+                    self.assertEqual(report["stats"]["file_count"], 2)
+                    self.assertEqual(report["stats"]["changed_count"], 1)
+                digest = hashlib.sha256(source.read_bytes()).hexdigest()
+                self.assertEqual([row["post_sha256"] for row in report["results"]], [digest, digest])
+                self.assertTrue(source.samefile(alias))
+                main([*args, "--write"])
+                saved = (vault / "report.json").read_bytes()
+                self.assertEqual(json.loads(saved)["stats"]["changed_count"], 0)
+                # With no title, each filename supplies a different fallback.
+                source.write_text("Body only.\n")
+                earlier = raw / "0.md"
+                earlier.write_text("# Earlier\n")
+                for flags in ([], ["--write"]):
+                    with self.assertRaisesRegex(ValueError, "conflicting normalization"):
+                        main([*args, *flags])
+                    self.assertEqual(earlier.read_text(), "# Earlier\n")
+                    self.assertEqual(source.read_text(), "Body only.\n")
+                    self.assertEqual((vault / "report.json").read_bytes(), saved)
+
+    def test_unreportable_metadata_preserves_sources_and_report(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            raw = vault / "raw"
+            raw.mkdir(exist_ok=True)
+            first, second = raw / "first.md", raw / "second.md"
+            first.write_text("# First\n")
+            report = vault / "report.json"
+            report.write_text("{}")
+            cases = [
+                ("extra: {!!timestamp 2025-01-02: first, '2025-01-02': second}", "duplicate JSON key"),
+                ("extra: {42: first, '42': second}", "duplicate JSON key"),
+                ("extra: {true: boolean case, 1: integer case}", "colliding YAML keys"),
+                ("samples: !!set {.inf}", "JSON compliant"),
+                (r'extra: "\uD800"', "surrogates not allowed"),
+            ]
+            for field, error in cases:
+                with self.subTest(field=field):
+                    source = f"---\n{field}\n---\nBody.\n"
+                    second.write_text(source)
+                    with self.assertRaisesRegex(ValueError, error):
+                        main(["--vault", str(vault), "--write", "--report-out", "report.json"])
+                    self.assertEqual(first.read_text(), "# First\n")
+                    self.assertEqual(second.read_text(), source)
+                    self.assertEqual(report.read_text(), "{}")
+
+    def test_banner_closes_before_article_within_paragraph(self) -> None:
+        opening = "This website uses cookies"
+        closing = "Allow all Customize Allow selection Deny"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for controls in ("", "- [x]\n- [x]\n"):
+                with self.subTest(controls=controls):
+                    source = f"\u00a0\n\n\u00a0\nIntro.\n{opening}\n{controls}{closing}\nArticle.\n"
+                    path.write_text(source, encoding="utf-8")
+                    result = apply_raw_markdown_normalization(vault, path)
+                    self.assertEqual(result.removed_noise_classes, ["cookie_banner"])
+                    self.assertEqual(split_frontmatter(path.read_text())[2], "\n\u00a0\n\n\u00a0\nIntro.\nArticle.\n")
+                    self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
+    def test_blob_cleanup_respects_multiline_inline_syntax(self) -> None:
+        url = "blob:http://localhost/123"
+        image = f"![Photo]({url})"
+        examples = f"`Example:\n{image}\nend`\n\n[Download](\n{url}\n)\n\n[Label\n{image}\nend](target)"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            path.write_text(f"{examples}\nFirst.\n{image}\n{url}\nLast.\n", encoding="utf-8")
+            result = apply_raw_markdown_normalization(vault, path)
+            self.assertEqual(result.removed_noise_classes, ["blob_localhost"])
+            self.assertEqual(split_frontmatter(path.read_text())[2], f"\n{examples}\nFirst.\nLast.\n")
+            self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
+    def test_write_preserves_noise_examples_inside_html(self) -> None:
+        banner = "This website uses cookies\nAllow all Customize Allow selection Deny"
+        blob = "blob:http://localhost/123"
+        examples = (
+            f'Quoted <Q cite="a>b">\n{banner}\n</Q> here.\n'
+            f"Example <code>\n{blob}\n</code> continues.\n"
+            f"Spans paragraphs <q><q>nested</q>\n\n{banner}\n\n</q> ends.\n"
+            f"<pre><code>\n\n{blob}\n\n</code></pre>\n"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            path.write_text(f"{examples}\nLiteral `<q>` only.\n{banner}\n{blob}\nArticle.\n")
+            result = apply_raw_markdown_normalization(vault, path)
+            self.assertEqual(result.removed_noise_classes, ["cookie_banner", "blob_localhost"])
+            self.assertEqual(split_frontmatter(path.read_text())[2], f"\n{examples}\nLiteral `<q>` only.\nArticle.\n")
+            self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
+    def test_write_preserves_html_spanning_markdown_blocks(self) -> None:
+        banner = "This website uses cookies\nAllow all Customize Allow selection Deny"
+        examples = (
+            f'Code example <code\n\nclass="sample">\n{banner}\n</code> ends.',
+            f"Editorial note <!-- comment\n\n{banner}\n\n--> ends.",
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for example in examples:
+                with self.subTest(example=example):
+                    path.write_text(f"{banner}\n\n{example}\n\n{banner}\n\nArticle.\n")
+                    apply_raw_markdown_normalization(vault, path)
+                    self.assertEqual(split_frontmatter(path.read_text())[2], f"\n{example}\n\n\nArticle.\n")
+                    self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
+    def test_date_repair_retains_the_other_fields_explicit_timestamp(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            path = vault / "article.md"
+            for field, value, expected in (
+                ("published", "2020-03-05", dt.date(2020, 3, 5)),
+                ("created", "2020-03-05T08:10:00+02:00", dt.datetime.fromisoformat("2020-03-05T08:10:00+02:00")),
+            ):
+                with self.subTest(field=field):
+                    path.write_text(f"---\ntitle: Article\nsource: example\n{field}: !!timestamp {value}\n---\nBody.\n")
+                    report = build_report(vault, path, write=True, context=fixed_context())
+                    metadata = split_frontmatter(path.read_text())[1]
+                    self.assertEqual(metadata[field], expected)
+                    self.assertEqual(metadata["created" if field == "published" else "published"], "unknown")
+                    self.assertEqual(json.loads(json.dumps(report))["results"][0]["metadata"][field], value)
+                    self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
 
     def test_normalizer_leaves_compliant_file_unchanged(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -147,12 +449,38 @@ created: "unknown"
 
 Body text.
 """
-            path.write_text(text, encoding="utf-8")
+            for newline in (b"\n", b"\r\n", b"\r"):
+                with self.subTest(newline=newline):
+                    original = text.encode().replace(b"\n", newline)
+                    path.write_bytes(original)
+                    result = apply_raw_markdown_normalization(vault, path)
+                    self.assertFalse(result.changed)
+                    self.assertEqual(path.read_bytes(), original)
+                    self.assertEqual(result.text.encode(), original)
+                    digest = hashlib.sha256(original).hexdigest()
+                    self.assertEqual((result.pre_sha256, result.post_sha256), (digest, digest))
 
-            result = normalize_raw_markdown_file(vault, path)
+    def test_newline_edit_invalidates_planned_write(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
 
-            self.assertFalse(result.changed)
-            self.assertEqual(result.text, text)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            path = vault / "sample.md"
+            path.write_bytes(b"# Sample\n")
+            plan = normalize_raw_markdown_file(vault, path)
+            edited = b"# Sample\r\n"
+            path.write_bytes(edited)
+            with self.assertRaisesRegex(ValueError, "source changed since normalization"):
+                plan.write_if_changed(path)
+            self.assertEqual(path.read_bytes(), edited)
+
+            preview = build_report(vault, path, write=False)["results"][0]
+            written = build_report(vault, path, write=True)["results"][0]
+            self.assertEqual(written, preview)
+            self.assertEqual(written["pre_sha256"], hashlib.sha256(edited).hexdigest())
+            self.assertEqual(written["post_sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+            self.assertNotIn(b"\r", path.read_bytes())
 
     def test_normalizer_flags_replacement_char_for_manual_review(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

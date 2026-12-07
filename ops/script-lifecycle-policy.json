@@ -3807,6 +3807,15 @@
       "replacement": "make test-selectors-sync"
     },
     {
+      "canonical_module": "ops.scripts.test.pytest_evidence_observer",
+      "console_scripts": [],
+      "install_state": "not_installed",
+      "lifecycle": "helper",
+      "rationale": "Generated from ops_scripts_scan; lifecycle and replacement may be overridden.",
+      "removal_ready": false,
+      "replacement": "python -m ops.scripts.test.pytest_evidence_observer"
+    },
+    {
       "canonical_module": "ops.scripts.test.test_execution_aggregate_runtime",
       "console_scripts": [],
       "install_state": "not_installed",

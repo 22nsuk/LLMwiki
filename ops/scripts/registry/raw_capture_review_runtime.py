@@ -13,7 +13,7 @@ from typing import NamedTuple
 from markdown_it import MarkdownIt
 from markdown_it.common.html_blocks import block_names
 from markdown_it.rules_block import StateBlock
-from markdown_it.rules_inline import StateInline, html_inline
+from markdown_it.rules_inline import StateInline, escape, html_inline, newline
 from markdown_it.token import Token
 from markdown_it.utils import EnvType
 
@@ -187,7 +187,8 @@ def _source_candidates(token: Token, env: EnvType, lines: list[str], offsets: li
 class _CaptureVisibility:
     """Document source and forward cursor shared by all nested block rules."""
 
-    def __init__(self, body: str) -> None:
+    def __init__(self, body: str, joined_rows: set[int] | None) -> None:
+        self.joined_rows = joined_rows
         self.body = body
         self.lines = body.split("\n")
         self.offsets = [0, *(match.end() for match in re.finditer("\n", body))]
@@ -210,9 +211,13 @@ class _CaptureVisibility:
             # crossed a block boundary; only its line breaks need collapsing.
             replacement = ("<!---->" if tag == "!--" or tag in _RAW_TEXT_CLOSE
                            else self.body[opening:end].replace("\n", " "))
+            if self.joined_rows is not None:
+                # The row classifier reads the projection, but deletes from the
+                # original file. Each collapsed newline joins a physical row.
+                self.joined_rows.update(range(bisect_right(self.offsets, opening), bisect_right(self.offsets, end)))
             self.pieces.extend((self.body[self.cursor:opening], replacement))
             self.cursor = end
-            if heading and end >= self.offsets[token.map[1]]:
+            if self.joined_rows is None and heading and end >= self.offsets[token.map[1]]:
                 self.pieces.append("\n")
 
 
@@ -246,21 +251,20 @@ def _scan_visible_block(state: StateBlock, start: int, stop: int, silent: bool) 
     return True
 
 
-# Keep the visibility probe separate from normal Markdown parsing and from
-# the normalizer, which relies on line maps into the unmodified source.
+# Locate markup in the document before parsing the projection into Markdown blocks.
 _VISIBILITY_MARKDOWN = MarkdownIt("commonmark", {"inline_definitions": True})
 _VISIBILITY_MARKDOWN.inline.ruler.at("html_inline", _locate_inline_markup)
 _VISIBILITY_MARKDOWN.block.ruler.before("code", "capture_visibility", _scan_visible_block)
 
 
-def _visible_capture_source(body: str) -> str:
+def _visible_capture_source(body: str, *, joined_rows: set[int] | None = None) -> str:
     """Project hidden HTML at document scope while respecting Markdown literals."""
     body = body.replace("\r\n", "\n").replace("\r", "\n")
     if not body.endswith("\n"):
         body += "\n"
-    if not _HIDDEN_START.search(body):
+    if not (_HIDDEN_START.search(body) or (joined_rows is not None and _START_TAG.search(body))):
         return body
-    scan = _CaptureVisibility(body)
+    scan = _CaptureVisibility(body, joined_rows)
     _VISIBILITY_MARKDOWN.block.parse(body, _VISIBILITY_MARKDOWN, {"capture_visibility": scan}, [])
     scan.pieces.append(body[scan.cursor:])
     return "".join(scan.pieces)
@@ -373,6 +377,119 @@ def _project_inline(children: list[Token]) -> _InlineText | None:
 
 def _inline_tokens(content: str, env: EnvType, parser: MarkdownIt = MARKDOWN) -> list[Token]:
     return parser.parseInline(content, env)[0].children or []
+
+
+def _record_row_break(state: StateInline, silent: bool) -> bool:
+    """Attach the physical newline offset only when CommonMark emits a break."""
+    offset = state.pos
+    if state.src[offset] == "\n":
+        matched = newline(state, silent)
+    elif state.src.startswith("\\\n", offset):
+        matched = escape(state, silent)
+        offset += 1
+    else:
+        return False
+    if matched and not silent:
+        state.tokens[-1].meta["newline_offset"] = offset
+    return matched
+
+
+_ROW_MARKDOWN = MarkdownIt("commonmark")
+_ROW_MARKDOWN.inline.ruler.before("newline", "capture_row_break", _record_row_break)
+
+
+class _SourceHTMLScope(HTMLParser):
+    """Track quoted or literal source across Markdown tokens and block boundaries."""
+
+    protected = {"a", "blockquote", "code", "kbd", "pre", "q", "samp", "script", "style", "textarea"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.open_tags: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self.protected:
+            self.open_tags.append(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self.open_tags:
+            while self.open_tags.pop() != tag:
+                pass
+
+    @property
+    def outside(self) -> bool:
+        return not (self.open_tags or self.rawdata)
+
+
+def _independent_boundaries(block: Token, env: EnvType, scope: _SourceHTMLScope) -> set[int]:
+    """Return the source offsets at which a paragraph row can begin or end."""
+    if "<" not in block.content and "\n" not in block.content:
+        return {-1, len(block.content)} if scope.outside else set()
+    boundaries = {-1} if scope.outside else set()
+    for token in _inline_tokens(block.content, env, _ROW_MARKDOWN):
+        if token.type == "html_inline":
+            scope.feed(token.content)
+        elif token.level == 0 and "newline_offset" in token.meta and scope.outside:
+            boundaries.add(token.meta["newline_offset"])
+    if scope.outside:
+        boundaries.add(len(block.content))
+    return boundaries
+
+
+def markdown_row_blocks(body: str, lines: list[str]) -> Iterator[tuple[Token, set[int]]]:
+    """Pair each block with the complete source rows of its inline text."""
+    # Parse cross-block HTML with the same source locations used for lead text.
+    # A projected line spanning several physical rows cannot be removed as a row.
+    joined: set[int] = set()
+    projected = _visible_capture_source(body, joined_rows=joined)
+    if joined:
+        source_rows = [i for i in range(len(lines)) if i not in joined] + [len(lines)]
+        lines = projected.split("\n")
+        body = projected
+    blocks, env = markdown_blocks(body)
+    scope = _SourceHTMLScope()
+    for index, block in enumerate(blocks):
+        rows: set[int] = set()
+        try:
+            if block.type == "html_block":
+                scope.feed(block.content)
+            if block.type in {"heading_open", "paragraph_open"}:
+                inline = blocks[index + 1]
+                assert inline.map is not None
+                boundaries = _independent_boundaries(inline, env, scope)
+                first, end = inline.map
+                # markdown-it trims whitespace from inline content but keeps its block map.
+                while first < end and not lines[first].strip():
+                    first += 1
+                while first < end and not lines[end - 1].strip():
+                    end -= 1
+                offsets = [-1, *(m.start() for m in re.finditer("\n", inline.content)), len(inline.content)]
+                if len(offsets) == end - first + 1:
+                    rows.update(first + i for i in range(end - first)
+                                if offsets[i] in boundaries and offsets[i + 1] in boundaries)
+        except (ValueError, AssertionError):
+            # After malformed HTML we can only establish the earlier rows.
+            break
+        if joined:
+            if block.map:
+                block.map = [source_rows[i] for i in block.map]
+            rows = {source_rows[i] for i in rows if source_rows[i + 1] == source_rows[i] + 1}
+        yield block, rows
+
+
+def independent_paragraph_rows(body: str, lines: list[str]) -> tuple[set[int], set[int]]:
+    paragraphs: set[int] = set()
+    bullet_items: set[int] = set()
+    top = ""
+    for block, rows in markdown_row_blocks(body, lines):
+        if block.level == 0:
+            top = block.type
+        if block.type == "paragraph_open":
+            if top == "paragraph_open":
+                paragraphs.update(rows)
+            elif top == "bullet_list_open" and block.level == 2:
+                bullet_items.update(rows)
+    return paragraphs, bullet_items
 
 
 class LeadLine(NamedTuple):

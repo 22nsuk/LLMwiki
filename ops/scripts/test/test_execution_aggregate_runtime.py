@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import hashlib
 import json
 import shlex
+import sys
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +15,10 @@ from ops.scripts.core.artifact_envelope_runtime import (
     local_corpus_policy_is_current,
     merge_local_corpus_policy_dependencies,
 )
-from ops.scripts.core.artifact_freshness_runtime import build_canonical_report_envelope
+from ops.scripts.core.artifact_freshness_runtime import (
+    build_canonical_report_envelope,
+    test_target_fingerprint_issues,
+)
 from ops.scripts.core.policy_runtime import (
     load_policy,
     report_path,
@@ -28,9 +34,14 @@ from ops.scripts.core.source_tree_fingerprint_runtime import (
     release_source_tree_fingerprint,
 )
 from ops.scripts.test.test_execution_command_runtime import (
+    DEFAULT_COLLECT_TIMEOUT_SECONDS,
+    pytest_selection_identity,
+    recorded_collection_fingerprints,
+    recorded_toolchain_fingerprint,
     toolchain_fingerprint as _toolchain_fingerprint,
 )
 from ops.scripts.test.test_execution_derivation_runtime import (
+    collection_manifest_bytes_match,
     collection_manifest_reference_is_current,
     collection_manifest_reference_is_rebindable,
 )
@@ -38,7 +49,6 @@ from ops.scripts.test.test_execution_evidence_runtime import (
     evidence_artifact_consistency as _evidence_artifact_consistency,
     execution_evidence_failures,
     nodeid_outcome_consistency as _nodeid_outcome_consistency,
-    sha256_file,
     sha256_text as _sha256_text,
 )
 from ops.scripts.test.test_execution_selection_runtime import (
@@ -49,21 +59,56 @@ from ops.scripts.test.test_execution_selection_runtime import (
 )
 from ops.scripts.test.test_execution_summary import (
     PRODUCER,
+    execution_environment_and_targets,
 )
 
 
-def load_test_execution_summary(vault: Path, path_value: str | Path) -> dict[str, Any]:
-    path = Path(path_value)
-    if not path.is_absolute():
-        path = vault / path
-    payload = json.loads(path.read_text(encoding="utf-8"))
+def read_summary_snapshot(vault: Path, path_value: str | Path) -> tuple[dict[str, Any], str]:
+    path = vault / path_value
+    raw = path.read_bytes()
+    payload = json.loads(raw.decode("utf-8"))
     schema = load_schema_with_vault_override(vault, TEST_EXECUTION_SUMMARY_SCHEMA_PATH)
     validate_or_raise(
         payload,
         schema,
         context=f"test execution summary shard validation failed for {report_path(vault, path)}",
     )
-    return payload
+    return payload, hashlib.sha256(raw).hexdigest()
+
+
+def load_test_execution_summary(vault: Path, path_value: str | Path) -> dict[str, Any]:
+    return read_summary_snapshot(vault, path_value)[0]
+
+
+@dataclass(frozen=True)
+class AggregateRequest:
+    toolchain: str
+    selection: str
+    collection_fingerprints: dict[str, str]
+    targets: frozenset[tuple[str, str]]
+
+    def checks(self, report: dict[str, Any]) -> dict[str, bool]:
+        # Overlapping shards can legitimately record the same target more than once.
+        recorded = {(item["path"], item["sha256"]) for item in report["test_target_fingerprints"]}
+        return {
+            "test_target_fingerprints": recorded == self.targets,
+            "toolchain_fingerprint": recorded_toolchain_fingerprint(report) == self.toolchain,
+            "collected_nodeids": bool(self.collection_fingerprints) and self.collection_fingerprints == recorded_collection_fingerprints(report),
+            "pytest_selection": report["input_fingerprints"].get("pytest_selection") == self.selection,
+        }
+
+
+def requested_aggregate_inputs(
+    vault: Path, command: list[str], suite: str, *, timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
+) -> AggregateRequest:
+    command = command or [sys.executable, "-m", "pytest"]
+    environment, targets, collection_fingerprints = execution_environment_and_targets(vault, command, timeout_seconds=timeout_seconds)
+    limited_full_suite = suite.strip().lower().replace("_", "-") in FULL_SUITE_SCOPES and (
+        environment["configured_selection"] or not _suite_coverage(suite=suite, command=command)["represents_full_suite"]
+    )
+    toolchain = "unavailable" if limited_full_suite or environment["cache_dependent_selection"] else _toolchain_fingerprint(environment)
+    return AggregateRequest(toolchain, _sha256_text(pytest_selection_identity(command)), collection_fingerprints,
+                            frozenset((item["path"], item["sha256"]) for item in targets))
 
 
 def reusable_aggregate_summary_diagnostics(
@@ -71,7 +116,14 @@ def reusable_aggregate_summary_diagnostics(
     path_value: str | Path,
     *,
     suite: str,
+    expected_toolchain: str | None = None,
+    request: AggregateRequest | None = None,
+    shard_paths: list[str] | None = None,
+    command: list[str] | None = None,
+    timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
+    if request is None:
+        request = requested_aggregate_inputs(vault, command or [], suite, timeout_seconds=timeout_seconds)
     path = Path(path_value)
     if not path.is_absolute():
         path = vault / path
@@ -85,6 +137,7 @@ def reusable_aggregate_summary_diagnostics(
         current_artifact_consistency = aggregate_evidence_artifact_consistency(vault, [existing])
     except (OSError, json.JSONDecodeError, ValueError) as exc:
         diagnostics["reason"] = f"summary_unavailable:{type(exc).__name__}"
+        diagnostics["detail"] = str(exc) if isinstance(exc, ValueError) else "cannot read summary or referenced evidence"
         return diagnostics
 
     current_source_revision = resolve_source_revision(vault).revision
@@ -104,6 +157,7 @@ def reusable_aggregate_summary_diagnostics(
     checks = {
         "artifact_kind": existing.get("artifact_kind") == "test_execution_summary",
         "status": existing.get("status") == "pass",
+        **request.checks(existing),
         "execution_evidence": current_artifact_consistency["status"] != "fail" and not execution_evidence_failures(
             existing.get("pytest_collect_nodeid_digest", {}),
             existing.get("nodeid_outcome_consistency", {}),
@@ -122,6 +176,13 @@ def reusable_aggregate_summary_diagnostics(
             or collection_manifest_current
         ),
     }
+    if shard_paths is not None:
+        # The recursive artifact check above verifies the bytes at every recorded path.
+        # Match the requested inputs as a multiset, retaining duplicate shards.
+        recorded = sorted(vault / shard["path"] for shard in existing.get("shards", []))
+        checks["shard_paths"] = bool(shard_paths) and recorded == sorted(vault / path for path in shard_paths)
+    if expected_toolchain is not None and request.toolchain != expected_toolchain:
+        checks["toolchain_fingerprint"] = False
     if not local_corpus_policy_is_current(vault, existing):
         checks["local_corpus_policy"] = False
     failed = [name for name, passed in checks.items() if not passed]
@@ -131,6 +192,8 @@ def reusable_aggregate_summary_diagnostics(
             set(failed) == {"source_revision", "collection_manifest"}
             and collection_manifest_rebindable
         )
+        if diagnostics["result_reusable"]:
+            diagnostics["shard_paths"] = [shard["path"] for shard in existing.get("shards", [])]
         diagnostics["collection_manifest_rebindable"] = (
             collection_manifest_rebindable
         )
@@ -159,18 +222,6 @@ def aggregate_status(statuses: list[str]) -> str:
     if any(status == "partial-pass" for status in statuses):
         return "partial-pass"
     return "pass"
-
-
-def aggregate_shard_source_tree_status(vault: Path, shards: list[dict[str, Any]]) -> str:
-    current_source_tree_fingerprint = release_source_tree_fingerprint(vault)
-    if not shards:
-        return "fail"
-    if all(
-        str(shard.get("source_tree_fingerprint", "")).strip() == current_source_tree_fingerprint
-        for shard in shards
-    ):
-        return "pass"
-    return "fail"
 
 
 def aggregate_counts(shards: list[dict[str, Any]]) -> dict[str, int]:
@@ -204,6 +255,11 @@ def aggregate_execution_environment(shards: list[dict[str, Any]]) -> dict[str, A
         environments.append(environment)
     if not environments:
         raise ValueError("aggregate report received no shard execution environments")
+    # Selection describes coverage of each shard. All other environment fields
+    # must still agree for the aggregate to describe a single launcher.
+    if any("configured_selection" in env for env in environments):
+        limited = any(env.get("configured_selection") for env in environments)
+        environments = [{**env, "configured_selection": limited} for env in environments]
     first = environments[0]
     if any(environment != first for environment in environments[1:]):
         raise ValueError("aggregate shard execution_environment mismatch")
@@ -218,7 +274,8 @@ def summary_shard_paths(vault: Path, aggregate_from: list[str], aggregate_dir: s
         directory = vault / directory
     if not directory.is_dir():
         return []
-    return sorted(report_path(vault, path) for path in directory.glob("*.json") if path.is_file())
+    return sorted((path.relative_to(vault) if path.is_relative_to(vault) else path).as_posix()
+                  for path in directory.glob("*.json") if path.is_file())
 
 
 def aggregate_deselection_lifecycle(
@@ -396,25 +453,27 @@ def aggregate_evidence_artifact_consistency(
     *,
     ancestors: frozenset[Path] = frozenset(),
 ) -> dict[str, Any]:
-    """Recheck artifacts at the leaf execution that owns their outcome counts."""
+    """Validate the manifests and shard snapshots, then check artifacts against their owning execution."""
     checks: list[dict[str, Any]] = []
     blockers: list[dict[str, Any]] = []
     for shard in shards:
-        if not shard.get("evidence_artifacts"):
-            continue
+        collection = shard.get("pytest_collect_nodeid_digest", {})
+        if not collection_manifest_bytes_match(vault, collection):
+            raise ValueError(f"missing or changed shard collection manifest: {collection['manifest_path']}")
         if shard.get("shards"):
             for index, reference in enumerate(shard["shards"], start=1):
                 path = (vault / reference["path"]).resolve()
                 if path in ancestors:
                     raise ValueError("cyclic test execution summary shard reference")
-                if sha256_file(path) != shard.get("input_fingerprints", {}).get(f"shard_{index}"):
+                leaf, digest = read_summary_snapshot(vault, path)
+                if digest != shard.get("input_fingerprints", {}).get(f"shard_{index}"):
                     raise ValueError("test execution summary shard changed since aggregation")
                 result = aggregate_evidence_artifact_consistency(
-                    vault, [load_test_execution_summary(vault, path)], ancestors=ancestors | {path},
+                    vault, [leaf], ancestors=ancestors | {path},
                 )
                 checks.extend(result["checks"])
                 blockers.extend(result["blockers"])
-        else:
+        elif shard.get("evidence_artifacts"):
             result = _evidence_artifact_consistency(
                 vault, counts=shard.get("counts", {}), evidence_artifacts=shard["evidence_artifacts"],
             )
@@ -446,11 +505,10 @@ def build_aggregate_report(
     policy, resolved_policy_path = load_policy(vault, policy_path)
     runtime_context = context or RuntimeContext.from_policy(policy)
     generated_at = runtime_context.isoformat_z()
-    shards = [load_test_execution_summary(vault, path) for path in shard_paths]
+    snapshots = [read_summary_snapshot(vault, path) for path in shard_paths]
+    shards = [shard for shard, _ in snapshots]
     statuses = [str(shard.get("status", "fail")) for shard in shards]
     status = aggregate_status(statuses) if shards else "fail"
-    if aggregate_shard_source_tree_status(vault, shards) != "pass":
-        status = "fail"
     if any(not local_corpus_policy_is_current(vault, shard) for shard in shards):
         status = "fail"
     counts = aggregate_counts(shards)
@@ -478,6 +536,9 @@ def build_aggregate_report(
     evidence_artifact_consistency = aggregate_evidence_artifact_consistency(vault, shards)
     failures = execution_evidence_failures(collect_nodeid_digest, nodeid_outcome_consistency, evidence_artifact_consistency)
     for shard in shards:
+        failures.extend(test_target_fingerprint_issues(vault, shard))
+        if not recorded_toolchain_fingerprint(shard):
+            failures.append("unverified pytest launcher in shard")
         failures.extend(execution_evidence_failures(
             shard.get("pytest_collect_nodeid_digest", {}), shard.get("nodeid_outcome_consistency", {}),
             shard.get("evidence_artifact_consistency", {}),
@@ -497,7 +558,6 @@ def build_aggregate_report(
             "ops/scripts/test/test_execution_summary.py",
             "ops/scripts/core/command_runtime.py",
         ],
-        file_inputs={f"shard_{index}": path for index, path in enumerate(shard_paths, start=1)},
         text_inputs={
             "summary_mode": "aggregate",
             "suite": suite,
@@ -515,6 +575,17 @@ def build_aggregate_report(
             ),
         },
     )
+    if any(shard.get("source_tree_fingerprint") != envelope["source_tree_fingerprint"] for shard in shards):
+        status = "fail"
+    envelope["input_fingerprints"].update({
+        f"shard_{index}": digest for index, (_, digest) in enumerate(snapshots, start=1)
+    })
+    selections = {shard["input_fingerprints"].get("pytest_selection") for shard in shards}
+    if len(selections) == 1 and (selection := selections.pop()):
+        envelope["input_fingerprints"]["pytest_selection"] = selection
+    collection = recorded_collection_fingerprints(shards[0])
+    if all(recorded_collection_fingerprints(shard) == collection for shard in shards[1:]):
+        envelope["input_fingerprints"].update(collection)
     dependency = merge_local_corpus_policy_dependencies(vault, [envelope, *shards])
     envelope["input_fingerprints"]["local_corpus_policy"] = dependency
     if dependency == UNKNOWN_LOCAL_CORPUS_POLICY:
@@ -540,12 +611,7 @@ def build_aggregate_report(
         "duration_telemetry": duration_telemetry,
         "counts": counts,
         "execution_environment": execution_environment,
-        "test_target_fingerprints": [
-            item
-            for shard in shards
-            for item in shard.get("test_target_fingerprints", [])
-            if isinstance(item, dict)
-        ],
+        "test_target_fingerprints": aggregate_shard_dict_items(shards, "test_target_fingerprints"),
         "deselected_tests": deselected_tests,
         "deselection_lifecycle": deselection_lifecycle,
         "pytest_collect_nodeid_digest": collect_nodeid_digest,

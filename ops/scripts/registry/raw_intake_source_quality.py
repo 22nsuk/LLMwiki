@@ -36,7 +36,8 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         IntakeFile,
         IntakeMatrixError,
         intake_content_inputs,
-        load_intake_matrix as load_matrix,
+        load_intake_matrix,
+        load_intake_matrix_snapshot,
         read_intake_inputs,
     )
     from ops.scripts.registry.raw_markdown_runtime import (
@@ -69,7 +70,8 @@ else:
         IntakeFile,
         IntakeMatrixError,
         intake_content_inputs,
-        load_intake_matrix as load_matrix,
+        load_intake_matrix,
+        load_intake_matrix_snapshot,
         read_intake_inputs,
     )
     from ops.scripts.registry.raw_markdown_runtime import (
@@ -79,6 +81,8 @@ else:
         strip_transport_headers,
     )
 
+
+load_matrix = load_intake_matrix
 
 DEFAULT_MATRIX = (
     "runs/run-20260422-raw-intake-registration-and-promotion/"
@@ -97,15 +101,6 @@ def _resolved_input_path(vault: Path, path: str | Path) -> Path:
     if resolved.is_absolute():
         return resolved
     return (vault / resolved).resolve()
-
-
-def _strip_frontmatter(text: str) -> str:
-    if not text.startswith("---\n"):
-        return text
-    end = text.find("\n---\n", 4)
-    if end == -1:
-        return text
-    return text[end + 5 :]
 
 
 def _is_boilerplate_line(line: str) -> bool:
@@ -128,7 +123,8 @@ def _lead_paragraphs(body: str) -> Iterator[str]:
 
 def extract_clean_lead(text: str, *, min_chars: int = 80, max_chars: int = 700) -> str:
     fallback = ""
-    body, _ = strip_transport_headers(_strip_frontmatter(text))
+    present, metadata, body = split_frontmatter(text, preserve_invalid_header=False)
+    body, _ = strip_transport_headers(body, frontmatter=metadata if present else None)
     for paragraph in _lead_paragraphs(body):
         normalized = re.sub(r"\s+", " ", paragraph).strip()
         if not normalized:
@@ -217,7 +213,7 @@ def _source_quality_for_entry(
     if raw_lead["status"] in {"ok", "empty", "insufficient"} and raw_lead["char_count"] < min_raw_lead_chars:
         issues.append("cleaned_raw_lead_below_min_chars")
     if raw.status == "present" and Path(raw_path).suffix.lower() in {".md", ".markdown", ".txt"}:
-        frontmatter_present, metadata, body = split_frontmatter(raw.text)
+        frontmatter_present, metadata, body = split_frontmatter(raw.text, preserve_invalid_header=False)
         issues.extend(raw_markdown_capture_review_reasons(RawMarkdownDocument(
             path=Path(raw_path), text=raw.text, frontmatter_present=frontmatter_present,
             frontmatter=metadata, body=body,
@@ -272,7 +268,7 @@ def build_report(
     runtime_context = context or RuntimeContext.from_policy(policy)
     generated_at = runtime_context.isoformat_z()
     resolved_matrix_path = _resolved_input_path(vault, matrix_path)
-    matrix = load_matrix(resolved_matrix_path)
+    matrix, matrix_text = load_intake_matrix_snapshot(resolved_matrix_path)
     entries = matrix["matrix"]
     inputs = read_intake_inputs(vault, entries)
     rows = [
@@ -304,8 +300,8 @@ def build_report(
                 "ops/scripts/registry/raw_capture_review_runtime.py",
                 "ops/scripts/registry/raw_markdown_runtime.py",
             ],
-            file_inputs={"matrix": resolved_matrix_path},
             text_inputs={
+                "matrix": matrix_text,
                 **intake_content_inputs(entries, inputs),
                 "min_summary_chars": str(min_summary_chars),
                 "min_key_points": str(min_key_points),

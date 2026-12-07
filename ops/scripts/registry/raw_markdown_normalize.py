@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import datetime as dt
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -15,7 +18,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         RAW_MARKDOWN_NORMALIZATION_REPORT_SCHEMA_PATH,
     )
     from ops.scripts.registry.raw_markdown_runtime import (
-        apply_raw_markdown_normalization,
+        RawMarkdownNormalizationResult,
         iter_raw_markdown_paths,
         normalize_raw_markdown_file,
     )
@@ -28,34 +31,69 @@ else:
     )
 
     from .raw_markdown_runtime import (
-        apply_raw_markdown_normalization,
+        RawMarkdownNormalizationResult,
         iter_raw_markdown_paths,
         normalize_raw_markdown_file,
     )
 
 
-def build_report(
+def _report_value(value: Any) -> Any:
+    """Project typed YAML values into deterministic JSON report values."""
+    if isinstance(value, dt.date):
+        return value.isoformat()
+    if isinstance(value, bytes):
+        return base64.b64encode(value).decode("ascii")
+    if isinstance(value, set):
+        return sorted((_report_value(item) for item in value), key=json.dumps)
+    if isinstance(value, (list, tuple)):
+        return [_report_value(item) for item in value]
+    if isinstance(value, dict):
+        projected = {}
+        for key, item in value.items():
+            name = _report_value(key)
+            # JSON object names are strings, including numeric, boolean and null keys.
+            if not isinstance(name, str):
+                name = json.dumps(name)
+            if name in projected:
+                raise ValueError(f"duplicate JSON key in YAML metadata: {name!r}")
+            projected[name] = _report_value(item)
+        return projected
+    return value
+
+
+def _normalize_with_report(
     vault: Path,
     target_path: Path,
     *,
     write: bool,
     policy_path: str | None = None,
     context: RuntimeContext | None = None,
-) -> dict:
+) -> tuple[dict, str]:
     policy, resolved_policy_path = load_policy(vault, policy_path)
     runtime_context = context or RuntimeContext.from_policy(policy)
     results = []
+    pending_writes: list[tuple[Path, RawMarkdownNormalizationResult]] = []
+    # Several directory entries can name the same writable file. Keep the
+    # snapshot and proposed content for each inode until planning is complete.
+    file_plans: dict[tuple[int, int], tuple[Path, tuple[str, str]]] = {}
     changed_count = 0
     manual_review_count = 0
 
     for path in iter_raw_markdown_paths(target_path):
-        result = (
-            apply_raw_markdown_normalization(vault, path)
-            if write
-            else normalize_raw_markdown_file(vault, path)
-        )
-        if result.changed:
-            changed_count += 1
+        result = normalize_raw_markdown_file(vault, path)
+        stat = path.stat()
+        identity = (stat.st_dev, stat.st_ino)
+        hashes = (result.pre_sha256, result.post_sha256)
+        if identity in file_plans:
+            first_path, first_hashes = file_plans[identity]
+            if first_hashes != hashes:
+                raise ValueError(f"conflicting normalization for {first_path} and {path}")
+        else:
+            file_plans[identity] = path, hashes
+            if result.changed:
+                changed_count += 1
+                if write:
+                    pending_writes.append((path, result))
         if result.manual_review_required:
             manual_review_count += 1
         results.append(
@@ -65,7 +103,7 @@ def build_report(
                 "frontmatter_present_before": result.frontmatter_present_before,
                 "pre_sha256": result.pre_sha256,
                 "post_sha256": result.post_sha256,
-                "metadata": result.metadata,
+                "metadata": _report_value(result.metadata),
                 "removed_noise_classes": result.removed_noise_classes,
                 "manual_review_required": result.manual_review_required,
                 "manual_review_reasons": result.manual_review_reasons,
@@ -73,7 +111,7 @@ def build_report(
         )
 
     mode = "write" if write else "report-only"
-    return {
+    report = {
         "$schema": RAW_MARKDOWN_NORMALIZATION_REPORT_SCHEMA_PATH,
         "vault": report_path(vault, vault),
         "generated_at": runtime_context.isoformat_z(),
@@ -90,6 +128,20 @@ def build_report(
         },
         "results": results,
     }
+    text = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
+    # The atomic text writer encodes as UTF-8. Reject lone surrogates before
+    # committing any source in the batch.
+    text.encode("utf-8")
+    for path, result in pending_writes:
+        result.write_if_changed(path)
+    return report, text
+
+
+def build_report(
+    vault: Path, target_path: Path, *, write: bool, policy_path: str | None = None, context: RuntimeContext | None = None,
+) -> dict:
+    report, _ = _normalize_with_report(vault, target_path, write=write, policy_path=policy_path, context=context)
+    return report
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -103,8 +155,7 @@ def main(argv: list[str] | None = None) -> None:
 
     vault = Path(args.vault)
     target_path = resolve_output_path(vault, args.path, default_relative_path="raw")
-    report = build_report(vault, target_path, write=args.write, policy_path=args.policy)
-    text = json.dumps(report, ensure_ascii=False, indent=2)
+    _, text = _normalize_with_report(vault, target_path, write=args.write, policy_path=args.policy)
     if args.report_out:
         destination = resolve_output_path(vault, args.report_out)
         write_output_text(destination, text)

@@ -23,10 +23,15 @@ from ops.scripts.core.source_revision_runtime import resolve_source_revision
 from ops.scripts.core.source_tree_fingerprint_runtime import (
     release_source_tree_fingerprint,
 )
+from ops.scripts.test.test_execution_command_runtime import (
+    recorded_toolchain_fingerprint,
+)
 from ops.scripts.test.test_execution_derivation_runtime import (
     OUTCOME_LABELS,
     parse_junit_testcases,
+    summary_junit_prefix,
     validate_collection_manifest_payload,
+    validate_summary_collection_digest,
 )
 from ops.scripts.test.trusted_ci_evidence_runtime import (
     BUNDLE_MANIFEST_MEMBER,
@@ -218,8 +223,11 @@ def _collection_check(
     summary: dict[str, Any],
     collection: dict[str, Any],
 ) -> dict[str, str]:
-    digest = summary["pytest_collect_nodeid_digest"]
     collection_file_sha = sha256_bytes(members[COLLECTION_MEMBER])
+    try:
+        validate_summary_collection_digest(summary, collection, collection_file_sha)
+    except ValueError as exc:
+        return _check("collection", False, str(exc))
     valid = (
         not validate_collection_manifest_payload(collection)
         and manifest["collection"]
@@ -228,13 +236,6 @@ def _collection_check(
             "manifest_sha256": collection_file_sha,
             "count": collection["nodeid_count"],
         }
-        and digest.get("sha256") == collection["nodeids_sha256"]
-        and digest.get("nodeid_count") == collection["nodeid_count"]
-        and digest.get("manifest_sha256") == collection_file_sha
-        and digest.get("manifest_nodeids_sha256") == collection["nodeids_sha256"]
-        and digest.get("source_revision") == collection["source_revision"]
-        and digest.get("source_tree_fingerprint")
-        == collection["source_tree_fingerprint"]
     )
     return _check(
         "collection",
@@ -315,7 +316,9 @@ def _junit_check(
     junit_sha = sha256_bytes(members[JUNIT_MEMBER])
     junit_count = junit_test_count(members[JUNIT_MEMBER])
     junit = parse_junit_testcases(
-        members[JUNIT_MEMBER], expected_nodeids=collection["nodeids"]
+        members[JUNIT_MEMBER], expected_nodeids=collection["nodeids"],
+        junit_prefix=summary_junit_prefix(summary),
+        legacy_bracket_paths=summary["execution_environment"].get("junit_legacy_bracket_paths", False),
     )
     summary_counts = summary.get("counts", {})
     outcome_counts_match = all(
@@ -365,7 +368,9 @@ def _contract_checks(
         == semantic_digest(manifest["semantic_command"])
     )
     environment_ok = (
-        manifest["toolchain_fingerprint"] == summary["toolchain_fingerprint"]
+        manifest["toolchain_fingerprint"]
+        == recorded_toolchain_fingerprint(summary)
+        == collection.get("toolchain_fingerprint")
         and manifest["execution_environment"] == summary["execution_environment"]
         and _environment_matches(
             summary["execution_environment"], contract["environment"]
