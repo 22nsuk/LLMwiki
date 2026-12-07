@@ -22,6 +22,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         RawMarkdownNormalizationResult,
         iter_raw_markdown_paths,
         normalize_raw_markdown_file,
+        require_raw_recovery_clear,
         write_raw_markdown_updates,
     )
 else:
@@ -37,6 +38,7 @@ else:
         RawMarkdownNormalizationResult,
         iter_raw_markdown_paths,
         normalize_raw_markdown_file,
+        require_raw_recovery_clear,
         write_raw_markdown_updates,
     )
 
@@ -76,6 +78,11 @@ def _normalize_with_report(
 ) -> tuple[dict, str]:
     policy, resolved_policy_path = load_policy(vault, policy_path)
     runtime_context = context or RuntimeContext.from_policy(policy)
+    if report_destination is not None and any(
+        part.startswith(".") and part.endswith(RAW_NORMALIZATION_BACKUP_SUFFIX)
+        for part in report_destination.resolve().parts
+    ):
+        raise ValueError("normalization report cannot use a reserved recovery directory")
     results = []
     pending_writes: list[tuple[Path, RawMarkdownNormalizationResult]] = []
     # Several directory entries can name the same writable file. Keep the
@@ -85,6 +92,8 @@ def _normalize_with_report(
     manual_review_count = 0
 
     for path in iter_raw_markdown_paths(target_path):
+        if write:
+            require_raw_recovery_clear(path)
         result = normalize_raw_markdown_file(vault, path)
         identity = result.source_identity
         hashes = (result.pre_sha256, result.post_sha256)
@@ -118,11 +127,6 @@ def _normalize_with_report(
     # Check inode identity as well as ordinary paths, including aliases,
     # before any of the planned source writes or the report write.
     if report_destination is not None:
-        if any(
-            part.startswith(".") and part.endswith(RAW_NORMALIZATION_BACKUP_SUFFIX)
-            for part in report_destination.resolve().parts
-        ):
-            raise ValueError("normalization report cannot use a reserved recovery directory")
         try:
             destination_stat = report_destination.stat()
         except FileNotFoundError:

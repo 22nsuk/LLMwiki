@@ -608,48 +608,75 @@ Body text.
             self.assertFalse(list(vault.glob(".*.raw-normalize-backup")))
 
     def test_batch_write_failure_rolls_back_and_retains_conflicting_source_backup(self) -> None:
+        for conflict in (False, True):
+            with self.subTest(conflict=conflict):
+                self._assert_batch_write_failure(conflict=conflict)
+
+    def _assert_batch_write_failure(self, *, conflict: bool) -> None:
         from tests.minimal_vault_runtime import seed_minimal_vault
 
-        for conflict in (False, True):
-            with self.subTest(conflict=conflict), tempfile.TemporaryDirectory() as temp_dir:
-                vault = Path(temp_dir)
-                seed_minimal_vault(vault)
-                raw = vault / "raw"
-                raw.mkdir(exist_ok=True)
-                first, second = raw / "a.md", raw / "b.md"
-                first.write_bytes(b"# First\r\n")
-                second.write_bytes(b"# Second\r\n")
-                report = vault / "report.json"
-                report.write_bytes(b"{}")
-                second_plan = normalize_raw_markdown_file(vault, second)
-                writer = raw_markdown_runtime._write_source_bytes
-                first_backup = raw / ".a.md.raw-normalize-backup" / "original.bak"
-                second_backup = raw / ".b.md.raw-normalize-backup" / "original.bak"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            raw = vault / "raw"
+            raw.mkdir(exist_ok=True)
+            first, second = raw / "a.md", raw / "b.md"
+            first.write_bytes(b"# First\r\n")
+            second.write_bytes(b"# Second\r\n")
+            report = vault / "report.json"
+            report.write_bytes(b"{}")
+            second_plan = normalize_raw_markdown_file(vault, second)
+            writer = raw_markdown_runtime._write_source_bytes
+            first_backup = raw / ".a.md.raw-normalize-backup" / "original.bak"
+            second_backup = raw / ".b.md.raw-normalize-backup" / "original.bak"
 
-                def fail_second_write(handle: BinaryIO, content: bytes) -> None:
-                    self.assertEqual(first_backup.read_bytes(), b"# First\r\n")
-                    self.assertEqual(second_backup.read_bytes(), b"# Second\r\n")
-                    if content == second_plan.text.encode("utf-8"):
-                        if conflict:
-                            first.write_bytes(b"# Newer edit\n")
-                        handle.seek(0)
-                        handle.write(b"partial")
-                        handle.truncate()
-                        raise OSError("injected second write failure")
-                    writer(handle, content)
+            def fail_second_write(handle: BinaryIO, content: bytes) -> None:
+                self.assertEqual(first_backup.read_bytes(), b"# First\r\n")
+                self.assertEqual(second_backup.read_bytes(), b"# Second\r\n")
+                if content == second_plan.text.encode("utf-8"):
+                    if conflict:
+                        first.write_bytes(b"# Newer edit\n")
+                    handle.seek(0)
+                    handle.write(b"partial")
+                    handle.truncate()
+                    raise OSError("injected second write failure")
+                writer(handle, content)
 
-                with patch.object(raw_markdown_runtime, "_write_source_bytes", side_effect=fail_second_write):
-                    with self.assertRaisesRegex(OSError, "rollback/cleanup issues" if conflict else "injected second write failure"):
-                        main(["--vault", str(vault), "--write", "--report-out", "report.json"])
-                self.assertEqual(second.read_bytes(), b"# Second\r\n")
-                self.assertFalse(second_backup.parent.exists())
-                self.assertEqual(report.read_bytes(), b"{}")
-                if conflict:
-                    self.assertEqual(first.read_bytes(), b"# Newer edit\n")
-                    self.assertEqual(first_backup.read_bytes(), b"# First\r\n")
-                else:
-                    self.assertEqual(first.read_bytes(), b"# First\r\n")
-                    self.assertFalse(first_backup.parent.exists())
+            with patch.object(raw_markdown_runtime, "_write_source_bytes", side_effect=fail_second_write):
+                with self.assertRaisesRegex(OSError, "rollback/cleanup issues" if conflict else "injected second write failure"):
+                    main(["--vault", str(vault), "--write", "--report-out", "report.json"])
+            self.assertEqual(second.read_bytes(), b"# Second\r\n")
+            self.assertFalse(second_backup.parent.exists())
+            self.assertEqual(report.read_bytes(), b"{}")
+            if conflict:
+                self.assertEqual(first.read_bytes(), b"# Newer edit\n")
+                self.assertEqual(first_backup.read_bytes(), b"# First\r\n")
+            else:
+                self.assertEqual(first.read_bytes(), b"# First\r\n")
+                self.assertFalse(first_backup.parent.exists())
+
+    def test_batch_with_existing_recovery_dir_rejects_even_unchanged_source(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            raw = vault / "raw"
+            raw.mkdir(exist_ok=True)
+            first, second = raw / "a.md", raw / "b.md"
+            first.write_bytes(b"# First\n")
+            second.write_bytes(b"# Second\n")
+            apply_raw_markdown_normalization(vault, second)
+            unchanged = second.read_bytes()
+            backup = raw / ".b.md.raw-normalize-backup" / "original.bak"
+            backup.parent.mkdir()
+            backup.write_bytes(b"# Saved original\n")
+            with self.assertRaisesRegex(FileExistsError, "recovery directory already exists"):
+                main(["--vault", str(vault), "--write", "--report-out", "report.json"])
+            self.assertEqual(first.read_bytes(), b"# First\n")
+            self.assertEqual(second.read_bytes(), unchanged)
+            self.assertEqual(backup.read_bytes(), b"# Saved original\n")
+            self.assertFalse((vault / "report.json").exists())
 
     def test_report_cannot_overwrite_recovery_data(self) -> None:
         from tests.minimal_vault_runtime import seed_minimal_vault

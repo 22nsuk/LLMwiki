@@ -445,9 +445,9 @@ stages the exact original bytes in a sibling recovery directory named
 `.<filename>.raw-normalize-backup`. The backup is flushed before it is named
 `original.bak`; `original.pending` denotes incomplete staging. POSIX directory
 entries are also synced before mutation. The source is rechecked on the same
-open file handle immediately before writing. Writes retain inode identity,
-permissions and link relationships rather than replacing the path with a new
-inode. The containing directory must be writable to create recovery data.
+open file handle immediately before writing. Writes retain inode identity
+and link relationships, without replacing the file or changing its access mode
+explicitly. The containing directory must be writable to create recovery data.
 
 On a handled write failure, the current source is restored through the open
 file handle; earlier completed writes are rolled back in reverse order, only
@@ -459,7 +459,8 @@ writer lock, or a crash-atomic transaction. Abrupt process termination or a
 filesystem failure can leave some sources changed and recovery copies present;
 Windows has no portable directory sync guarantee here.
 
-An existing recovery directory stops another write through that source path.
+An existing recovery directory stops write mode through that source path,
+even when the current source would not need normalization.
 After an interruption, inspect the affected paths (including link aliases) and
 recovery directories before retrying. Compare `original.bak` with the source and
 recover the intended original bytes into the same inode if needed. Do not use

@@ -179,16 +179,26 @@ class _PreparedRawWrite:
     path: Path
     result: RawMarkdownNormalizationResult
     backup: Path
-    committed: bool = False
+    write_started: bool = False
     retain_backup: bool = False
+
+
+def _raw_recovery_directory(path: Path) -> Path:
+    resolved = path.resolve(strict=True)
+    return resolved.with_name(f".{resolved.name}{RAW_NORMALIZATION_BACKUP_SUFFIX}")
+
+
+def require_raw_recovery_clear(path: Path) -> None:
+    directory = _raw_recovery_directory(path)
+    if directory.exists() or directory.is_symlink():
+        raise FileExistsError(f"raw normalization recovery directory already exists: {directory}")
 
 
 def _prepare_raw_write(path: Path, result: RawMarkdownNormalizationResult) -> _PreparedRawWrite:
     # Opening read/write without truncation also checks source write access.
     with path.open("r+b", buffering=0) as handle:
         original = _verified_source_bytes(handle, path, result, result.pre_sha256)
-    resolved = path.resolve(strict=True)
-    directory = resolved.with_name(f".{resolved.name}{RAW_NORMALIZATION_BACKUP_SUFFIX}")
+    directory = _raw_recovery_directory(path)
     # Exclusive creation protects recovery data from a previous interruption.
     directory.mkdir(mode=0o700)
     pending, backup = directory / "original.pending", directory / "original.bak"
@@ -222,6 +232,9 @@ def _apply_raw_write(update: _PreparedRawWrite) -> None:
     with path.open("r+b", buffering=0) as handle:
         _verified_source_bytes(handle, path, result, result.pre_sha256)
         original = _backup_bytes(update)
+        # Record possible mutation before entering the write. An interrupt
+        # between the write and its verification must not discard recovery.
+        update.write_started = True
         try:
             _write_source_bytes(handle, content)
         except (OSError, ValueError, KeyboardInterrupt) as exc:
@@ -236,8 +249,8 @@ def _apply_raw_write(update: _PreparedRawWrite) -> None:
                     f"raw normalization write failed: {exc}; restore failed: {restore_exc}; "
                     f"recovery backup retained: {update.backup}"
                 ) from exc
+            update.write_started = False
             raise
-        update.committed = True
         _verified_source_bytes(handle, path, result, result.post_sha256)
 
 
@@ -266,6 +279,8 @@ def write_raw_markdown_updates(updates: Sequence[tuple[Path, RawMarkdownNormaliz
     """Recoverable same-inode writes; callers must exclude concurrent editors."""
     prepared: list[_PreparedRawWrite] = []
     try:
+        for path, _ in updates:
+            require_raw_recovery_clear(path)
         for path, result in updates:
             if result.changed:
                 prepared.append(_prepare_raw_write(path, result))
@@ -274,7 +289,7 @@ def write_raw_markdown_updates(updates: Sequence[tuple[Path, RawMarkdownNormaliz
     except (OSError, ValueError, KeyboardInterrupt) as exc:
         errors = []
         for update in reversed(prepared):
-            if update.committed:
+            if update.write_started and not update.retain_backup:
                 try:
                     _restore_raw_write(update)
                 except (OSError, ValueError, KeyboardInterrupt) as restore_exc:
