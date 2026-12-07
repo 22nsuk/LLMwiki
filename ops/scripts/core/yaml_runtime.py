@@ -84,13 +84,39 @@ WikiDumper.add_representer(_TaggedPairs, _dump_pairs)
 
 
 class YamlKeyCollision(ValueError):
-    """Distinct YAML key types that Python would collapse into one entry."""
+    """YAML mapping entries that would be lost during a rewrite."""
 
 
 class _RoundTripLoader(WikiLoader):
+    def __init__(self, stream: str) -> None:
+        super().__init__(stream)
+        self._checked_mappings: set[yaml.MappingNode] = set()
+
     def flatten_mapping(self, node: yaml.MappingNode) -> None:
-        # PyYAML flattens merge aliases before constructing the mapping. An
-        # override of the same typed key is valid; e.g. true and 1 are distinct.
+        # Check explicit entries before PyYAML flattens merge aliases. A
+        # mapping may be visited again through an alias after it was flattened.
+        # Do not mistake inherited entries and valid overrides for duplicates.
+        if node not in self._checked_mappings:
+            self._checked_mappings.add(node)
+            seen: set[tuple[str, Any]] = set()
+            for key_node, _ in node.value:
+                if not isinstance(key_node, yaml.ScalarNode):
+                    continue
+                tag = key_node.tag
+                identity: tuple[str, Any]
+                if tag == "tag:yaml.org,2002:merge":
+                    identity = (tag, None)
+                elif tag == "tag:yaml.org,2002:value":
+                    # SafeLoader treats the special '=' key as a string.
+                    identity = ("tag:yaml.org,2002:str", key_node.value)
+                else:
+                    identity = (tag, self.construct_object(key_node))
+                if identity in seen:
+                    raise YamlKeyCollision(f"duplicate YAML keys at line {key_node.start_mark.line + 1}")
+                seen.add(identity)
+
+        # Same-typed merge overrides are valid, but Python equality must not
+        # collapse distinct YAML types (for example true and 1).
         super().flatten_mapping(node)
         tags: dict[Any, str] = {}
         for key_node, _ in node.value:

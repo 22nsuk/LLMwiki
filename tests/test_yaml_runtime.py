@@ -8,6 +8,7 @@ import yaml
 
 from ops.scripts.core.yaml_runtime import (
     WikiLoader,
+    YamlKeyCollision,
     dump_simple_yaml,
     parse_simple_yaml,
 )
@@ -48,6 +49,47 @@ class YamlRuntimeTest(unittest.TestCase):
     def test_rewrite_keeps_typed_keys_and_same_key_merge_overrides(self) -> None:
         text = "base: &base {true: old}\nextra: {<<: *base, true: new, 'true': text}\n"
         self.assertEqual(parse_simple_yaml(text, for_rewrite=True)["extra"], {True: "new", "true": "text"})
+
+    def test_rewrite_rejects_duplicate_explicit_mapping_keys(self) -> None:
+        cases = (
+            "title: first\ntitle: second\n",
+            "extra: {name: first, name: second}",
+            "extra: {1: first, 0x1: second}",
+            "extra: {yes: first, true: second}",
+            "extra: {<<: {name: first, name: second}}",
+            "extra: {<<: {name: first}, <<: {name: second}}",
+            "key: &key duplicate\nextra: {*key : first, duplicate: second}",
+            'extra: {=: first, "=": second}',
+            "extra: !!set {blue, blue}",
+            "extra: {.nan: first, .NaN: second}",
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                # The tolerant read interface remains compatible.
+                self.assertIsInstance(parse_simple_yaml(text), dict)
+                with self.assertRaisesRegex(YamlKeyCollision, "duplicate YAML keys"):
+                    parse_simple_yaml(text, for_rewrite=True)
+
+    def test_rewrite_preserves_merge_precedence_and_reused_aliases(self) -> None:
+        text = (
+            "base: &base {name: base}\n"
+            "middle: &middle {<<: *base, name: middle}\n"
+            "first: {<<: *middle, name: first}\n"
+            "second: {<<: [*middle, *base], name: second}\n"
+            "third: {<<: [*middle, *base]}\n"
+            "roles: !!pairs [{role: author}, {role: editor}]\n"
+        )
+        expected = {
+            "base": {"name": "base"},
+            "middle": {"name": "middle"},
+            "first": {"name": "first"},
+            "second": {"name": "second"},
+            "third": {"name": "middle"},
+            "roles": [("role", "author"), ("role", "editor")],
+        }
+        parsed = parse_simple_yaml(text, for_rewrite=True)
+        self.assertEqual(parsed, expected)
+        self.assertEqual(parse_simple_yaml(dump_simple_yaml(parsed), for_rewrite=True), expected)
 
     def test_unquoted_date_like_scalar_stays_string(self) -> None:
         data = parse_simple_yaml("created: 2026-04-13\n")
