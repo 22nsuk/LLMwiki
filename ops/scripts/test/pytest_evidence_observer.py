@@ -734,9 +734,10 @@ def _test_function_binding(
     # Hypothesis publishes the user test separately from its generated runner.
     # Fingerprint the actual selected definition and its captures.
     if getattr(definition, "is_hypothesis_test", False):
-        definition = getattr(getattr(definition, "hypothesis", None), "inner_test", None)
-        if not isinstance(definition, FunctionType):
+        inner_test = getattr(getattr(definition, "hypothesis", None), "inner_test", None)
+        if not isinstance(inner_test, FunctionType):
             raise ValueError("opaque Hypothesis test definition")
+        definition = inner_test
     code = definition.__code__
     path = Path(code.co_filename)
     if not path.is_absolute():
