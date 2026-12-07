@@ -243,6 +243,37 @@ are output options: their paths do not restrict collection, become test-target
 fingerprints, or supply a focused selector for the pytest entrypoint guard.
 The wrapped execution keeps the requested JUnit output; collect-only omits it.
 
+### Managed execution and evidence eligibility
+
+For release evidence and its reuse, use a trusted, managed environment: a
+clean `make dev-install` environment or the CI locked dev installation,
+using the requested Python/pytest launcher and its workers. The source tree
+binds `uv.lock` and dependency inputs. The launcher and collection observations
+below bind the observed runtime and selected tests; they do not attest every
+installed non-plugin dependency, native library, external service, or arbitrary
+environment variable read by test code. The supported-version
+`toolchain_contract` is not proof of lock replay or installation integrity.
+Bootstrap preflight checks dependency availability, not equality of all
+installed package bytes to the lock.
+
+Keep the locked installation and test-relevant external inputs unchanged
+between execution and reuse. If packages, import origins, or other
+outcome-relevant inputs outside the observed contract have changed or their
+state is unknown, recreate the managed environment from the lock and run the
+affected tests afresh. Do not use an unchanged lock or a passing fingerprint
+check alone to certify a modified or unmanaged environment.
+
+A test result may report its actual status and counts even when its recorded
+toolchain is unavailable or not verifiable. Such a diagnostic result, including
+a readable historical report, does not authorize release or reuse. Release
+closeout requires both canonical test summaries to have an eligible recorded
+toolchain: supported versions, an eligible version contract, and a nonempty,
+non-`unavailable` fingerprint that recomputes from the saved environment under
+the current fingerprint format. This is a persisted-evidence check, not a live
+probe. Current reuse and revision rebind additionally require matching the
+requested launcher, collection, source and relevant sidecars as described below.
+See [Release Workflow](release.md) for the authority boundary.
+
 Collection and execution use the selected pytest launcher, including Python
 interpreter options such as `-O`. Summaries and collection manifests bind the
 Python and pytest versions, interpreter options, effective Python optimization

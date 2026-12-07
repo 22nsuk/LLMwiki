@@ -643,6 +643,26 @@ def recorded_toolchain_fingerprint(summary: dict[str, Any]) -> str:
     return stored
 
 
+def recorded_release_toolchain_is_eligible(summary: dict[str, Any]) -> bool:
+    """Validate the persisted toolchain evidence, not the current installation."""
+    if not recorded_toolchain_fingerprint(summary):
+        return False
+    environment = summary["execution_environment"]
+    contract = environment.get("toolchain_contract")
+    if not isinstance(contract, dict):
+        return False
+    return (
+        contract.get("status") == "pass"
+        and contract.get("release_evidence_effect") == "eligible"
+        and contract.get("python_supported") is True
+        and contract.get("pytest_supported") is True
+        and _toolchain_contract(
+            str(environment.get("python_version", "")).strip(),
+            str(environment.get("pytest_version", "")).strip(),
+        )["status"] == "pass"
+    )
+
+
 def parse_pytest_counts(*streams: str) -> dict[str, int]:
     counts = {
         "passed": 0,
