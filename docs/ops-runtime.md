@@ -430,12 +430,45 @@ and sets as sorted arrays. If distinct YAML keys compare equal in Python (such a
 normalization reports an error. Write mode checks that the complete report is valid UTF-8 JSON before editing any source.
 Non-finite numeric values and unpaired Unicode surrogates cause this check to fail.
 Preview and write mode hash the original file bytes and the proposed output bytes.
-Unchanged files retain their line endings and hash. Before writing a changed file,
-the normalizer rechecks the original byte hash, including any change in line endings.
-When symbolic links or hard links name the same file, `changed_count` counts the
-file once and write mode edits it once. If the paths imply different content
-(for example, different filename-derived titles), the batch fails before writing.
-Body-only cleanup preserves the original frontmatter.
+Unchanged files retain their line endings and hash. Write plans bind the source
+file identity and byte hash, including line endings. A same-content replacement
+of the original file also invalidates a plan. When symbolic links or hard links
+name the same file, `changed_count` counts the file once and write mode edits it
+once. If the paths imply different content (for example, different filename-derived
+titles), the batch fails before writing. Body-only cleanup preserves the original
+frontmatter.
+
+Run normalization writes with exclusive access to the affected sources and
+their containing directories. Before changing any source, write mode opens
+each changed source without truncation, checks its identity and bytes, and
+stages the exact original bytes in a sibling recovery directory named
+`.<filename>.raw-normalize-backup`. The backup is flushed before it is named
+`original.bak`; `original.pending` denotes incomplete staging. POSIX directory
+entries are also synced before mutation. The source is rechecked on the same
+open file handle immediately before writing. Writes retain inode identity,
+permissions and link relationships rather than replacing the path with a new
+inode. The containing directory must be writable to create recovery data.
+
+On a handled write failure, the current source is restored through the open
+file handle; earlier completed writes are rolled back in reverse order, only
+if their identity and written bytes still match. Failed recovery or an
+intervening edit retains the backup and fails the operation. Successful source
+writes or successful rollbacks remove their recovery directories. This is
+recoverable in-place writing, not atomic visibility to readers, a concurrent
+writer lock, or a crash-atomic transaction. Abrupt process termination or a
+filesystem failure can leave some sources changed and recovery copies present;
+Windows has no portable directory sync guarantee here.
+
+An existing recovery directory stops another write through that source path.
+After an interruption, inspect the affected paths (including link aliases) and
+recovery directories before retrying. Compare `original.bak` with the source and
+recover the intended original bytes into the same inode if needed. Do not use
+`original.pending` as a complete backup or blindly replace a newer edit.
+Remove recovery directories only after deciding whether their originals are
+still needed. Keep these private copies out of exported artifacts. Report
+destinations cannot name a selected source or the reserved recovery directory.
+The JSON report is published separately after successful source writes; report
+publication failure does not undo committed sources.
 
 Both report producers bind the complete raw and source-page file sets in
 `input_fingerprints.raw_files` and `input_fingerprints.source_pages`. Each digest

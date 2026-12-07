@@ -18,9 +18,11 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         RAW_MARKDOWN_NORMALIZATION_REPORT_SCHEMA_PATH,
     )
     from ops.scripts.registry.raw_markdown_runtime import (
+        RAW_NORMALIZATION_BACKUP_SUFFIX,
         RawMarkdownNormalizationResult,
         iter_raw_markdown_paths,
         normalize_raw_markdown_file,
+        write_raw_markdown_updates,
     )
 else:
     from ops.scripts.core.output_runtime import resolve_output_path, write_output_text
@@ -31,9 +33,11 @@ else:
     )
 
     from .raw_markdown_runtime import (
+        RAW_NORMALIZATION_BACKUP_SUFFIX,
         RawMarkdownNormalizationResult,
         iter_raw_markdown_paths,
         normalize_raw_markdown_file,
+        write_raw_markdown_updates,
     )
 
 
@@ -82,8 +86,7 @@ def _normalize_with_report(
 
     for path in iter_raw_markdown_paths(target_path):
         result = normalize_raw_markdown_file(vault, path)
-        stat = path.stat()
-        identity = (stat.st_dev, stat.st_ino)
+        identity = result.source_identity
         hashes = (result.pre_sha256, result.post_sha256)
         if identity in file_plans:
             first_path, first_hashes = file_plans[identity]
@@ -115,6 +118,11 @@ def _normalize_with_report(
     # Check inode identity as well as ordinary paths, including aliases,
     # before any of the planned source writes or the report write.
     if report_destination is not None:
+        if any(
+            part.startswith(".") and part.endswith(RAW_NORMALIZATION_BACKUP_SUFFIX)
+            for part in report_destination.resolve().parts
+        ):
+            raise ValueError("normalization report cannot use a reserved recovery directory")
         try:
             destination_stat = report_destination.stat()
         except FileNotFoundError:
@@ -149,8 +157,7 @@ def _normalize_with_report(
     # The atomic text writer encodes as UTF-8. Reject lone surrogates before
     # committing any source in the batch.
     text.encode("utf-8")
-    for path, result in pending_writes:
-        result.write_if_changed(path)
+    write_raw_markdown_updates(pending_writes)
     return report, text
 
 
