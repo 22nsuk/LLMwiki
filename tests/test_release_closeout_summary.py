@@ -34,6 +34,7 @@ from ops.scripts.release.release_closeout_summary import (
     source_specs_for_profile,
     write_report,
 )
+from ops.scripts.test.test_execution_command_runtime import toolchain_fingerprint
 from tests.minimal_vault_runtime import seed_minimal_vault
 
 pytestmark = [pytest.mark.public, pytest.mark.report_contract]
@@ -164,6 +165,27 @@ def test_property_4_release_owned_only_attention_is_advisory(
     assert gate["blocking"] is False
 
 
+def _test_toolchain_evidence() -> dict[str, Any]:
+    environment = {
+        "python_version": "3.12.0",
+        "pytest_version": "8.4.0",
+        "python_optimize": 0,
+        "python_options_sha256": "a" * 64,
+        "pytest_options_sha256": "b" * 64,
+        "plugin_autoload_policy": {"autoload_disabled": True},
+        "toolchain_contract": {
+            "status": "pass",
+            "release_evidence_effect": "eligible",
+            "python_supported": True,
+            "pytest_supported": True,
+        },
+    }
+    return {
+        "execution_environment": environment,
+        "toolchain_fingerprint": toolchain_fingerprint(environment),
+    }
+
+
 class ReleaseCloseoutSummaryTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -222,6 +244,7 @@ class ReleaseCloseoutSummaryTests(unittest.TestCase):
                 "path": report_path(self.vault, resolved_policy_path),
                 "version": policy.get("version"),
             },
+            **(_test_toolchain_evidence() if spec.artifact_kind == "test_execution_summary" else {}),
             **payload,
         }
         path = self.vault / spec.path
@@ -442,14 +465,6 @@ class ReleaseCloseoutSummaryTests(unittest.TestCase):
                     },
                     "delta": 0,
                     "reason": "collected nodeid count matches pytest outcomes",
-                },
-                "execution_environment": {
-                    "toolchain_contract": {
-                        "status": "pass",
-                        "release_evidence_effect": "eligible",
-                        "python_supported": True,
-                        "pytest_supported": True,
-                    },
                 },
             },
         )
@@ -738,14 +753,6 @@ class ReleaseCloseoutSummaryTests(unittest.TestCase):
                     "delta": 1,
                     "reason": "fixture mismatch",
                 },
-                "execution_environment": {
-                    "toolchain_contract": {
-                        "status": "pass",
-                        "release_evidence_effect": "eligible",
-                        "python_supported": True,
-                        "pytest_supported": True,
-                    },
-                },
             },
         )
 
@@ -767,6 +774,74 @@ class ReleaseCloseoutSummaryTests(unittest.TestCase):
         self.assertIn("live_make_check_not_pass", blocker_codes)
         self.assertIn("live_make_check_nodeid_outcome_mismatch", blocker_codes)
         self.assertEqual(validate_with_schema(report, load_schema(REPORT_SCHEMA_PATH)), [])
+
+    def test_unverified_test_toolchain_blocks_release_authority(self) -> None:
+        for name in ("test_summary", "live_make_check"):
+            for defect in ("missing", "unavailable", "mismatch", "legacy", "unsupported_python", "unsupported_pytest", "contract"):
+                with self.subTest(source=name, defect=defect):
+                    self._write_happy_sources()
+                    path = self.vault / self._source_spec(name).path
+                    payload = json.loads(path.read_text(encoding="utf-8"))
+                    environment = payload["execution_environment"]
+                    if defect == "missing":
+                        del payload["toolchain_fingerprint"]
+                    elif defect == "unavailable":
+                        payload["toolchain_fingerprint"] = "unavailable"
+                    elif defect == "mismatch":
+                        environment["python_optimize"] = 1
+                    elif defect == "legacy":
+                        del environment["pytest_options_sha256"]
+                    elif defect == "contract":
+                        environment["toolchain_contract"]["release_evidence_effect"] = "blocked_unsupported_toolchain"
+                    else:
+                        if defect == "unsupported_python":
+                            environment["python_version"] = "3.10.0"
+                        else:
+                            environment["pytest_version"] = "7.4.0"
+                        # A matching hash must not override the current version contract.
+                        payload["toolchain_fingerprint"] = toolchain_fingerprint(environment)
+                    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                    generated_at = dt.datetime.fromisoformat(payload["generated_at"].replace("Z", "+00:00"))
+                    os.utime(path, (generated_at.timestamp(), generated_at.timestamp()))
+
+                    report = build_report(self.vault, context=fixed_context())
+
+                    self._assert_release_decision(
+                        report,
+                        state="blocked",
+                        machine_release_allowed=False,
+                        operator_release_allowed=False,
+                        requires_accepted_risk_review=False,
+                    )
+                    self.assertIn(
+                        f"{name}_toolchain_not_eligible",
+                        {item["code"] for item in report["blockers"]},
+                    )
+                    if name == "live_make_check":
+                        self.assertFalse(report["live_make_check"]["ready"])
+                    self.assertEqual(validate_with_schema(report, load_schema(REPORT_SCHEMA_PATH)), [])
+
+    def test_conditional_closeout_cannot_accept_unverified_full_suite_toolchain(self) -> None:
+        self._write_happy_sources()
+        self._write_source_report("artifact_freshness", {"status": "attention"})
+        path = self.vault / self._source_spec("live_make_check").path
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["toolchain_fingerprint"] = "unavailable"
+        self._write_source_report("live_make_check", payload)
+
+        exit_code = main(["--vault", self.vault.as_posix(), "--allow-conditional"])
+
+        self.assertEqual(exit_code, 1)
+        persisted = json.loads(
+            (self.vault / "ops" / "reports" / "release-closeout-summary.json").read_text(encoding="utf-8")
+        )
+        self.assertTrue(persisted["accepted_risks"])
+        self.assertFalse(persisted["machine_release_allowed"])
+        self.assertFalse(persisted["operator_release_allowed"])
+        self.assertIn(
+            "live_make_check_toolchain_not_eligible",
+            {item["code"] for item in persisted["blockers"]},
+        )
 
     def test_external_report_manifest_missing_current_zip_is_typed_attention(self) -> None:
         self._write_happy_sources()

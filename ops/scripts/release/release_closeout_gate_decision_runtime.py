@@ -10,6 +10,10 @@ from ops.scripts.core.release_currentness_state_runtime import (
     components_match_current_source_tree,
 )
 
+from ops.scripts.test.test_execution_command_runtime import (
+    recorded_release_toolchain_is_eligible,
+)
+
 RELEASE_STATE_CLEAN_PASS = "clean_pass"
 RELEASE_STATE_CONDITIONAL_PASS = "conditional_pass"
 RELEASE_STATE_BLOCKED = "blocked"
@@ -182,8 +186,7 @@ def live_make_check_gate(
         and represents_full_suite
         and suite_scope == "full_suite"
         and consistency_status == "pass"
-        and toolchain_status == "pass"
-        and toolchain_effect == "eligible"
+        and recorded_release_toolchain_is_eligible(payload)
     )
     if ready:
         status = "pass"

@@ -109,6 +109,16 @@
         "advisory_lifecycle_effect": "not_applicable"
       }
     },
+    "test_summary_toolchain_not_eligible": {
+      "description": "Report-contract test evidence lacks a verified eligible recorded toolchain fingerprint.",
+      "surface": "report-contract release evidence",
+      "effects": {
+        "clean_lane_effect": "blocks_clean_lane",
+        "conditional_lane_effect": "operator_review_required",
+        "learning_lane_effect": "not_applicable",
+        "advisory_lifecycle_effect": "not_applicable"
+      }
+    },
     "live_make_check_report_missing": {
       "description": "Authoritative full-suite make-check evidence is missing.",
       "surface": "live full-suite release gate",
@@ -150,7 +160,7 @@
       }
     },
     "live_make_check_toolchain_not_eligible": {
-      "description": "Authoritative full-suite evidence was produced by a toolchain that is not release-evidence eligible.",
+      "description": "Authoritative full-suite evidence lacks a verified eligible recorded toolchain fingerprint.",
       "surface": "live full-suite release gate",
       "effects": {
         "clean_lane_effect": "blocks_clean_lane",
