@@ -140,9 +140,10 @@ def _read_source_snapshot(handle: BinaryIO, path: Path) -> tuple[bytes, tuple[in
     handle.seek(0)
     source = handle.read()
     after = os.fstat(handle.fileno())
+    named = path.stat()
     if (
         _source_stamp(before) != _source_stamp(after)
-        or _source_stamp(after) != _source_stamp(path.stat())
+        or (after.st_dev, after.st_ino) != (named.st_dev, named.st_ino)
         or len(source) != after.st_size
     ):
         raise ValueError(f"source changed since normalization: {path.name}")

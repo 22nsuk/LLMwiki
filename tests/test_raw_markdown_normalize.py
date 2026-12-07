@@ -571,11 +571,16 @@ Body text.
             self.assertFalse(backup_dir.exists())
 
     def test_failed_restore_retains_original_and_blocks_retry(self) -> None:
+        from ops.scripts.registry.raw_registry_runtime import build_raw_sha256_index
+
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir)
-            path = vault / "source.md"
+            raw = vault / "raw"
+            raw.mkdir()
+            path, alias = raw / "source.md", raw / "alias.md"
             original = b"# Original\r\n"
             path.write_bytes(original)
+            alias.hardlink_to(path)
             plan = normalize_raw_markdown_file(vault, path)
 
             def fail_write(handle: BinaryIO, content: bytes) -> None:
@@ -592,13 +597,49 @@ Body text.
             recovery_info = json.loads((backup.parent / "source.json").read_bytes())
             self.assertEqual(recovery_info["source"], str(path.resolve()))
             self.assertEqual(recovery_info["pre_sha256"], hashlib.sha256(original).hexdigest())
+            # The saved raw bytes must not become an additional raw artifact.
+            self.assertNotIn(hashlib.sha256(original).hexdigest(), build_raw_sha256_index(vault))
             damaged = path.read_bytes()
-            retry = normalize_raw_markdown_file(vault, path)
+            retry = normalize_raw_markdown_file(vault, alias)
             self.assertTrue(retry.changed)
             with self.assertRaises(FileExistsError):
-                retry.write_if_changed(path)
+                retry.write_if_changed(alias)
             self.assertEqual(backup.read_bytes(), original)
             self.assertEqual(path.read_bytes(), damaged)
+            self.assertEqual(alias.read_bytes(), damaged)
+
+    def test_failed_backup_sync_does_not_modify_source(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "source.md"
+            original = b"# Original\r\n"
+            path.write_bytes(original)
+            plan = normalize_raw_markdown_file(vault, path)
+            with patch.object(raw_markdown_runtime, "_sync_directory", side_effect=OSError("backup sync failed")):
+                with self.assertRaisesRegex(OSError, "backup sync failed"):
+                    plan.write_if_changed(path)
+            self.assertEqual(path.read_bytes(), original)
+            self.assertFalse(raw_normalization_recovery_root(vault).exists())
+
+    def test_interrupt_after_write_restores_original(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "source.md"
+            original = b"# Original\r\n"
+            path.write_bytes(original)
+            plan = normalize_raw_markdown_file(vault, path)
+            writer = raw_markdown_runtime._write_source_bytes
+
+            def interrupt_after_write(handle: BinaryIO, content: bytes) -> None:
+                writer(handle, content)
+                if content == plan.text.encode("utf-8"):
+                    raise KeyboardInterrupt("injected interrupt")
+
+            with patch.object(raw_markdown_runtime, "_write_source_bytes", side_effect=interrupt_after_write):
+                with self.assertRaisesRegex(KeyboardInterrupt, "injected interrupt"):
+                    plan.write_if_changed(path)
+            self.assertEqual(path.read_bytes(), original)
+            self.assertFalse(raw_normalization_recovery_root(vault).exists())
 
     def test_batch_preflight_rejects_replaced_source_even_with_same_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
