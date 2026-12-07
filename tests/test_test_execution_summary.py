@@ -789,6 +789,61 @@ def test_import_writer_preserves_completed_log(tmp_path: Path, monkeypatch: pyte
     assert result.read_bytes() == b"passed"
 
 
+@pytest.mark.parametrize("effect", ["process", "directory", "network"])
+def test_import_side_effect_requires_fresh_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, effect: str,
+) -> None:
+    import socket
+
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.delenv("IMPORT_EFFECT", raising=False)
+    result = tmp_path / "tmp/result"
+    result.parent.mkdir(exist_ok=True)
+    result.write_text("previous run")
+    directory = tmp_path / "tmp/import-created"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+        receiver.bind(("127.0.0.1", 0))
+        receiver.setblocking(False)
+        operations = {
+            "process": "    subprocess.run([sys.executable, '-c', "
+                       "\"from pathlib import Path; Path('tmp/result').write_text('executed')\"], check=True)\n",
+            "directory": "    Path('tmp/import-created').mkdir()\n",
+            "network": "    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:\n"
+                       f"        sender.sendto(b'executed', {receiver.getsockname()!r})\n",
+        }
+        (tmp_path / "test_sample.py").write_text(
+            "import os, socket, subprocess, sys\nfrom pathlib import Path\n"
+            "if os.getenv('IMPORT_EFFECT'):\n" + operations[effect] + "def test_ok(): pass\n"
+        )
+        run = ["--vault", str(tmp_path), "--out", "tmp/run.json"]
+        command = ["--", sys.executable, "-m", "pytest"]
+        assert summary_main([*run, *command]) == 0
+        assert summary_main([*run, "--reuse-only", *command]) == 0
+        monkeypatch.setenv("IMPORT_EFFECT", "1")
+
+        for flags in (["--reuse-only"], ["--collection-only", "--collect-nodeids"]):
+            assert summary_main([*run, *flags, *command]) == 1
+            assert result.read_text() == "previous run"
+            assert not directory.exists()
+            with pytest.raises(BlockingIOError):
+                receiver.recvfrom(64)
+
+        assert summary_main([*run, *command]) == 0
+        report = json.loads((tmp_path / "tmp/run.json").read_bytes())
+        assert report["counts"]["passed"] == 1
+        assert report["toolchain_fingerprint"] == "unavailable"
+        assert summary_main([*run, "--reuse-only", *command]) == 1
+        if effect == "process":
+            assert result.read_text() == "executed"
+        elif effect == "directory":
+            assert directory.is_dir()
+        else:
+            assert receiver.recvfrom(64)[0] == b"executed"
+            with pytest.raises(BlockingIOError):
+                receiver.recvfrom(64)
+
+
 @pytest.mark.parametrize("source", ["cli", "environment", "ini", "console-ini", "console-environment", "worker-environment"])
 def test_initial_plugin_hook_keeps_completed_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> None:
     seed_minimal_vault(tmp_path)
@@ -1258,7 +1313,7 @@ def test_unverifiable_callable_or_setting_allows_fresh_execution(
 
 @pytest.mark.parametrize("workers", [0, 1], ids=["serial", "xdist"])
 @pytest.mark.parametrize("hook", [
-    "cmdline_main", "configure", "ignore_collect", "collect_ignore", "collect_ignore_glob", "deselected",
+    "cmdline_main", "configure", "ignore_collect", "collect_ignore", "collect_ignore_glob", "deselected", "silent_remove",
     pytest.param("imported", marks=pytest.mark.skipif(pytest.version_tuple < (8, 4), reason="requires collect_imported_tests")),
 ])
 def test_configured_targets_cannot_certify_full_suite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int, hook: str) -> None:
@@ -1282,6 +1337,8 @@ def test_configured_targets_cannot_certify_full_suite(tmp_path: Path, monkeypatc
         "configure": "def pytest_configure(config): config.args[:] = ['test_green.py']\npytest_configure.llmwiki_probe_safe = True\n",
         "deselected": "import os\ndef pytest_collection_modifyitems(config, items):\n"
                       "    if os.getenv('QUICK_TESTS'): config.hook.pytest_deselected(items=[items.pop()])\npytest_collection_modifyitems.llmwiki_probe_safe = True\n",
+        "silent_remove": "import os\ndef pytest_collection_modifyitems(items):\n"
+                         "    if os.getenv('QUICK_TESTS'): items.pop()\npytest_collection_modifyitems.llmwiki_probe_safe = True\n",
         "ignore_collect": "import os\ndef pytest_ignore_collect(collection_path):\n"
                           "    if os.getenv('QUICK_TESTS') and collection_path.name == 'test_red.py': return True\npytest_ignore_collect.llmwiki_probe_safe = True\n",
     }
@@ -2467,6 +2524,43 @@ def test_plugin_sibling_invalidates_reuse(tmp_path: Path, monkeypatch: pytest.Mo
     assert summary_main([*aggregate, "--aggregate", "--reuse-only", *command]) == 1
     assert summary_main([*args, *command]) == 1
     assert json.loads((vault / "tmp/run.json").read_bytes())["counts"]["failed"] == 1
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["single-wrapper", "nested-wrappers"])
+def test_same_file_wrapper_capture_invalidates_passing_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nested: bool,
+) -> None:
+    seed_minimal_vault(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.setenv("WRAPPER_ENABLED", "1")
+    (tmp_path / "test_wrapped.py").write_text(
+        "import os\nfrom functools import wraps\n"
+        "def gate(fn):\n"
+        "    enabled = os.getenv('WRAPPER_ENABLED') == '1'\n"
+        "    @wraps(fn)\n"
+        "    def wrapped():\n"
+        "        assert enabled\n"
+        "        return fn()\n"
+        "    return wrapped\n"
+        "def forward(fn):\n"
+        "    @wraps(fn)\n"
+        "    def wrapped(): return fn()\n"
+        "    return wrapped\n"
+        + ("@forward\n" if nested else "")
+        + "@gate\ndef test_ok(): pass\n"
+    )
+    args = ["--vault", str(tmp_path), "--suite", "full", "--collect-nodeids"]
+    shard, aggregate = "tmp/shard.json", "tmp/aggregate.json"
+    command = ["--", sys.executable, "-m", "pytest"]
+    assert summary_main([*args, "--out", shard, *command]) == 0
+    assert summary_main([*args, "--out", aggregate, "--aggregate-from", shard, *command]) == 0
+    assert summary_main([*args, "--out", shard, "--reuse-only", *command]) == 0
+    assert summary_main([*args, "--out", aggregate, "--aggregate", "--reuse-only", *command]) == 0
+    monkeypatch.setenv("WRAPPER_ENABLED", "0")
+    assert summary_main([*args, "--out", shard, "--reuse-only", *command]) == 1
+    assert summary_main([*args, "--out", aggregate, "--aggregate", "--reuse-only", *command]) == 1
+    assert summary_main([*args, "--out", shard, *command]) == 1
+    assert json.loads((tmp_path / shard).read_bytes())["counts"]["failed"] == 1
 
 
 @pytest.mark.parametrize("setting", ["hypothesis", "bytecode", "hashseed"])

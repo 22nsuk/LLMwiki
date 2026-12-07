@@ -72,12 +72,24 @@ def _block_probe(reason: str) -> NoReturn:
 
 
 def _guard_import_outputs(event: str, args: tuple[Any, ...]) -> None:
-    # Module initialization precedes pluggy registration. A conftest, plugin or
-    # test module can open its result log before we can inspect its hooks.
+    # Module initialization precedes pluggy registration. Reject common audited
+    # external side effects before inspecting hooks. This is not a sandbox.
     if event == "open":
         if not args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND):
             return
-    elif event not in {"os.remove", "os.rename", "os.truncate", "os.rmdir"}:
+        effect = "file mutation"
+    elif event in {"os.remove", "os.rename", "os.truncate", "os.rmdir", "os.mkdir",
+                   "os.link", "os.symlink", "os.chmod", "os.chown", "os.utime",
+                   "os.setxattr", "os.removexattr"}:
+        effect = "file mutation"
+    elif event in {"subprocess.Popen", "os.system", "os.exec", "os.posix_spawn",
+                   "os.spawn", "os.fork", "os.forkpty"}:
+        effect = "process launch"
+    elif event in {"socket.connect", "socket.bind", "socket.sendto", "socket.sendmsg",
+                   "socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr",
+                   "socket.getnameinfo"}:
+        effect = "network operation"
+    else:
         return
 
     frame: FrameType | None = sys._getframe(1)
@@ -92,7 +104,7 @@ def _guard_import_outputs(event: str, args: tuple[Any, ...]) -> None:
                                                         "_pytest.assertion.rewrite"}:
             return
         if code.co_name == "<module>" and frame.f_globals.get("__spec__") is not None:
-            _block_probe(f"independent collection cannot replay a file mutation while importing {module}")
+            _block_probe(f"independent collection cannot replay a {effect} while importing {module}")
         frame = frame.f_back
 
 
@@ -204,10 +216,19 @@ def _source_file_digest(path: Path, files: dict[Path, str]) -> str:
     return files[path]
 
 
-def _function_inputs(func: FunctionType, files: dict[Path, str], containers: dict[int, tuple[int, Any]]) -> tuple:
+def _function_inputs(
+    func: FunctionType, files: dict[Path, str], containers: dict[int, tuple[int, Any]],
+    *, wrapped: FunctionType | None = None,
+) -> tuple:
     code = func.__code__
     digest = _source_file_digest(Path(code.co_filename), files)
-    state = (func.__defaults__, func.__kwdefaults__, tuple(cell.cell_contents for cell in func.__closure__ or ()))
+    captures = tuple(cell.cell_contents for cell in func.__closure__ or ())
+    if wrapped is not None:
+        # The next function in the wrapper chain is fingerprinted separately.
+        # Only this exact callable reference is allowed; other opaque captures
+        # still require a fresh execution.
+        captures = tuple((True, None) if value is wrapped else (False, value) for value in captures)
+    state = (func.__defaults__, func.__kwdefaults__, captures)
     return digest, _parameter_value(state, containers)
 
 
@@ -591,7 +612,15 @@ def pytest_collection(session: pytest.Session) -> Iterator[None]:
     def observe(name: str, methods: Sequence[HookImpl], kwargs: Mapping[str, Any], firstresult: bool) -> Any:
         if name == "pytest_deselected" and kwargs["items"]:
             changes["deselected"] = "true"
+        # A hook may remove items without notifying pytest_deselected. Compare
+        # identities, not order or length, so reordering is not a deselection
+        # and replacing an item cannot hide the removal.
+        before = tuple(kwargs["items"]) if name == "pytest_collection_modifyitems" else ()
         result = dispatch(name, methods, kwargs, firstresult)
+        if before and not {id(item) for item in before}.issubset(
+            id(item) for item in kwargs["session"].items
+        ):
+            changes["deselected"] = "true"
         # Observe the decision after all wrappers, including path-scoped conftests.
         # Pytest's normal exclusions (e.g. virtualenvs) still allow a full suite.
         if (name == "pytest_ignore_collect" and result and "selection" not in changes
@@ -698,15 +727,17 @@ def _test_function_binding(
         func = func.__func__
     if not isinstance(func, FunctionType):
         raise ValueError("opaque pytest test callable")
-    definition = get_real_func(func)
-    if not isinstance(definition, FunctionType):
+    unwrapped = get_real_func(func)
+    if not isinstance(unwrapped, FunctionType):
         raise ValueError("opaque pytest test definition")
+    definition = unwrapped
     # Hypothesis publishes the user test separately from its generated runner.
     # Fingerprint the actual selected definition and its captures.
     if getattr(definition, "is_hypothesis_test", False):
-        definition = getattr(getattr(definition, "hypothesis", None), "inner_test", None)
-        if not isinstance(definition, FunctionType):
+        inner_test = getattr(getattr(definition, "hypothesis", None), "inner_test", None)
+        if not isinstance(inner_test, FunctionType):
             raise ValueError("opaque Hypothesis test definition")
+        definition = inner_test
     code = definition.__code__
     path = Path(code.co_filename)
     if not path.is_absolute():
@@ -717,10 +748,25 @@ def _test_function_binding(
     inputs = _function_inputs(definition, files, containers)
     if path != item.path:
         item.config.stash[_target_files][str(path)] = files[path]
-        if func is not definition:
-            # Imported wrappers also contribute their implementation file and captures.
-            return (*location, inputs, _function_inputs(func, files, containers))
-    return (*location, inputs)
+    # Wrapper state matters even when the original definition is in the
+    # collection file. Bind every ordinary wrapper, including nested wrappers.
+    # The supported Hypothesis runner is handled through its published user test.
+    wrappers = []
+    while func is not unwrapped:
+        wrapped = getattr(func, "__wrapped__", None)
+        if not isinstance(wrapped, FunctionType):
+            raise ValueError("opaque pytest test wrapper")
+        code = func.__code__
+        wrapper_path = Path(code.co_filename)
+        if not wrapper_path.is_absolute():
+            raise ValueError("missing pytest test wrapper file")
+        wrapper_inputs = _function_inputs(func, files, containers, wrapped=wrapped)
+        if wrapper_path != item.path:
+            item.config.stash[_target_files][str(wrapper_path)] = files[wrapper_path]
+        wrappers.append((_path_identity(wrapper_path, item.config.invocation_params.dir),
+                         code.co_firstlineno, code.co_qualname, wrapper_inputs))
+        func = wrapped
+    return (*location, inputs, wrappers) if wrappers else (*location, inputs)
 
 
 def _item_evidence(
