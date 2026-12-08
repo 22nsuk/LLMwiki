@@ -339,8 +339,15 @@ including nested plain lists, tuples and dictionaries, their direct or indirect 
 When several items share a mutable container, their records bind the group of items that can modify it.
 Opaque parameters and duplicate node IDs require a fresh run.
 Direct and aggregate reuse compare these records,
-and derived subsets must agree for each selected test. Direct reuse checks the saved summary and
-referenced collection manifest against their on-disk bytes after pytest collection. Deferred expressions or
+and derived subsets must agree for each selected test. Direct reuse rejects
+non-passing evidence, incompatible recorded command data, and unavailable or
+invalid recorded toolchain fingerprints before live pytest observation.
+Aggregate reuse-only likewise rejects missing, invalid or intrinsically
+ineligible summaries before collection. On early rejection, diagnostics report
+only evaluated checks; a rejected result cannot be rebound to another revision.
+A candidate that survives these checks still undergoes the full live checks.
+Direct reuse checks the saved summary and referenced collection manifest
+against their on-disk bytes after pytest collection. Deferred expressions or
 opaque xfail matchers require fresh execution, as do conditional boolean marks without a string reason.
 An unrestricted xfail matcher and an empty exception tuple have distinct fingerprints.
 For distributed runs the launcher starts the configured xdist workers, reads

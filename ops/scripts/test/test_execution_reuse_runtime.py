@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.source_revision_runtime import resolve_source_revision
+from ops.scripts.core.source_tree_fingerprint_runtime import release_source_tree_fingerprint
 from ops.scripts.test.test_execution_command_runtime import (
     recorded_collection_fingerprints,
     recorded_toolchain_fingerprint,
@@ -146,23 +149,90 @@ def _coerce_reuse_currentness_request(
     return ReuseCurrentnessRequest(existing=existing, **legacy_kwargs)
 
 
-def _command_identity_checks(
-    existing: dict[str, Any],
-    request: ReuseCurrentnessRequest,
+def _summary_header_checks(existing: dict[str, Any]) -> dict[str, bool]:
+    return {
+        "artifact_kind": existing.get("artifact_kind") == "test_execution_summary",
+        "status": existing.get("status") == "pass",
+    }
+
+
+def _recorded_command_checks(
+    existing: dict[str, Any], *, suite: str, current_semantic_command: str, collect_nodeids: bool,
 ) -> dict[str, bool]:
     existing_lifecycle = existing.get("deselection_lifecycle")
     if not isinstance(existing_lifecycle, dict):
         existing_lifecycle = {}
-    checks = {
-        "suite": existing.get("suite") == request.suite,
-        "execution_evidence": request.evidence_artifacts_current and not execution_evidence_failures(
+    return {
+        "suite": existing.get("suite") == suite,
+        "execution_evidence": not execution_evidence_failures(
             existing.get("pytest_collect_nodeid_digest", {}),
             existing.get("nodeid_outcome_consistency", {}),
             existing.get("evidence_artifact_consistency", {}),
         ),
-        "semantic_command": _existing_semantic_command(existing)
-        == request.current_semantic_command,
+        "semantic_command": _existing_semantic_command(existing) == current_semantic_command,
         "existing_deselection_lifecycle": existing_lifecycle.get("status") == "pass",
+        "nodeid_outcome_consistency": (
+            not collect_nodeids or existing.get("nodeid_outcome_consistency", {}).get("status") == "pass"
+        ),
+    }
+
+
+def reuse_preflight_diagnostics(
+    vault: Path, existing: dict[str, Any], *, suite: str, current_semantic_command: str, collect_nodeids: bool,
+) -> dict[str, Any] | None:
+    """Reject conclusive recorded-evidence failures without observing pytest.
+
+    None means that live verification is still required, never that reuse passed.
+    """
+    checks = _summary_header_checks(existing)
+    if not all(checks.values()):
+        reason = REUSE_MISMATCH_MISSING_SUMMARY
+    else:
+        command_checks = _recorded_command_checks(
+            existing, suite=suite, current_semantic_command=current_semantic_command, collect_nodeids=collect_nodeids,
+        )
+        if collect_nodeids and existing.get("pytest_collect_nodeid_digest", {}).get("status") != "collected":
+            command_checks["pytest_collect_nodeid_digest"] = False
+        if not all(command_checks.values()):
+            reason = REUSE_MISMATCH_COMMAND_IDENTITY
+        elif _existing_toolchain_fingerprint(existing) in {"", "unavailable"}:
+            reason = REUSE_MISMATCH_INTERPRETER_TOOLCHAIN
+            checks["toolchain_fingerprint"] = False
+        else:
+            return None
+        # Do not claim the artifact check passed without reopening its sidecars.
+        if command_checks["execution_evidence"]:
+            del command_checks["execution_evidence"]
+        checks.update(command_checks)
+
+    # Preserve source-tree mismatch priority on a rejection, without adding a
+    # second source-tree scan to any candidate that needs live verification.
+    observed_revision = str(existing.get("source_revision", "")).strip()
+    observed_tree = str(existing.get("source_tree_fingerprint", "")).strip()
+    current_revision = resolve_source_revision(vault).revision
+    current_tree = release_source_tree_fingerprint(vault)
+    if reason != REUSE_MISMATCH_MISSING_SUMMARY:
+        checks["source_tree_fingerprint"] = observed_tree == current_tree
+        checks["source_revision"] = observed_revision == current_revision
+        if not checks["source_tree_fingerprint"]:
+            reason = REUSE_MISMATCH_SOURCE_TREE
+    return _reuse_failure(
+        reason=reason, current_source_revision=current_revision,
+        observed_source_revision=observed_revision, current_source_tree_fingerprint=current_tree,
+        observed_source_tree_fingerprint=observed_tree, checks=checks,
+    )
+
+
+def _command_identity_checks(
+    existing: dict[str, Any],
+    request: ReuseCurrentnessRequest,
+) -> dict[str, bool]:
+    checks = _recorded_command_checks(
+        existing, suite=request.suite, current_semantic_command=request.current_semantic_command,
+        collect_nodeids=request.collect_nodeids,
+    )
+    checks["execution_evidence"] = checks["execution_evidence"] and request.evidence_artifacts_current
+    checks.update({
         "current_deselection_lifecycle": request.current_deselection_lifecycle.get("status")
         == "pass",
         "test_target_fingerprints": _test_target_fingerprints_match(
@@ -178,11 +248,7 @@ def _command_identity_checks(
             request.collect_nodeid_digest,
             collect_nodeids=request.collect_nodeids,
         ),
-        "nodeid_outcome_consistency": (
-            not request.collect_nodeids
-            or existing.get("nodeid_outcome_consistency", {}).get("status") == "pass"
-        ),
-    }
+    })
     if request.current_collection_fingerprints:
         checks["collected_nodeids"] = request.current_collection_fingerprints == recorded_collection_fingerprints(existing)
     if request.cache_dependent_selection:
@@ -198,10 +264,7 @@ def _reuse_currentness_diagnostics_from_request(
     existing = request.existing
     observed_source_revision = str(existing.get("source_revision", "")).strip()
     observed_source_tree_fingerprint = str(existing.get("source_tree_fingerprint", "")).strip()
-    checks = {
-        "artifact_kind": existing.get("artifact_kind") == "test_execution_summary",
-        "status": existing.get("status") == "pass",
-    }
+    checks = _summary_header_checks(existing)
     if not existing or not all(checks.values()):
         return _reuse_failure(
             reason=REUSE_MISMATCH_MISSING_SUMMARY,

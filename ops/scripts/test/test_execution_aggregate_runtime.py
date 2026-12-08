@@ -111,6 +111,39 @@ def requested_aggregate_inputs(
                             frozenset((item["path"], item["sha256"]) for item in targets))
 
 
+def _aggregate_summary_checks(existing: dict[str, Any], suite: str) -> dict[str, bool]:
+    return {
+        "artifact_kind": existing.get("artifact_kind") == "test_execution_summary",
+        "status": existing.get("status") == "pass",
+        "suite": existing.get("suite") == suite,
+        "summary_mode": existing.get("summary_mode") in {"aggregate", "reused"},
+        "full_suite_evidence": (
+            suite.strip().lower().replace("_", "-") not in FULL_SUITE_SCOPES
+            or bool(existing.get("represents_full_suite"))
+        ),
+    }
+
+
+def aggregate_reuse_preflight(vault: Path, path_value: str | Path, *, suite: str) -> dict[str, Any] | None:
+    """Reject a missing or intrinsically ineligible aggregate without pytest."""
+    path = vault / path_value
+    diagnostics: dict[str, Any] = {"reusable": False, "path": report_path(vault, path)}
+    try:
+        existing = load_test_execution_summary(vault, path)
+    except (OSError, ValueError) as exc:
+        diagnostics["reason"] = f"summary_unavailable:{type(exc).__name__}"
+        diagnostics["detail"] = str(exc) if isinstance(exc, ValueError) else "cannot read summary or referenced evidence"
+        return diagnostics
+    checks = _aggregate_summary_checks(existing, suite)
+    if not recorded_toolchain_fingerprint(existing):
+        checks["toolchain_fingerprint"] = False
+    failed = [name for name, passed in checks.items() if not passed]
+    if not failed:
+        return None
+    diagnostics.update(reason=f"not_current:{','.join(failed)}", result_reusable=False, checks=checks)
+    return diagnostics
+
+
 def reusable_aggregate_summary_diagnostics(
     vault: Path,
     path_value: str | Path,
@@ -123,6 +156,9 @@ def reusable_aggregate_summary_diagnostics(
     timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     if request is None:
+        rejection = aggregate_reuse_preflight(vault, path_value, suite=suite)
+        if rejection is not None:
+            return rejection
         request = requested_aggregate_inputs(vault, command or [], suite, timeout_seconds=timeout_seconds)
     path = Path(path_value)
     if not path.is_absolute():
@@ -155,22 +191,15 @@ def reusable_aggregate_summary_diagnostics(
         and collection_manifest_reference_is_rebindable(vault, digest)
     )
     checks = {
-        "artifact_kind": existing.get("artifact_kind") == "test_execution_summary",
-        "status": existing.get("status") == "pass",
+        **_aggregate_summary_checks(existing, suite),
         **request.checks(existing),
         "execution_evidence": current_artifact_consistency["status"] != "fail" and not execution_evidence_failures(
             existing.get("pytest_collect_nodeid_digest", {}),
             existing.get("nodeid_outcome_consistency", {}),
             existing.get("evidence_artifact_consistency", {}),
         ),
-        "suite": existing.get("suite") == suite,
-        "summary_mode": existing.get("summary_mode") in {"aggregate", "reused"},
         "source_revision": existing.get("source_revision") == current_source_revision,
         "source_tree_fingerprint": existing.get("source_tree_fingerprint") == current_source_tree_fingerprint,
-        "full_suite_evidence": (
-            suite.strip().lower().replace("_", "-") not in FULL_SUITE_SCOPES
-            or bool(existing.get("represents_full_suite"))
-        ),
         "collection_manifest": (
             suite.strip().lower().replace("_", "-") not in FULL_SUITE_SCOPES
             or collection_manifest_current
