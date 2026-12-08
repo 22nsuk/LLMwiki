@@ -67,6 +67,48 @@ def _report_value(value: Any) -> Any:
     return value
 
 
+def _require_safe_report_destination(
+    vault: Path,
+    destination: Path,
+    file_plans: dict[tuple[int, int], tuple[Path, tuple[str, str]]],
+) -> None:
+    # Keep the selected-input guard even for explicit targets outside raw.
+    try:
+        destination_stat = destination.stat()
+    except FileNotFoundError:
+        destination_identity = None
+    else:
+        destination_identity = (destination_stat.st_dev, destination_stat.st_ino)
+        if destination_identity in file_plans:
+            source_path, _ = file_plans[destination_identity]
+            raise ValueError(
+                f"normalization report would overwrite a source file: {report_path(vault, source_path)}"
+            )
+
+    # Raw inventory includes non-Markdown files and files outside the selection.
+    raw_root = vault / "raw"
+    resolved_raw = raw_root.resolve()
+    if (
+        destination.resolve().is_relative_to(resolved_raw)
+        or destination.parent.resolve().is_relative_to(resolved_raw)
+    ):
+        raise ValueError("normalization report cannot use the raw directory")
+
+    if destination_identity is None:
+        return
+    # An existing report destination outside raw may still alias a raw file.
+    # Inspect identities only; hashing the entire inventory is unnecessary.
+    for raw_path in raw_root.rglob("*"):
+        try:
+            info = raw_path.stat()
+        except FileNotFoundError:
+            continue
+        if (info.st_dev, info.st_ino) == destination_identity:
+            raise ValueError(
+                f"normalization report would overwrite a raw file: {report_path(vault, raw_path)}"
+            )
+
+
 def _normalize_with_report(
     vault: Path,
     target_path: Path,
@@ -125,17 +167,7 @@ def _normalize_with_report(
     # Check inode identity as well as ordinary paths, including aliases,
     # before any of the planned source writes or the report write.
     if report_destination is not None:
-        try:
-            destination_stat = report_destination.stat()
-        except FileNotFoundError:
-            pass
-        else:
-            destination_identity = (destination_stat.st_dev, destination_stat.st_ino)
-            if destination_identity in file_plans:
-                source_path, _ = file_plans[destination_identity]
-                raise ValueError(
-                    f"normalization report would overwrite a source file: {report_path(vault, source_path)}"
-                )
+        _require_safe_report_destination(vault, report_destination, file_plans)
 
     mode = "write" if write else "report-only"
     report = {

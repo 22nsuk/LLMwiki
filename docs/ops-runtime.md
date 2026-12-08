@@ -455,8 +455,11 @@ explicitly. The recovery directory must be creatable in the vault.
 On a handled write failure, the current source is restored through the open
 file handle; earlier completed writes are rolled back in reverse order, only
 if their identity and written bytes still match. Failed recovery or an
-intervening edit retains the backup and fails the operation. Successful source
-writes or successful rollbacks remove their recovery directories. This is
+intervening edit retains the backup and fails the operation. If post-write
+verification finds unexpected bytes, the operation cannot safely distinguish
+corruption from an intervening edit; it retains the original backup and does
+not overwrite those bytes. Successful source writes or successful rollbacks
+remove their recovery directories. This is
 recoverable in-place writing, not atomic visibility to readers, a concurrent
 writer lock, or a crash-atomic transaction. Abrupt process termination or a
 filesystem failure can leave some sources changed and recovery copies present;
@@ -470,8 +473,10 @@ backup against the original hash in `source.json` and recover the intended
 original bytes into the same inode if needed. Do not use `original.pending`
 as a complete backup or blindly replace a newer edit. Remove the recovery
 root only after deciding whether its originals are still needed. Keep these
-private copies out of exported artifacts. Report destinations cannot name a
-selected source or the reserved recovery directory.
+private copies out of exported artifacts. In both modes, report destinations
+cannot name a selected source, the reserved recovery directory, or a location
+in the raw directory (including an existing alias of any inventoried raw file).
+Keep generated reports outside raw, even when normalizing only one file.
 The JSON report is published separately after successful source writes; report
 publication failure does not undo committed sources.
 

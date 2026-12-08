@@ -401,6 +401,45 @@ Body text.
                             self.assertEqual(destination.read_bytes(), b"# Source\n")
                             self.assertTrue(source.samefile(destination))
 
+    def test_report_destination_cannot_overwrite_unselected_raw_or_add_raw_artifacts(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            raw = vault / "raw"
+            raw.mkdir(exist_ok=True)
+            source, other, binary = raw / "source.md", raw / "other.md", raw / "capture.bin"
+            source.write_bytes(b"# Source\r\n")
+            other.write_bytes(b"# Other\r\n")
+            binary.write_bytes(b"\x00\xff")
+            alias = vault / "alias.json"
+            alias.hardlink_to(binary)
+            missing = raw / "new-report.json"
+            for destination in (other, binary, missing, alias):
+                for flags in ([], ["--write"]):
+                    with self.subTest(destination=destination.name, write=bool(flags)):
+                        error = "overwrite a raw file" if destination == alias else "raw directory"
+                        with self.assertRaisesRegex(ValueError, error):
+                            main([
+                                "--vault", str(vault), "--path", "raw/source.md",
+                                "--report-out", str(destination), *flags,
+                            ])
+                        self.assertEqual(source.read_bytes(), b"# Source\r\n")
+                        self.assertEqual(other.read_bytes(), b"# Other\r\n")
+                        self.assertEqual(binary.read_bytes(), b"\x00\xff")
+                        self.assertEqual(alias.read_bytes(), b"\x00\xff")
+                        self.assertTrue(alias.samefile(binary))
+                        self.assertFalse(missing.exists())
+                        self.assertFalse(raw_normalization_recovery_root(vault).exists())
+
+            report = vault / "report.json"
+            main(["--vault", str(vault), "--path", "raw/source.md", "--report-out", str(report)])
+            main(["--vault", str(vault), "--path", "raw/source.md", "--report-out", str(report), "--write"])
+            self.assertEqual(json.loads(report.read_bytes())["stats"]["changed_count"], 1)
+            self.assertEqual(other.read_bytes(), b"# Other\r\n")
+            self.assertEqual(binary.read_bytes(), b"\x00\xff")
+
     def test_banner_closes_before_article_within_paragraph(self) -> None:
         opening = "This website uses cookies"
         closing = "Allow all Customize Allow selection Deny"
@@ -554,9 +593,11 @@ Body text.
                 writer(handle, content)
 
             backup_dir = raw_normalization_recovery_root(vault)
-            with patch.object(raw_markdown_runtime, "_write_source_bytes", side_effect=fail_normalized_write):
-                with self.assertRaisesRegex(OSError, "injected partial write"):
-                    plan.write_if_changed(path)
+            with (
+                patch.object(raw_markdown_runtime, "_write_source_bytes", side_effect=fail_normalized_write),
+                self.assertRaisesRegex(OSError, "injected partial write"),
+            ):
+                plan.write_if_changed(path)
             self.assertEqual(path.read_bytes(), original)
             self.assertEqual(alias.read_bytes(), original)
             self.assertEqual(path.stat().st_ino, before.st_ino)
@@ -589,9 +630,11 @@ Body text.
                 handle.truncate()
                 raise OSError("injected write failure")
 
-            with patch.object(raw_markdown_runtime, "_write_source_bytes", side_effect=fail_write):
-                with self.assertRaisesRegex(OSError, "recovery backup retained"):
-                    plan.write_if_changed(path)
+            with (
+                patch.object(raw_markdown_runtime, "_write_source_bytes", side_effect=fail_write),
+                self.assertRaisesRegex(OSError, "recovery backup retained"),
+            ):
+                plan.write_if_changed(path)
             backup = _recovery_backup(vault, path)
             self.assertEqual(backup.read_bytes(), original)
             recovery_info = json.loads((backup.parent / "source.json").read_bytes())
@@ -615,9 +658,11 @@ Body text.
             original = b"# Original\r\n"
             path.write_bytes(original)
             plan = normalize_raw_markdown_file(vault, path)
-            with patch.object(raw_markdown_runtime, "_sync_directory", side_effect=OSError("backup sync failed")):
-                with self.assertRaisesRegex(OSError, "backup sync failed"):
-                    plan.write_if_changed(path)
+            with (
+                patch.object(raw_markdown_runtime, "_sync_directory", side_effect=OSError("backup sync failed")),
+                self.assertRaisesRegex(OSError, "backup sync failed"),
+            ):
+                plan.write_if_changed(path)
             self.assertEqual(path.read_bytes(), original)
             self.assertFalse(raw_normalization_recovery_root(vault).exists())
 
@@ -635,11 +680,42 @@ Body text.
                 if content == plan.text.encode("utf-8"):
                     raise KeyboardInterrupt("injected interrupt")
 
-            with patch.object(raw_markdown_runtime, "_write_source_bytes", side_effect=interrupt_after_write):
-                with self.assertRaisesRegex(KeyboardInterrupt, "injected interrupt"):
-                    plan.write_if_changed(path)
+            with (
+                patch.object(raw_markdown_runtime, "_write_source_bytes", side_effect=interrupt_after_write),
+                self.assertRaisesRegex(KeyboardInterrupt, "injected interrupt"),
+            ):
+                plan.write_if_changed(path)
             self.assertEqual(path.read_bytes(), original)
             self.assertFalse(raw_normalization_recovery_root(vault).exists())
+
+    def test_post_write_verification_failure_retains_recovery_and_rolls_back_earlier_write(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            first, second = vault / "a.md", vault / "b.md"
+            first.write_bytes(b"# First\r\n")
+            second.write_bytes(b"# Second\r\n")
+            plans = [(path, normalize_raw_markdown_file(vault, path)) for path in (first, second)]
+            writer = raw_markdown_runtime._write_source_bytes
+            second_content = plans[1][1].text.encode("utf-8")
+            first_backup = _recovery_backup(vault, first)
+            second_backup = _recovery_backup(vault, second)
+
+            def corrupt_second_write(handle: BinaryIO, content: bytes) -> None:
+                writer(handle, b"# Unexpected bytes\n" if content == second_content else content)
+
+            with (
+                patch.object(raw_markdown_runtime, "_write_source_bytes", side_effect=corrupt_second_write),
+                self.assertRaisesRegex(OSError, "recovery backup retained"),
+            ):
+                write_raw_markdown_updates(plans)
+            self.assertEqual(first.read_bytes(), b"# First\r\n")
+            self.assertFalse(first_backup.parent.exists())
+            # Verification cannot distinguish unexpected storage bytes from an
+            # intervening edit; preserve both the current bytes and the original.
+            self.assertEqual(second.read_bytes(), b"# Unexpected bytes\n")
+            self.assertEqual(second_backup.read_bytes(), b"# Second\r\n")
+            with self.assertRaises(FileExistsError):
+                normalize_raw_markdown_file(vault, second).write_if_changed(second)
 
     def test_batch_preflight_rejects_replaced_source_even_with_same_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -692,9 +768,11 @@ Body text.
                     raise OSError("injected second write failure")
                 writer(handle, content)
 
-            with patch.object(raw_markdown_runtime, "_write_source_bytes", side_effect=fail_second_write):
-                with self.assertRaisesRegex(OSError, "rollback/cleanup issues" if conflict else "injected second write failure"):
-                    main(["--vault", str(vault), "--write", "--report-out", "report.json"])
+            with (
+                patch.object(raw_markdown_runtime, "_write_source_bytes", side_effect=fail_second_write),
+                self.assertRaisesRegex(OSError, "rollback/cleanup issues" if conflict else "injected second write failure"),
+            ):
+                main(["--vault", str(vault), "--write", "--report-out", "report.json"])
             self.assertEqual(second.read_bytes(), b"# Second\r\n")
             self.assertFalse(second_backup.parent.exists())
             self.assertEqual(report.read_bytes(), b"{}")
