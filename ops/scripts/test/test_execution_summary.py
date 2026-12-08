@@ -119,6 +119,7 @@ from ops.scripts.test.test_execution_reuse_runtime import (
     REUSE_MISMATCH_SOURCE_TREE,
     ReuseCurrentnessRequest,
     reuse_currentness_diagnostics_from_state,
+    reuse_preflight_diagnostics,
 )
 from ops.scripts.test.test_execution_selection_runtime import (
     FULL_SUITE_COMMAND,
@@ -850,6 +851,12 @@ def reuse_currentness_diagnostics(
     deselection_policy_path: str | None = None,
     collect_timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
+    semantic = _semantic_command_text(vault, command)
+    rejection = reuse_preflight_diagnostics(
+        vault, existing, suite=suite, current_semantic_command=semantic, collect_nodeids=collect_nodeids,
+    )
+    if rejection is not None:
+        return rejection
     current_deselected_tests = structured_deselected_tests(
         command,
         vault=vault,
@@ -1186,8 +1193,15 @@ def _write_and_print_report(vault: Path, report: dict[str, Any], out_path: str |
 
 def _run_aggregate_cli(vault: Path, args: argparse.Namespace) -> int:
     from ops.scripts.test.test_execution_aggregate_runtime import (
+        aggregate_reuse_preflight,
         requested_aggregate_inputs,
     )
+
+    if args.reuse_only:
+        rejection = aggregate_reuse_preflight(vault, args.reuse_from or args.out, suite=args.suite)
+        if rejection is not None:
+            print(json.dumps({"summary_mode": "aggregate", "reuse_diagnostics": rejection}, ensure_ascii=False, indent=2))
+            return 1
 
     # Collection can run project hooks. Finish it before reading the tree,
     # enumerating shards, or validating any artifacts that those hooks can change.

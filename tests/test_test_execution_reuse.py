@@ -520,10 +520,12 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, producer: str)
                   f"|pytest_options={env['pytest_options_sha256']}|{plugin}"
                   f"|legacy_bracket_paths={env['junit_legacy_bracket_paths']}|junit_prefix={env['junit_prefix']}")
     report["toolchain_fingerprint"] = hashlib.sha256(legacy.encode()).hexdigest()[:16]
-    diagnostics = reuse_currentness_diagnostics(
-        report, vault=tmp_path, command=command, suite="unit",
-        collect_nodeids=False, collect_nodeid_digest=None,
-    )
+    with patch("ops.scripts.test.test_execution_summary.execution_environment_and_targets") as probe:
+        diagnostics = reuse_currentness_diagnostics(
+            report, vault=tmp_path, command=command, suite="unit",
+            collect_nodeids=False, collect_nodeid_digest=None,
+        )
+    probe.assert_not_called()
     assert diagnostics["reason"] == REUSE_MISMATCH_INTERPRETER_TOOLCHAIN
     with pytest.raises(ValueError, match="launcher fingerprint"):
         build_reused_report(tmp_path, existing=report, command=command, suite="unit")
@@ -532,6 +534,89 @@ def test_old_fingerprints_require_fresh_execution(tmp_path: Path, producer: str)
     path.write_text(json.dumps(report), encoding="utf-8")
     aggregate = build_aggregate_report(tmp_path, shard_paths=["ops/reports/shard.json"], suite="unit")
     assert aggregate["status"] == "fail"
+
+
+def test_direct_reuse_rejects_ineligible_evidence_before_collection(tmp_path: Path) -> None:
+    seed_minimal_vault(tmp_path)
+    command = [sys.executable, "-m", "pytest"]
+    report = build_report(
+        tmp_path, command=command, suite="unit", duration_ms=1, context=_fixed_context(),
+        result=_result(returncode=0, stdout="1 passed"),
+    )
+    cases = (
+        ({}, REUSE_MISMATCH_MISSING_SUMMARY, "status"),
+        ({**report, "status": "fail"}, REUSE_MISMATCH_MISSING_SUMMARY, "status"),
+        ({**report, "suite": "other"}, REUSE_MISMATCH_COMMAND_IDENTITY, "suite"),
+        ({**report, "semantic_command": "-m pytest other.py"}, REUSE_MISMATCH_COMMAND_IDENTITY, "semantic_command"),
+        ({**report, "evidence_artifact_consistency": {"status": "fail"}}, REUSE_MISMATCH_COMMAND_IDENTITY, "execution_evidence"),
+        ({**report, "toolchain_fingerprint": "unavailable"}, REUSE_MISMATCH_INTERPRETER_TOOLCHAIN, "toolchain_fingerprint"),
+    )
+    with patch("ops.scripts.test.test_execution_summary.execution_environment_and_targets") as probe:
+        for existing, reason, failed in cases:
+            diagnostics = reuse_currentness_diagnostics(
+                existing, vault=tmp_path, command=command, suite="unit",
+                collect_nodeids=False, collect_nodeid_digest=None,
+            )
+            assert diagnostics["reason"] == reason
+            assert diagnostics["checks"][failed] is False
+            assert diagnostics["reusable"] is False
+            assert diagnostics["result_reusable"] is False
+            assert "test_target_fingerprints" not in diagnostics["checks"]
+        probe.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["missing", "malformed"])
+def test_aggregate_reuse_only_rejects_unavailable_summary_without_collection(
+    tmp_path: Path, kind: str, capsys: pytest.CaptureFixture[str],
+) -> None:
+    seed_minimal_vault(tmp_path)
+    source = tmp_path / "tmp/aggregate.json"
+    if kind == "malformed":
+        source.parent.mkdir(exist_ok=True)
+        source.write_text("{", encoding="utf-8")
+    with patch("ops.scripts.test.test_execution_aggregate_runtime.requested_aggregate_inputs") as probe:
+        diagnostics = reusable_aggregate_summary_diagnostics(tmp_path, source, suite="unit")
+        assert diagnostics["reusable"] is False
+        assert diagnostics["reason"].startswith("summary_unavailable:")
+        assert summary_main([
+            "--vault", str(tmp_path), "--suite", "unit", "--aggregate", "--reuse-only",
+            "--reuse-from", str(source), "--out", "tmp/reused.json",
+        ]) == 1
+        probe.assert_not_called()
+    assert json.loads(capsys.readouterr().out)["reuse_diagnostics"]["reason"] == diagnostics["reason"]
+    assert not (tmp_path / "tmp/reused.json").exists()
+    if kind == "malformed":
+        assert source.read_text(encoding="utf-8") == "{"
+
+
+def test_aggregate_reuse_only_rejects_invalid_recorded_toolchain_without_collection(tmp_path: Path) -> None:
+    seed_minimal_vault(tmp_path)
+    command = [sys.executable, "-m", "pytest"]
+    report = build_report(
+        tmp_path, command=command, suite="unit", duration_ms=1, context=_fixed_context(),
+        result=_result(returncode=0, stdout="1 passed"),
+    )
+    shard_path = tmp_path / "tmp/shard.json"
+    shard_path.parent.mkdir(exist_ok=True)
+    shard_path.write_text(json.dumps(report), encoding="utf-8")
+    aggregate = build_aggregate_report(tmp_path, shard_paths=[str(shard_path)], suite="unit", context=_fixed_context())
+    assert aggregate["status"] == "pass"
+    aggregate["toolchain_fingerprint"] = "unavailable"
+    cache = tmp_path / "tmp/aggregate.json"
+    cache.write_text(json.dumps(aggregate), encoding="utf-8")
+    before = cache.read_bytes()
+    with patch("ops.scripts.test.test_execution_aggregate_runtime.requested_aggregate_inputs") as probe:
+        diagnostics = reusable_aggregate_summary_diagnostics(tmp_path, cache, suite="unit")
+        assert diagnostics["reason"] == "not_current:toolchain_fingerprint"
+        assert diagnostics["result_reusable"] is False
+        assert summary_main([
+            "--vault", str(tmp_path), "--suite", "unit", "--aggregate", "--reuse-only",
+            "--reuse-from", str(cache), "--out", "tmp/reused.json",
+            "--refresh-revision-if-same-tree", "--", *command,
+        ]) == 1
+        probe.assert_not_called()
+    assert cache.read_bytes() == before
+    assert not (tmp_path / "tmp/reused.json").exists()
 
 
 def test_reuse_validates_recorded_counts_instead_of_truncated_output(tmp_path: Path) -> None:
