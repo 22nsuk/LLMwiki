@@ -337,6 +337,9 @@ Body text.
                 ("extra: {!!timestamp 2025-01-02: first, '2025-01-02': second}", "duplicate JSON key"),
                 ("extra: {42: first, '42': second}", "duplicate JSON key"),
                 ("extra: {true: boolean case, 1: integer case}", "colliding YAML keys"),
+                ("title: first\ntitle: second", "duplicate YAML keys"),
+                ("extra: {name: first, name: second}", "duplicate YAML keys"),
+                ("extra: {<<: {name: first, name: second}}", "duplicate YAML keys"),
                 ("samples: !!set {.inf}", "JSON compliant"),
                 (r'extra: "\uD800"', "surrogates not allowed"),
             ]
@@ -344,11 +347,49 @@ Body text.
                 with self.subTest(field=field):
                     source = f"---\n{field}\n---\nBody.\n"
                     second.write_text(source)
-                    with self.assertRaisesRegex(ValueError, error):
-                        main(["--vault", str(vault), "--write", "--report-out", "report.json"])
-                    self.assertEqual(first.read_text(), "# First\n")
-                    self.assertEqual(second.read_text(), source)
-                    self.assertEqual(report.read_text(), "{}")
+                    for flags in ([], ["--write"]):
+                        with self.assertRaisesRegex(ValueError, error):
+                            main(["--vault", str(vault), "--report-out", "report.json", *flags])
+                        self.assertEqual(first.read_text(), "# First\n")
+                        self.assertEqual(second.read_text(), source)
+                        self.assertEqual(report.read_text(), "{}")
+
+    def test_report_destination_cannot_replace_a_normalized_source(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        for alias_kind in ("direct", "hardlink", "symlink"):
+            with self.subTest(alias=alias_kind), tempfile.TemporaryDirectory() as temp_dir:
+                vault = Path(temp_dir)
+                seed_minimal_vault(vault)
+                raw = vault / "raw"
+                raw.mkdir(exist_ok=True)
+                earlier, source = raw / "a.md", raw / "b.md"
+                earlier.write_bytes(b"# Earlier\n")
+                source.write_bytes(b"# Source\n")
+                destination = source
+                if alias_kind != "direct":
+                    destination = vault / "report.json"
+                    if alias_kind == "hardlink":
+                        destination.hardlink_to(source)
+                    else:
+                        try:
+                            destination.symlink_to(source)
+                        except OSError as exc:
+                            if getattr(exc, "winerror", None) == 1314:
+                                self.skipTest("symlink creation requires Windows privileges")
+                            raise
+                for target in ("raw", "raw/b.md"):
+                    for flags in ([], ["--write"]):
+                        with self.subTest(target=target, write=bool(flags)):
+                            with self.assertRaisesRegex(ValueError, "report would overwrite a source file"):
+                                main([
+                                    "--vault", str(vault), "--path", target,
+                                    "--report-out", destination.relative_to(vault).as_posix(), *flags,
+                                ])
+                            self.assertEqual(earlier.read_bytes(), b"# Earlier\n")
+                            self.assertEqual(source.read_bytes(), b"# Source\n")
+                            self.assertEqual(destination.read_bytes(), b"# Source\n")
+                            self.assertTrue(source.samefile(destination))
 
     def test_banner_closes_before_article_within_paragraph(self) -> None:
         opening = "This website uses cookies"

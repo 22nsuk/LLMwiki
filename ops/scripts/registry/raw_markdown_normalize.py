@@ -68,6 +68,7 @@ def _normalize_with_report(
     write: bool,
     policy_path: str | None = None,
     context: RuntimeContext | None = None,
+    report_destination: Path | None = None,
 ) -> tuple[dict, str]:
     policy, resolved_policy_path = load_policy(vault, policy_path)
     runtime_context = context or RuntimeContext.from_policy(policy)
@@ -109,6 +110,22 @@ def _normalize_with_report(
                 "manual_review_reasons": result.manual_review_reasons,
             }
         )
+
+    # A report is a separate artifact, not a replacement for its input.
+    # Check inode identity as well as ordinary paths, including aliases,
+    # before any of the planned source writes or the report write.
+    if report_destination is not None:
+        try:
+            destination_stat = report_destination.stat()
+        except FileNotFoundError:
+            pass
+        else:
+            destination_identity = (destination_stat.st_dev, destination_stat.st_ino)
+            if destination_identity in file_plans:
+                source_path, _ = file_plans[destination_identity]
+                raise ValueError(
+                    f"normalization report would overwrite a source file: {report_path(vault, source_path)}"
+                )
 
     mode = "write" if write else "report-only"
     report = {
@@ -155,9 +172,11 @@ def main(argv: list[str] | None = None) -> None:
 
     vault = Path(args.vault)
     target_path = resolve_output_path(vault, args.path, default_relative_path="raw")
-    _, text = _normalize_with_report(vault, target_path, write=args.write, policy_path=args.policy)
-    if args.report_out:
-        destination = resolve_output_path(vault, args.report_out)
+    destination = resolve_output_path(vault, args.report_out) if args.report_out else None
+    _, text = _normalize_with_report(
+        vault, target_path, write=args.write, policy_path=args.policy, report_destination=destination,
+    )
+    if destination is not None:
         write_output_text(destination, text)
     else:
         print(text)
