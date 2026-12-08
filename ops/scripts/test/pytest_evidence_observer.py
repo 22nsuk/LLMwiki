@@ -12,7 +12,8 @@ import platform
 import shutil
 import sys
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from importlib.machinery import EXTENSION_SUFFIXES
 from importlib.util import find_spec
 from pathlib import Path
@@ -595,13 +596,9 @@ def _worker_lifecycle(config: pytest.Config, session: pytest.Session) -> int:
     return 0
 
 
-@pytest.hookimpl(hookwrapper=True, tryfirst=True)
-def pytest_collection(session: pytest.Session) -> Iterator[None]:
-    config = session.config
-    if _parsed_settings not in config.stash:
-        yield
-        return
-    changes = _configuration_changes(config, "before_collection")
+@contextmanager
+def _observe_collection_selection(config: pytest.Config, changes: dict[str, str]) -> Iterator[None]:
+    """Own the temporary pytest/pluggy dispatch override for collection."""
     manager = config.pluginmanager
     dispatch = manager._inner_hookexec
 
@@ -632,6 +629,21 @@ def pytest_collection(session: pytest.Session) -> Iterator[None]:
         patch.setattr(defaults, "_getconftest_pathlist", lambda *args, **kwargs: None)
         patch.setattr(manager, "_inner_hookexec", observe)
         yield
+
+
+def _record_fixture_plan(item: pytest.Item, fixtures: Sequence[str]) -> None:
+    item.stash[_fixture_plan] = frozenset(fixtures)
+
+
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_collection(session: pytest.Session) -> Iterator[None]:
+    config = session.config
+    if _parsed_settings not in config.stash:
+        yield
+        return
+    changes = _configuration_changes(config, "before_collection")
+    with _observe_collection_selection(config, changes):
+        yield
     # Include late conftests before tests or teardown can reset the settings.
     changes.update(_configuration_changes(config, "after_collection"))
     if config.pluginmanager.hasplugin("dsession"):
@@ -642,7 +654,10 @@ def pytest_collection(session: pytest.Session) -> Iterator[None]:
             changes["controller_plugins"] = controller_plugins
     else:
         try:
-            marks = _collected_item_marks(session.items)
+            marks = _CollectionItemEvidence(
+                config.stash.setdefault(_target_files, {}),
+                record_fixture_plan=_record_fixture_plan if _MODE == "execution" else None,
+            ).collect(session.items)
         except ValueError as exc:
             if _MODE != "execution":
                 _block_probe(str(exc))
@@ -655,26 +670,6 @@ def pytest_collection(session: pytest.Session) -> Iterator[None]:
     config.stash[_applied_settings] = changes
     if hasattr(config, "workerinput"):
         config.workeroutput["configuration_changes"] = changes
-
-
-def _collected_item_marks(items: Sequence[pytest.Item]) -> dict[str, str]:
-    marks: dict[str, str] = {}
-    source_files: dict[Path, str] = {}
-    owners: dict[int, list[tuple[str, int]]] = {}
-    for item in items:
-        if item.nodeid in marks:
-            raise ValueError(f"cannot distinguish duplicate pytest node ID: {item.nodeid}")
-        marked = _item_evidence(item, source_files, owners)
-        if marked is None:
-            raise ValueError("cannot fingerprint collected pytest test, parameters or outcome marks")
-        marks[item.nodeid] = marked
-    # A subset must retain every item sharing a mutable parameter or fixture capture.
-    for group in owners.values():
-        if len(group) > 1:
-            group_hash = hashlib.sha256(json.dumps(group).encode()).digest()
-            for nodeid, index in group:
-                marks[nodeid] = hashlib.sha256(f"{marks[nodeid]}:{index}".encode() + group_hash).hexdigest()
-    return {nodeid: mark for nodeid, mark in marks.items() if mark}
 
 
 def _parameter_value(value: Any, containers: dict[int, tuple[int, Any]]) -> Any:
@@ -717,66 +712,8 @@ def _fixture_binding(
     return definition.scope, func.__module__, func.__qualname__, origin, code.co_firstlineno, digest, captures
 
 
-def _test_function_binding(
-    item: pytest.Function, files: dict[Path, str], containers: dict[int, tuple[int, Any]],
-) -> tuple:
-    # As in pytest's own source reporting, unwrap a decorated test to find its
-    # definition. Imported and inherited tests can live outside the collector.
-    func = item.obj
-    if isinstance(func, MethodType) and (func.__self__ is item.instance or func.__self__ is item.cls):
-        func = func.__func__
-    if not isinstance(func, FunctionType):
-        raise ValueError("opaque pytest test callable")
-    unwrapped = get_real_func(func)
-    if not isinstance(unwrapped, FunctionType):
-        raise ValueError("opaque pytest test definition")
-    definition = unwrapped
-    # Hypothesis publishes the user test separately from its generated runner.
-    # Fingerprint the actual selected definition and its captures.
-    if getattr(definition, "is_hypothesis_test", False):
-        inner_test = getattr(getattr(definition, "hypothesis", None), "inner_test", None)
-        if not isinstance(inner_test, FunctionType):
-            raise ValueError("opaque Hypothesis test definition")
-        definition = inner_test
-    code = definition.__code__
-    path = Path(code.co_filename)
-    if not path.is_absolute():
-        raise ValueError("missing pytest test definition file")
-    # A file digest cannot distinguish two implementations selected under one
-    # node ID. Record the definition even when the collector owns its file.
-    location = (_path_identity(path, item.config.invocation_params.dir), code.co_firstlineno, code.co_qualname)
-    inputs = _function_inputs(definition, files, containers)
-    if path != item.path:
-        item.config.stash[_target_files][str(path)] = files[path]
-    # Wrapper state matters even when the original definition is in the
-    # collection file. Bind every ordinary wrapper, including nested wrappers.
-    # The supported Hypothesis runner is handled through its published user test.
-    wrappers = []
-    while func is not unwrapped:
-        wrapped = getattr(func, "__wrapped__", None)
-        if not isinstance(wrapped, FunctionType):
-            raise ValueError("opaque pytest test wrapper")
-        code = func.__code__
-        wrapper_path = Path(code.co_filename)
-        if not wrapper_path.is_absolute():
-            raise ValueError("missing pytest test wrapper file")
-        wrapper_inputs = _function_inputs(func, files, containers, wrapped=wrapped)
-        if wrapper_path != item.path:
-            item.config.stash[_target_files][str(wrapper_path)] = files[wrapper_path]
-        wrappers.append((_path_identity(wrapper_path, item.config.invocation_params.dir),
-                         code.co_firstlineno, code.co_qualname, wrapper_inputs))
-        func = wrapped
-    return (*location, inputs, wrappers) if wrappers else (*location, inputs)
-
-
-def _item_evidence(
-    item: pytest.Item, source_files: dict[Path, str], owners: dict[int, list[tuple[str, int]]],
-) -> str | None:
-    disposition = _collection_outcome(item)
-    callspec = getattr(item, "callspec", None)
-    filters = [arg for mark in item.iter_markers("filterwarnings") for arg in mark.args]
-    if disposition is None or any(type(arg) is not str for arg in filters):
-        return None
+def _item_fixture_inputs(item: pytest.Item) -> tuple[Sequence[str], Mapping[str, Sequence[Any]]]:
+    """Read the pytest-specific fixture plan without changing its setup order."""
     fixtures = getattr(item, "fixturenames", ())
     fixture_info = getattr(item, "_fixtureinfo", None)
     definitions = getattr(fixture_info, "name2fixturedefs", {})
@@ -786,46 +723,141 @@ def _item_evidence(
         extra, defs = item.session._fixturemanager.getfixtureclosure(item, ("doctest_namespace",), set())
         fixtures = [*fixtures, *(name for name in extra if name not in fixtures)]
         definitions = {**defs, **definitions}
-    if _MODE == "execution":
-        item.stash[_fixture_plan] = frozenset(fixtures)
-    inputs: dict[str, Any] = {"outcome": disposition, "warning_filters": filters}
-    if callspec is not None:
-        if not isinstance(item, pytest.Function):
+    return fixtures, definitions
+
+
+class _CollectionItemEvidence:
+    """One collection's fingerprints and shared-container identities.
+
+    The hook layer supplies the target inventory and optional execution-only
+    fixture-plan recorder. No mode, worker, or session stash is owned here.
+    """
+
+    def __init__(
+        self, target_files: dict[str, str], *,
+        record_fixture_plan: Callable[[pytest.Item, Sequence[str]], None] | None,
+    ) -> None:
+        self._target_files = target_files
+        self._record_fixture_plan = record_fixture_plan
+        self._source_files: dict[Path, str] = {}
+        self._owners: dict[int, list[tuple[str, int]]] = {}
+
+    def collect(self, items: Sequence[pytest.Item]) -> dict[str, str]:
+        marks: dict[str, str] = {}
+        for item in items:
+            if item.nodeid in marks:
+                raise ValueError(f"cannot distinguish duplicate pytest node ID: {item.nodeid}")
+            marked = self._item_evidence(item)
+            if marked is None:
+                raise ValueError("cannot fingerprint collected pytest test, parameters or outcome marks")
+            marks[item.nodeid] = marked
+        # A subset must retain every item sharing a mutable parameter or fixture capture.
+        for group in self._owners.values():
+            if len(group) > 1:
+                group_hash = hashlib.sha256(json.dumps(group).encode()).digest()
+                for nodeid, index in group:
+                    marks[nodeid] = hashlib.sha256(f"{marks[nodeid]}:{index}".encode() + group_hash).hexdigest()
+        return {nodeid: mark for nodeid, mark in marks.items() if mark}
+
+    def _test_function_binding(
+        self, item: pytest.Function, containers: dict[int, tuple[int, Any]],
+    ) -> tuple:
+        files = self._source_files
+        # As in pytest's own source reporting, unwrap a decorated test to find its
+        # definition. Imported and inherited tests can live outside the collector.
+        func = item.obj
+        if isinstance(func, MethodType) and (func.__self__ is item.instance or func.__self__ is item.cls):
+            func = func.__func__
+        if not isinstance(func, FunctionType):
+            raise ValueError("opaque pytest test callable")
+        unwrapped = get_real_func(func)
+        if not isinstance(unwrapped, FunctionType):
+            raise ValueError("opaque pytest test definition")
+        definition = unwrapped
+        # Hypothesis publishes the user test separately from its generated runner.
+        # Fingerprint the actual selected definition and its captures.
+        if getattr(definition, "is_hypothesis_test", False):
+            inner_test = getattr(getattr(definition, "hypothesis", None), "inner_test", None)
+            if not isinstance(inner_test, FunctionType):
+                raise ValueError("opaque Hypothesis test definition")
+            definition = inner_test
+        code = definition.__code__
+        path = Path(code.co_filename)
+        if not path.is_absolute():
+            raise ValueError("missing pytest test definition file")
+        # A file digest cannot distinguish two implementations selected under one
+        # node ID. Record the definition even when the collector owns its file.
+        location = (_path_identity(path, item.config.invocation_params.dir), code.co_firstlineno, code.co_qualname)
+        inputs = _function_inputs(definition, files, containers)
+        if path != item.path:
+            self._target_files[str(path)] = files[path]
+        # Wrapper state matters even when the original definition is in the
+        # collection file. Bind every ordinary wrapper, including nested wrappers.
+        # The supported Hypothesis runner is handled through its published user test.
+        wrappers = []
+        while func is not unwrapped:
+            wrapped = getattr(func, "__wrapped__", None)
+            if not isinstance(wrapped, FunctionType):
+                raise ValueError("opaque pytest test wrapper")
+            code = func.__code__
+            wrapper_path = Path(code.co_filename)
+            if not wrapper_path.is_absolute():
+                raise ValueError("missing pytest test wrapper file")
+            wrapper_inputs = _function_inputs(func, files, containers, wrapped=wrapped)
+            if wrapper_path != item.path:
+                self._target_files[str(wrapper_path)] = files[wrapper_path]
+            wrappers.append((_path_identity(wrapper_path, item.config.invocation_params.dir),
+                             code.co_firstlineno, code.co_qualname, wrapper_inputs))
+            func = wrapped
+        return (*location, inputs, wrappers) if wrappers else (*location, inputs)
+
+    def _item_evidence(self, item: pytest.Item) -> str | None:
+        disposition = _collection_outcome(item)
+        callspec = getattr(item, "callspec", None)
+        filters = [arg for mark in item.iter_markers("filterwarnings") for arg in mark.args]
+        if disposition is None or any(type(arg) is not str for arg in filters):
             return None
-        bindings = {}
-        for name in callspec.params:
-            defs = definitions.get(name)
-            if not defs:
-                return None
-            # Pytest implements direct values with a synthetic pass-through fixture.
-            direct = defs[-1].func is get_direct_param_fixture_func
-            bindings[name] = (direct, callspec._arg2scope[name].value, callspec.indices[name])
-        inputs["bindings"] = bindings
-    try:
-        # One identity map covers every value the item can receive, including
-        # aliases between fixture captures and parametrized inputs.
-        containers: dict[int, tuple[int, Any]] = {}
-        if isinstance(item, pytest.Function):
-            inputs["test_function"] = _test_function_binding(item, source_files, containers)
-        elif callspec is None and not filters and not fixtures:
-            return disposition
+        fixtures, definitions = _item_fixture_inputs(item)
+        if self._record_fixture_plan is not None:
+            self._record_fixture_plan(item, fixtures)
+        inputs: dict[str, Any] = {"outcome": disposition, "warning_filters": filters}
         if callspec is not None:
-            inputs["parameters"] = _parameter_value(callspec.params, containers)
-        # An overriding fixture can request its parent by the same name.
-        root = item.config.invocation_params.dir
-        inputs["fixtures"] = [
-            (name, [_fixture_binding(definition, root, source_files, containers) for definition in definitions.get(name, ())])
-            for name in fixtures
-        ]
-        encoded = json.dumps(inputs, separators=(",", ":")).encode()
-    except (OSError, ValueError, RecursionError):
-        return None
-    # pytest's outer parameter mapping is bookkeeping, not a test input.
-    for identity, (index, container) in containers.items():
-        if type(container) in (list, dict) and (callspec is None or container is not callspec.params):
-            owners.setdefault(identity, []).append((item.nodeid, index))
-    # Only the digest crosses the worker and report boundaries.
-    return hashlib.sha256(encoded).hexdigest()
+            if not isinstance(item, pytest.Function):
+                return None
+            bindings = {}
+            for name in callspec.params:
+                defs = definitions.get(name)
+                if not defs:
+                    return None
+                # Pytest implements direct values with a synthetic pass-through fixture.
+                direct = defs[-1].func is get_direct_param_fixture_func
+                bindings[name] = (direct, callspec._arg2scope[name].value, callspec.indices[name])
+            inputs["bindings"] = bindings
+        try:
+            # One identity map covers every value the item can receive, including
+            # aliases between fixture captures and parametrized inputs.
+            containers: dict[int, tuple[int, Any]] = {}
+            if isinstance(item, pytest.Function):
+                inputs["test_function"] = self._test_function_binding(item, containers)
+            elif callspec is None and not filters and not fixtures:
+                return disposition
+            if callspec is not None:
+                inputs["parameters"] = _parameter_value(callspec.params, containers)
+            # An overriding fixture can request its parent by the same name.
+            root = item.config.invocation_params.dir
+            inputs["fixtures"] = [
+                (name, [_fixture_binding(definition, root, self._source_files, containers) for definition in definitions.get(name, ())])
+                for name in fixtures
+            ]
+            encoded = json.dumps(inputs, separators=(",", ":")).encode()
+        except (OSError, ValueError, RecursionError):
+            return None
+        # pytest's outer parameter mapping is bookkeeping, not a test input.
+        for identity, (index, container) in containers.items():
+            if type(container) in (list, dict) and (callspec is None or container is not callspec.params):
+                self._owners.setdefault(identity, []).append((item.nodeid, index))
+        # Only the digest crosses the worker and report boundaries.
+        return hashlib.sha256(encoded).hexdigest()
 
 
 def _mark_active(mark: pytest.Mark) -> bool | None:

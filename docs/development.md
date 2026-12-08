@@ -296,6 +296,13 @@ launcher, including when the original collection registered no additional plugin
 For an editable distribution the launcher resolves and hashes the modules and
 packages declared in its top-level metadata. If it cannot identify those
 sources, the probe declines reuse.
+The evidence observer is copied as a single private plugin into the selected
+launcher. Its collection hook owns observation ordering and execution-only
+fixture-plan publication; the collection selection context owns the temporary
+pytest/pluggy dispatch override. Per-item evidence owns source digests and
+shared-container identity for one collection, using an explicit target
+inventory and fixture-plan recorder. Keep these boundaries when adapting
+pytest internals; do not add a second selection or fingerprinting algorithm.
 The collection fingerprint records startup registrations removed or replaced by
 later hooks. Certification requires workers to agree on collected IDs, files, plugin registrations,
 settings and per-item evidence. A disagreement preserves xdist's execution result and prevents reuse.

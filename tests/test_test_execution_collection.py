@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -8,6 +9,11 @@ from pathlib import Path
 
 import pytest
 
+from ops.scripts.core.command_runtime import run_with_timeout
+from ops.scripts.test.test_execution_command_runtime import (
+    execute_test_command,
+    probe_collected_inputs,
+)
 from ops.scripts.test.test_execution_summary import main as summary_main
 from tests.execution_summary_test_support import (
     python_for_test_commands as python_for_test_commands,
@@ -15,6 +21,52 @@ from tests.execution_summary_test_support import (
 from tests.minimal_vault_runtime import seed_minimal_vault
 
 pytestmark = [pytest.mark.report_contract, pytest.mark.report_contract_core]
+
+
+@pytest.mark.parametrize("workers", [0, 2], ids=["serial", "xdist"])
+def test_item_evidence_agrees_across_collection_and_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int,
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    seed_minimal_vault(vault)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    wrapper = tmp_path / "wrapper_support.py"
+    wrapper.write_text(
+        "from functools import wraps\n"
+        "def wrap(func):\n"
+        "    @wraps(func)\n"
+        "    def wrapped(*args, **kwargs): return func(*args, **kwargs)\n"
+        "    return wrapped\n",
+        encoding="utf-8",
+    )
+    (vault / "test_case.py").write_text(
+        "import pytest\nfrom wrapper_support import wrap\n"
+        "shared = []\n"
+        "@pytest.fixture\ndef answer(): return 42\n"
+        "@pytest.fixture\ndef dependent(answer, request): return request.getfixturevalue('answer')\n"
+        "@pytest.mark.parametrize('value', [shared, shared], ids=['first', 'second'])\n"
+        "@wrap\ndef test_case(value, dependent): assert value == [] and dependent == 42\n",
+        encoding="utf-8",
+    )
+    command = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider"]
+    if workers:
+        command.extend(["-p", "xdist.plugin", "-n", str(workers)])
+    collected = probe_collected_inputs(vault, command, timeout_seconds=30)
+    assert collected is not None
+    result, executed = execute_test_command(
+        command, observe=True, cwd=vault, timeout_seconds=30, runner=run_with_timeout,
+    )
+    assert result.returncode == 0
+    assert executed is not None
+    assert not executed.execution_blocker
+    expected = ["test_case.py::test_case[first]", "test_case.py::test_case[second]"]
+    assert collected.nodeids == executed.nodeids == expected
+    assert set(collected.outcome_marks) == set(expected)
+    assert executed.outcome_marks == collected.outcome_marks
+    assert executed.files == collected.files
+    assert collected.files[str(wrapper)] == hashlib.sha256(wrapper.read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize("distributed", [False, True], ids=["serial", "xdist"])
