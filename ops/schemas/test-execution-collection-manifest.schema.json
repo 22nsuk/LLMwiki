@@ -39,9 +39,29 @@
     "selection_kind": { "type": "string", "enum": ["full_suite", "selector_subset"] },
     "semantic_command": { "type": "string", "minLength": 1 },
     "semantic_command_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "toolchain_fingerprint": { "type": "string", "pattern": "^[a-f0-9]{16}$" },
+    "test_target_fingerprints": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "sha256"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+        }
+      }
+    },
     "nodeid_count": { "type": "integer", "minimum": 0 },
     "nodeids_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "skip_marked": { "description": "Legacy skip-only observation from earlier producers.", "type": "array", "uniqueItems": true, "items": { "type": "string" } },
+    "outcome_marks": {
+      "description": "Per-node collection evidence for outcome marks and parametrized inputs. Parameter values are stored only as digests.",
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
     "nodeids": {
+      "description": "Node IDs in observed pytest collection order. nodeids_sha256 hashes sorted membership.",
       "type": "array",
       "uniqueItems": true,
       "items": { "type": "string", "pattern": "^[^/\\\\][^\\r\\n]*\\.py::[^\\r\\n]+$" }

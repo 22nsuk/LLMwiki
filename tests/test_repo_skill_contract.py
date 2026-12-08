@@ -51,11 +51,10 @@ def _local_path_leaks(paths: list[Path]) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    "skill_root",
-    _skill_roots(SKILLS_ROOT),
-    ids=lambda path: path.name,
+    "skill_name", [path.name for path in _skill_roots(SKILLS_ROOT)],
 )
-def test_repo_skill_package_is_complete_and_public(skill_root: Path) -> None:
+def test_repo_skill_package_is_complete_and_public(skill_name: str) -> None:
+    skill_root = SKILLS_ROOT / skill_name
     skill_path = skill_root / "SKILL.md"
     openai_yaml_path = skill_root / "agents" / "openai.yaml"
     assert skill_path.is_file(), skill_path.relative_to(REPO_ROOT).as_posix()

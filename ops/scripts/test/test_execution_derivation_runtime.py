@@ -29,6 +29,13 @@ from ops.scripts.core.source_revision_runtime import resolve_source_revision
 from ops.scripts.core.source_tree_fingerprint_runtime import (
     release_source_tree_fingerprint,
 )
+from ops.scripts.test.test_execution_command_runtime import (
+    ordered_nodeid_digest,
+    outcome_marks_digest,
+    outcome_marks_text,
+    recorded_collection_fingerprints,
+    recorded_toolchain_fingerprint,
+)
 from ops.scripts.test.test_execution_evidence_runtime import (
     junit_test_count_from_xml,
     nodeid_outcome_consistency,
@@ -57,7 +64,7 @@ def serialized_report_sha256(payload: Any) -> str:
     return sha256_text(f"{json.dumps(payload, ensure_ascii=False, indent=2)}\n")
 
 
-def canonical_nodeids(nodeids: Sequence[str]) -> list[str]:
+def _validated_nodeids(nodeids: Sequence[str]) -> list[str]:
     values = [str(nodeid).strip() for nodeid in nodeids]
     invalid = [
         nodeid
@@ -76,13 +83,15 @@ def canonical_nodeids(nodeids: Sequence[str]) -> list[str]:
     )
     if duplicates:
         raise ValueError(f"duplicate canonical pytest nodeid: {duplicates[0]}")
-    return sorted(values)
+    return values
+
+
+def canonical_nodeids(nodeids: Sequence[str]) -> list[str]:
+    return sorted(_validated_nodeids(nodeids))
 
 
 def nodeids_sha256(nodeids: Sequence[str]) -> str:
-    canonical = canonical_nodeids(nodeids)
-    payload = "\n".join(canonical)
-    return sha256_text(f"{payload}\n" if payload else "")
+    return ordered_nodeid_digest(canonical_nodeids(nodeids))
 
 
 def build_collection_manifest(
@@ -90,8 +99,12 @@ def build_collection_manifest(
     *,
     suite: str,
     semantic_command: str,
+    toolchain_fingerprint: str,
     nodeids: Sequence[str],
     selection_kind: str,
+    outcome_marks: dict[str, str] | None = None,
+    selection_identity: str | None = None,
+    test_target_fingerprints: list[dict[str, str]] | None = None,
     deselected_tests: list[dict[str, Any]],
     deselection_lifecycle: dict[str, Any],
     policy_path: str | None = None,
@@ -99,7 +112,7 @@ def build_collection_manifest(
 ) -> dict[str, Any]:
     if selection_kind not in {"full_suite", "selector_subset"}:
         raise ValueError(f"unsupported collection selection_kind: {selection_kind}")
-    canonical = canonical_nodeids(nodeids)
+    ordered = _validated_nodeids(nodeids)
     policy, resolved_policy_path = load_policy(vault, policy_path)
     runtime_context = context or RuntimeContext.from_policy(policy)
     generated_at = runtime_context.isoformat_z()
@@ -122,8 +135,11 @@ def build_collection_manifest(
             text_inputs={
                 "suite": suite,
                 "selection_kind": selection_kind,
+                **({"pytest_selection": selection_identity} if selection_identity is not None else {}),
                 "semantic_command": semantic_command,
-                "nodeids": "\n".join(canonical),
+                "nodeids": "\n".join(sorted(ordered)),
+                **({"pytest_outcome_marks": outcome_marks_text(outcome_marks)} if outcome_marks else {}),
+                "pytest_nodeids": "".join(f"{item}\n" for item in ordered),
                 "deselected_tests": json.dumps(
                     deselected_tests, sort_keys=True, separators=(",", ":")
                 ),
@@ -136,9 +152,12 @@ def build_collection_manifest(
         "selection_kind": selection_kind,
         "semantic_command": semantic_command,
         "semantic_command_sha256": sha256_text(semantic_command),
-        "nodeid_count": len(canonical),
-        "nodeids_sha256": nodeids_sha256(canonical),
-        "nodeids": canonical,
+        "toolchain_fingerprint": toolchain_fingerprint,
+        **({"test_target_fingerprints": test_target_fingerprints} if test_target_fingerprints is not None else {}),
+        "nodeid_count": len(ordered),
+        "nodeids_sha256": nodeids_sha256(ordered),
+        "nodeids": ordered,
+        **({"outcome_marks": dict(outcome_marks)} if outcome_marks else {}),
         "deselected_tests": deepcopy(deselected_tests),
         "deselection_lifecycle": deepcopy(deselection_lifecycle),
     }
@@ -149,8 +168,14 @@ def _collection_manifest_identity(
 ) -> dict[str, str]:
     """Keep a collection's recorded dependencies with every portable reference."""
     return {
+        "toolchain_fingerprint": str(manifest["toolchain_fingerprint"]),
+        **({"collection_plugins_digest": digest} if (digest := manifest["input_fingerprints"].get("collection_plugins")) else {}),
+        **({"test_targets_sha256": canonical_json_sha256(manifest["test_target_fingerprints"])}
+           if "test_target_fingerprints" in manifest else {}),
         "manifest_schema": COLLECTION_MANIFEST_SCHEMA_PATH,
         "manifest_nodeids_sha256": str(manifest["nodeids_sha256"]),
+        "ordered_nodeids_sha256": ordered_nodeid_digest(manifest["nodeids"]),
+        **({"outcome_marks_sha256": marks_digest} if (marks_digest := outcome_marks_digest(manifest.get("outcome_marks", {}))) else {}),
         "source_tree_fingerprint": str(manifest["source_tree_fingerprint"]),
         "source_revision": str(manifest["source_revision"]),
         "local_corpus_policy": merge_local_corpus_policy_dependencies(vault, [manifest]),
@@ -162,6 +187,7 @@ def write_collection_manifest(
     manifest: dict[str, Any],
     out_path: str | Path,
 ) -> dict[str, Any]:
+    identity = _collection_manifest_identity(manifest, vault=vault)
     destination = write_schema_backed_report(
         SchemaBackedReportWriteRequest(
             vault=vault,
@@ -175,7 +201,7 @@ def write_collection_manifest(
     return {
         "manifest_path": report_path(vault, destination),
         "manifest_sha256": sha256_file(destination),
-        **_collection_manifest_identity(manifest, vault=vault),
+        **identity,
     }
 
 
@@ -191,6 +217,16 @@ def _resolve_collection_manifest_path(
     if not resolved.is_relative_to(vault_root):
         raise ValueError("collection manifest path is outside vault")
     return resolved
+
+
+def collection_manifest_bytes_match(vault: Path, digest: dict[str, Any]) -> bool:
+    if not digest.get("manifest_path"):
+        return True  # Inline collection has no sidecar.
+    try:
+        path = _resolve_collection_manifest_path(vault, digest["manifest_path"])
+        return hashlib.sha256(path.read_bytes()).hexdigest() == digest.get("manifest_sha256")
+    except (OSError, ValueError):
+        return False
 
 
 def load_collection_manifest_digest(
@@ -245,6 +281,14 @@ def _junit_summary_identity(summary: dict[str, Any]) -> dict[str, Any]:
     return matches[0]
 
 
+def summary_junit_prefix(summary: dict[str, Any]) -> str:
+    return str(_junit_summary_identity(summary).get("junit_prefix", summary["execution_environment"].get("junit_prefix", "")))
+
+
+def _target_pairs(payload: dict[str, Any]) -> set[tuple[str, str]]:
+    return {(item["path"], item["sha256"]) for item in payload.get("test_target_fingerprints", [])}
+
+
 def _validate_full_summary_collection_contract(
     summary: dict[str, Any],
     collection: dict[str, Any],
@@ -256,24 +300,33 @@ def _validate_full_summary_collection_contract(
         raise ValueError("full summary must be passing full-suite evidence")
     if collection.get("selection_kind") != "full_suite":
         raise ValueError("full collection manifest must use selection_kind=full_suite")
+    if collection["toolchain_fingerprint"] != recorded_toolchain_fingerprint(summary):
+        raise ValueError("summary/collection toolchain_fingerprint mismatch")
+    if "test_target_fingerprints" in collection and _target_pairs(collection) != _target_pairs(summary):
+        raise ValueError("full collection test files differ from parent execution")
     for field in ("source_revision", "source_tree_fingerprint"):
         if summary.get(field) != collection.get(field):
             raise ValueError(f"summary/collection {field} mismatch")
 
 
-def _validate_summary_collection_digest(
+def validate_summary_collection_digest(
     summary: dict[str, Any],
     collection: dict[str, Any],
-    collection_bytes: bytes,
+    manifest_sha256: str,
 ) -> None:
     digest = summary.get("pytest_collect_nodeid_digest", {})
+    order = ordered_nodeid_digest(collection["nodeids"])
+    if order != summary.get("input_fingerprints", {}).get("pytest_nodeids") or order != digest.get("ordered_nodeids_sha256", order):
+        raise ValueError("full collection order differs from parent execution; regenerate the full evidence")
+    if summary.get("input_fingerprints", {}).get("pytest_outcome_marks") != collection.get("input_fingerprints", {}).get("pytest_outcome_marks"):
+        raise ValueError("full collection outcome marks differ from parent execution")
     if digest.get("status") != "collected":
         raise ValueError("full summary collection digest must be collected")
     if digest.get("sha256") != collection.get("nodeids_sha256"):
         raise ValueError("summary/collection nodeid digest mismatch")
     if digest.get("nodeid_count") != collection.get("nodeid_count"):
         raise ValueError("summary/collection nodeid count mismatch")
-    if digest.get("manifest_sha256") != hashlib.sha256(collection_bytes).hexdigest():
+    if digest.get("manifest_sha256") != manifest_sha256:
         raise ValueError("summary/collection manifest file digest mismatch")
     if digest.get("manifest_nodeids_sha256") != collection.get("nodeids_sha256"):
         raise ValueError("summary/collection manifest nodeid digest mismatch")
@@ -309,8 +362,11 @@ def validate_full_suite_evidence_bindings(
     junit_bytes: bytes,
 ) -> dict[str, int]:
     _validate_full_summary_collection_contract(summary, collection)
-    _validate_summary_collection_digest(summary, collection, collection_bytes)
+    validate_summary_collection_digest(summary, collection, hashlib.sha256(collection_bytes).hexdigest())
     junit_count = _validate_summary_junit_digest(summary, junit_bytes)
+    environment = summary["execution_environment"]
+    _match_junit_cases(junit_bytes, collection["nodeids"], summary_junit_prefix(summary),
+                       environment.get("junit_legacy_bracket_paths", False))
     return {
         "collection_count": int(collection["nodeid_count"]),
         "junit_count": junit_count,
@@ -320,15 +376,27 @@ def validate_full_suite_evidence_bindings(
 def validate_collection_manifest_payload(manifest: dict[str, Any]) -> list[str]:
     blockers: list[str] = []
     try:
-        nodeids = canonical_nodeids(manifest.get("nodeids", []))
+        nodeids = _validated_nodeids(manifest.get("nodeids", []))
     except (TypeError, ValueError) as exc:
         return [str(exc)]
     if nodeids != manifest.get("nodeids"):
-        blockers.append("collection manifest nodeids are not in canonical sorted order")
+        blockers.append("collection manifest nodeids are not canonical")
+    if "skip_marked" in manifest:
+        blockers.append("legacy skip-only evidence; regenerate the collection manifest")
+    marks = manifest.get("outcome_marks", {})
+    if not isinstance(marks, dict) or not all(isinstance(value, str) for value in marks.values()):
+        return [*blockers, "collection manifest outcome marks must map node IDs to dispositions"]
+    if marks.keys() - set(nodeids) or manifest.get("input_fingerprints", {}).get("pytest_outcome_marks") != outcome_marks_digest(marks):
+        blockers.append("collection manifest outcome marks differ from recorded collection")
+    recorded_order = manifest.get("input_fingerprints", {}).get("pytest_nodeids")
+    if recorded_order is not None and recorded_order != ordered_nodeid_digest(nodeids):
+        blockers.append("collection manifest does not preserve its recorded node ID order; regenerate it")
     if int(manifest.get("nodeid_count", -1)) != len(nodeids):
         blockers.append("collection manifest nodeid_count does not match nodeids")
     if manifest.get("nodeids_sha256") != nodeids_sha256(nodeids):
         blockers.append("collection manifest nodeids_sha256 does not match nodeids")
+    if not manifest.get("toolchain_fingerprint"):
+        blockers.append("collection manifest missing pytest launcher fingerprint; regenerate the manifest")
     command = str(manifest.get("semantic_command", ""))
     if not command:
         blockers.append("collection manifest semantic_command is missing")
@@ -370,8 +438,10 @@ def _collection_manifest_reference(
         and manifest.get("source_tree_fingerprint")
         == digest.get("source_tree_fingerprint")
         and manifest.get("source_revision") == digest.get("source_revision")
+        and manifest.get("toolchain_fingerprint") == digest.get("toolchain_fingerprint")
         and manifest.get("nodeid_count") == digest.get("nodeid_count")
         and manifest.get("nodeids_sha256") == digest.get("sha256")
+        and ("ordered_nodeids_sha256" not in digest or digest["ordered_nodeids_sha256"] == ordered_nodeid_digest(manifest["nodeids"]))
         and (
             "local_corpus_policy" not in digest
             or digest["local_corpus_policy"]
@@ -407,7 +477,7 @@ def collection_manifest_reference_is_current(
 
 
 def rebind_collection_manifest_reference(
-    vault: Path, digest: dict[str, Any]
+    vault: Path, digest: dict[str, Any], out_path: str | Path | None = None,
 ) -> dict[str, Any]:
     reference = _collection_manifest_reference(vault, digest)
     if (
@@ -417,9 +487,17 @@ def rebind_collection_manifest_reference(
     ):
         raise ValueError("collection manifest reference is not same-tree rebindable")
     path, manifest = reference
-    rebound = deepcopy(manifest)
-    rebound["source_revision"] = resolve_source_revision(vault).revision
-    identity = write_collection_manifest(vault, rebound, path)
+    revision = resolve_source_revision(vault).revision
+    if out_path is None and revision == manifest["source_revision"]:
+        return digest
+    # Keep the bytes referenced by the execution shard intact across revision refreshes.
+    if out_path is None:
+        out_path = path.parent / "revisions" / sha256_text(revision) / path.name
+    destination = _resolve_collection_manifest_path(vault, out_path)
+    if destination == path:
+        raise ValueError("aggregate collection output must be separate from the shard manifest")
+    rebound = {**manifest, "source_revision": revision}
+    identity = write_collection_manifest(vault, rebound, destination)
     return {**digest, **identity}
 
 
@@ -427,28 +505,19 @@ def _xml_local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def _xunit_identity_for_nodeid(nodeid: str) -> tuple[str, str]:
-    parts: list[str] = []
-    segment_start = 0
-    bracket_depth = 0
-    index = 0
-    while index < len(nodeid):
-        character = nodeid[index]
-        if character == "[":
-            bracket_depth += 1
-        elif character == "]" and bracket_depth:
-            bracket_depth -= 1
-        elif bracket_depth == 0 and nodeid.startswith("::", index):
-            parts.append(nodeid[segment_start:index])
-            index += 2
-            segment_start = index
-            continue
-        index += 1
-    parts.append(nodeid[segment_start:])
-    if len(parts) < 2:
+def _xunit_identity_for_nodeid(nodeid: str, prefix: str, legacy_bracket_paths: bool) -> tuple[str, str]:
+    module, separator, tail = nodeid.partition("::")
+    if not separator:
         raise ValueError(f"nodeid has no test name: {nodeid}")
-    module_name = parts[0][:-3].replace("/", ".")
-    return ".".join([module_name, *parts[1:-1]]), parts[-1]
+    if legacy_bracket_paths and "[" in module:
+        # Older pytest JUnit writers split the entire address at the first
+        # bracket, even inside the filename. Only the leading path is dotted.
+        path, bracket, rest = nodeid.partition("[")
+        return prefix, path.replace("/", ".").removesuffix(".py") + bracket + rest
+    names, bracket, parameters = tail.partition("[")
+    *classes, test = names.split("::")
+    classname = ".".join([module.removesuffix(".py").replace("/", "."), *classes])
+    return (f"{prefix}.{classname}" if prefix else classname), test + bracket + parameters
 
 
 def _junit_outcome(testcase: ET.Element) -> str:
@@ -587,56 +656,48 @@ def _junit_subtest_total_for_suite(
     return subtests_passed
 
 
-def parse_junit_testcases(
-    junit_xml: str | bytes,
-    *,
-    expected_nodeids: Sequence[str],
-) -> dict[str, Any]:
+def _match_junit_cases(
+    raw: bytes, expected_nodeids: Sequence[str], junit_prefix: str, legacy_bracket_paths: bool,
+) -> list[tuple[ET.Element, list[tuple[str, ET.Element]]]]:
     expected = canonical_nodeids(expected_nodeids)
     identity_map: dict[tuple[str, str], str] = {}
     for nodeid in expected:
-        identity = _xunit_identity_for_nodeid(nodeid)
+        identity = _xunit_identity_for_nodeid(nodeid, junit_prefix, legacy_bracket_paths)
         if identity in identity_map:
             raise ValueError(
                 "collection nodeids are ambiguous under pytest xunit2 classname/name: "
                 f"{identity_map[identity]} and {nodeid}"
             )
         identity_map[identity] = nodeid
-    raw = junit_xml.encode("utf-8") if isinstance(junit_xml, str) else bytes(junit_xml)
     try:
         root = ET.fromstring(raw)
     except ET.ParseError as exc:
         raise ValueError(f"JUnit XML is unreadable: {exc}") from exc
-    outcomes: dict[str, str] = {}
+    seen: set[str] = set()
     unmatched: list[str] = []
     duplicates: list[str] = []
-    suite_cases: list[tuple[ET.Element, list[str]]] = []
-    subtests_by_nodeid: dict[str, int | None] = {}
+    suites: list[tuple[ET.Element, list[tuple[str, ET.Element]]]] = []
     for suite in _leaf_junit_suites(root):
-        testcase_outcomes: list[str] = []
+        cases: list[tuple[str, ET.Element]] = []
         testcases = [
             child for child in suite if _xml_local_name(str(child.tag)) == "testcase"
         ]
         for testcase in testcases:
             classname = testcase.attrib.get("classname")
             name = testcase.attrib.get("name")
-            if not classname or not name:
+            if classname is None or not name:
                 raise ValueError("JUnit testcase is missing xunit2 classname or name")
             matched_nodeid = identity_map.get((classname, name))
             if matched_nodeid is None:
                 unmatched.append(f"{classname}::{name}")
                 continue
-            if matched_nodeid in outcomes:
+            if matched_nodeid in seen:
                 duplicates.append(matched_nodeid)
                 continue
-            outcome = _junit_outcome(testcase)
-            outcomes[matched_nodeid] = outcome
-            testcase_outcomes.append(outcome)
-            subtests_by_nodeid[matched_nodeid] = _junit_subtests_passed_property(
-                testcase
-            )
-        suite_cases.append((suite, testcase_outcomes))
-    missing = sorted(set(expected) - set(outcomes))
+            seen.add(matched_nodeid)
+            cases.append((matched_nodeid, testcase))
+        suites.append((suite, cases))
+    missing = sorted(set(expected) - seen)
     if missing or duplicates or unmatched:
         details = []
         if missing:
@@ -648,6 +709,40 @@ def parse_junit_testcases(
         raise ValueError(
             "JUnit testcase authority derivation failed: " + "; ".join(details)
         )
+    return suites
+
+
+def verify_execution_nodeids(
+    vault: Path, digest: dict[str, Any], junit: dict[str, Any], *, junit_prefix: str, legacy_bracket_paths: bool = False,
+) -> None:
+    reference = _collection_manifest_reference(vault, digest)
+    if reference is None:
+        raise ValueError("collection manifest no longer matches its recorded digest")
+    payload = (vault / junit["path"]).read_bytes()
+    if hashlib.sha256(payload).hexdigest() != junit.get("sha256"):
+        raise ValueError("JUnit file no longer matches its recorded digest")
+    _match_junit_cases(payload, reference[1]["nodeids"], junit.get("junit_prefix", junit_prefix), legacy_bracket_paths)
+
+
+def parse_junit_testcases(
+    junit_xml: str | bytes,
+    *,
+    expected_nodeids: Sequence[str],
+    junit_prefix: str = "",
+    legacy_bracket_paths: bool = False,
+) -> dict[str, Any]:
+    raw = junit_xml.encode("utf-8") if isinstance(junit_xml, str) else bytes(junit_xml)
+    outcomes: dict[str, str] = {}
+    suite_cases: list[tuple[ET.Element, list[str]]] = []
+    subtests_by_nodeid: dict[str, int | None] = {}
+    for suite, cases in _match_junit_cases(raw, expected_nodeids, junit_prefix, legacy_bracket_paths):
+        testcase_outcomes = []
+        for nodeid, testcase in cases:
+            outcome = _junit_outcome(testcase)
+            outcomes[nodeid] = outcome
+            testcase_outcomes.append(outcome)
+            subtests_by_nodeid[nodeid] = _junit_subtests_passed_property(testcase)
+        suite_cases.append((suite, testcase_outcomes))
     junit_subtests_passed = sum(
         _junit_subtest_total_for_suite(
             suite,
@@ -783,6 +878,9 @@ def _derived_input_fingerprints(
             selected_manifest["semantic_command_sha256"]
         ),
     }
+    fingerprints.update(recorded_collection_fingerprints(selected_manifest))
+    if selection := selected_manifest.get("input_fingerprints", {}).get("pytest_selection"):
+        fingerprints["pytest_selection"] = selection
     # Keep policy binding even without an overlay so its creation invalidates
     # derived evidence through the same freshness checks as direct reports.
     for key in ("policy", "custom_policy_path"):
@@ -874,7 +972,7 @@ def _build_validated_subset_summary(
                 "total_wall_time_source": "command_plus_collect_only",
             },
             "counts": counts,
-            "test_target_fingerprints": [],
+            "test_target_fingerprints": deepcopy(selected_manifest.get("test_target_fingerprints", full_summary.get("test_target_fingerprints", []))),
             "deselected_tests": deselected_tests,
             "deselection_lifecycle": lifecycle,
             "pytest_marker_deselected_count": marker_deselected_count,
@@ -939,7 +1037,7 @@ def derive_subset_summary(
     if isinstance(selected_nodeids, dict):
         selected_manifest = selected_nodeids
     else:
-        exact_nodeids = canonical_nodeids(selected_nodeids)
+        exact_nodeids = _validated_nodeids(selected_nodeids)
         semantic_command = f"exact-nodeid-selection:{nodeids_sha256(exact_nodeids)}"
         selected_manifest = {
             "suite": REPORT_CONTRACT_SUMMARY_SUITE,
@@ -949,6 +1047,7 @@ def derive_subset_summary(
             "semantic_command": semantic_command,
             "semantic_command_sha256": sha256_text(semantic_command),
             "selection_kind": "selector_subset",
+            "toolchain_fingerprint": full_summary["toolchain_fingerprint"],
             "source_tree_fingerprint": full_summary.get("source_tree_fingerprint"),
             "source_revision": full_summary.get("source_revision"),
             "deselected_tests": [],
@@ -962,49 +1061,23 @@ def derive_subset_summary(
         }
         if policy_inputs:
             selected_manifest["input_fingerprints"] = policy_inputs
-    blockers = [
-        *validate_collection_manifest_payload(collection_manifest),
-        *validate_collection_manifest_payload(selected_manifest),
-    ]
+    _validate_full_summary_collection_contract(full_summary, collection_manifest)
+    blockers = validate_collection_manifest_payload(selected_manifest)
     if blockers:
-        raise ValueError(
-            "collection manifest validation failed: " + "; ".join(blockers)
-        )
-    if full_summary.get("status") != "pass" or not full_summary.get(
-        "represents_full_suite"
-    ):
-        raise ValueError("parent summary must be passing full-suite evidence")
-    if collection_manifest.get("selection_kind") != "full_suite":
-        raise ValueError("full collection manifest must use selection_kind=full_suite")
+        raise ValueError("collection manifest validation failed: " + "; ".join(blockers))
     if selected_manifest.get("selection_kind") != "selector_subset":
         raise ValueError(
             "selected collection manifest must use selection_kind=selector_subset"
         )
-    for label, manifest in (
-        ("full", collection_manifest),
-        ("selected", selected_manifest),
-    ):
-        if manifest.get("source_tree_fingerprint") != full_summary.get(
-            "source_tree_fingerprint"
-        ):
-            raise ValueError(f"{label} collection source_tree_fingerprint drift")
-        if manifest.get("source_revision") != full_summary.get("source_revision"):
-            raise ValueError(f"{label} collection source_revision drift")
-    digest = full_summary.get("pytest_collect_nodeid_digest", {})
-    if (
-        digest.get("status") != "collected"
-        or digest.get("nodeid_count") != collection_manifest.get("nodeid_count")
-        or digest.get("sha256") != collection_manifest.get("nodeids_sha256")
-        or digest.get("manifest_nodeids_sha256")
-        != collection_manifest.get("nodeids_sha256")
-        or digest.get("manifest_sha256")
-        != serialized_report_sha256(collection_manifest)
-        or digest.get("source_tree_fingerprint")
-        != collection_manifest.get("source_tree_fingerprint")
-    ):
-        raise ValueError(
-            "parent summary collection digest/count is not bound to full manifest"
-        )
+    if selected_manifest["toolchain_fingerprint"] != recorded_toolchain_fingerprint(full_summary):
+        raise ValueError("selected collection toolchain_fingerprint mismatch")
+    for field in ("source_tree_fingerprint", "source_revision"):
+        if selected_manifest.get(field) != full_summary.get(field):
+            raise ValueError(f"selected collection {field} drift")
+    parent_targets = _target_pairs(full_summary)
+    if not _target_pairs(selected_manifest).issubset(parent_targets):
+        raise ValueError("selected collection test file differs from parent execution")
+    validate_summary_collection_digest(full_summary, collection_manifest, serialized_report_sha256(collection_manifest))
     expected_junit_sha = next(
         (
             str(item.get("sha256", ""))
@@ -1017,12 +1090,24 @@ def derive_subset_summary(
         raise ValueError("JUnit digest drift from parent summary")
     _require_matching_outcomes(full_summary, junit_evidence)
     full_set = set(collection_manifest["nodeids"])
-    selected = canonical_nodeids(selected_manifest["nodeids"])
-    extra_selected = sorted(set(selected) - full_set)
+    selected = selected_manifest["nodeids"]
+    selected_set = set(selected)
+    parent_marks = {nodeid: value for nodeid, value in collection_manifest.get("outcome_marks", {}).items() if nodeid in selected_set}
+    if isinstance(selected_nodeids, dict):
+        if selected_manifest.get("outcome_marks", {}) != parent_marks:
+            raise ValueError("selected collection outcome marks differ from parent execution")
+    elif parent_marks:
+        selected_manifest["outcome_marks"] = parent_marks
+        selected_manifest.setdefault("input_fingerprints", {})["pytest_outcome_marks"] = outcome_marks_digest(parent_marks)
+    extra_selected = sorted(selected_set - full_set)
     if extra_selected:
         raise ValueError(
             f"selected collection is not a subset of full collection: {extra_selected}"
         )
+    if isinstance(selected_nodeids, dict) and not selected_manifest.get("input_fingerprints", {}).get("pytest_nodeids"):
+        raise ValueError("selected collection order is missing; regenerate the selection manifest")
+    if selected != [nodeid for nodeid in collection_manifest["nodeids"] if nodeid in selected_set]:
+        raise ValueError("selected collection changes the relative order of parent tests")
     outcomes = junit_evidence.get("outcomes", {})
     if set(outcomes) != full_set:
         raise ValueError(

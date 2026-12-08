@@ -7,6 +7,8 @@ PYTEST_PARALLEL_FLAGS ?= $(PYTEST_LOADFILE_FLAGS)
 PYTEST_CACHE_ISOLATION_FLAGS ?= -p no:cacheprovider
 PYTEST_FLAGS ?= $(PYTEST_PARALLEL_FLAGS) $(PYTEST_CACHE_ISOLATION_FLAGS)
 PYTEST_REPORT_CONTRACT_FLAGS ?= $(PYTEST_LOADFILE_FLAGS) $(PYTEST_CACHE_ISOLATION_FLAGS)
+# Direct checks can collect timing diagnostics without changing release-evidence commands.
+PYTEST_REPORT_CONTRACT_DIRECT_FLAGS ?= $(PYTEST_REPORT_CONTRACT_FLAGS)
 PYTEST_RELEASE_SEALING_FLAGS ?= $(PYTEST_LOADFILE_FLAGS) $(PYTEST_CACHE_ISOLATION_FLAGS)
 PYTEST_DISABLE_PLUGIN_AUTOLOAD ?= 1
 LLMWIKI_MAKE_PYTEST_ENTRYPOINT ?= 1
@@ -52,12 +54,14 @@ TEST_EXECUTION_SUMMARY_FULL_MODE ?= run
 RELEASE_AUDIT_PAYLOAD_STAGING_DIR ?= build/release-payloads
 TEST_EXECUTION_SUMMARY_FULL_JUNIT_OUT ?= $(RELEASE_AUDIT_PAYLOAD_STAGING_DIR)/test-execution-summary-full.junit.xml
 TEST_EXECUTION_SUMMARY_FULL_LOG_OUT ?= $(RELEASE_AUDIT_PAYLOAD_STAGING_DIR)/test-execution-summary-full.log
+TEST_EXECUTION_SUMMARY_FULL_SHARD_MANIFEST = $(TEST_EXECUTION_SUMMARY_FULL_SHARD_DIR)/collection/full.collection.json
 TEST_EXECUTION_SUMMARY_FULL_COLLECTION_MANIFEST_OUT ?= $(RELEASE_AUDIT_PAYLOAD_STAGING_DIR)/test-execution-summary-full.collection.json
 TEST_EXECUTION_SUMMARY_REPORT_CONTRACT_COLLECTION_MANIFEST_OUT ?= $(RELEASE_AUDIT_PAYLOAD_STAGING_DIR)/test-execution-summary-report-contract.collection.json
 TEST_EXECUTION_SUMMARY_REPORT_CONTRACT_DERIVED_OUT ?= ops/reports/test-execution-summary-report-contract-derived.json
 TEST_EXECUTION_SUMMARY_REUSE_FROM ?= $(TEST_EXECUTION_SUMMARY_OUT)
 TEST_EXECUTION_SUMMARY_FULL_REUSE_FROM ?= $(TEST_EXECUTION_SUMMARY_FULL_OUT)
 TEST_EXECUTION_SUMMARY_FULL_PYTEST_FLAGS ?= $(PYTEST_FLAGS)
+TEST_EXECUTION_SUMMARY_FULL_COMMAND = $(PYTHON) -m pytest --junit-xml "$(TEST_EXECUTION_SUMMARY_FULL_JUNIT_OUT)" $(TEST_EXECUTION_SUMMARY_FULL_PYTEST_FLAGS)
 TEST_EXECUTION_SUMMARY_FULL_SHARD_DIR ?= ops/reports/test-execution-summary-full-shards
 TEST_EXECUTION_SUMMARY_FULL_HEARTBEAT_INTERVAL_SECONDS ?= 30
 TRUSTED_CI_EVIDENCE_BUNDLE_OUT ?= build/trusted-ci/test-execution-summary-full-evidence.zip
@@ -126,6 +130,7 @@ release-closeout-cost-evidence-ci-artifact:
 	$(PYTHON) -m ops.scripts.release_closeout_fixed_point_cost_trend --vault "$(VAULT)" --previous "$(RELEASE_CLOSEOUT_FIXED_POINT_COST_TREND_OUT)" --out "$(RELEASE_CLOSEOUT_COST_EVIDENCE_CI_OUT)" --no-fail
 
 ci-report-contract-tier:
+	$(MAKE) workflow-action-pins-sync-check
 	@case "$(CI_REPORT_CONTRACT_EVENT_NAME):$(CI_REPORT_CONTRACT_REF)" in \
 		workflow_dispatch:*|push:refs/heads/release/*|push:refs/tags/*) \
 			$(MAKE) test-report-contract-all ;; \
@@ -135,10 +140,10 @@ ci-report-contract-tier:
 	$(MAKE) external-report-reference-manifest-release-check
 
 test-report-contract-core:
-	$(PYTHON) -m pytest $(REPORT_CONTRACT_SUMMARY_TESTS) $(PYTEST_REPORT_CONTRACT_FLAGS)
+	$(PYTHON) -m pytest $(REPORT_CONTRACT_SUMMARY_TESTS) $(PYTEST_REPORT_CONTRACT_DIRECT_FLAGS)
 
 test-report-contract-all:
-	$(PYTHON) -m pytest $(REPORT_CONTRACT_ALL_TESTS) $(PYTEST_REPORT_CONTRACT_FLAGS)
+	$(PYTHON) -m pytest $(REPORT_CONTRACT_ALL_TESTS) $(PYTEST_REPORT_CONTRACT_DIRECT_FLAGS)
 
 test-release-sealing-core:
 	$(PYTHON) -m pytest $(RELEASE_SEALING_TESTS) $(PYTEST_RELEASE_SEALING_FLAGS)
@@ -250,9 +255,9 @@ test-execution-summary-full:
 	rm -rf "$(TEST_EXECUTION_SUMMARY_FULL_SHARD_DIR)"
 	mkdir -p "$(TEST_EXECUTION_SUMMARY_FULL_SHARD_DIR)" "$(RELEASE_AUDIT_PAYLOAD_STAGING_DIR)"
 	@printf '%s\n' "test-execution-summary-full: suite=$(TEST_EXECUTION_SUMMARY_FULL_SUITE) shard=full-suite-shard-1 heartbeat_interval_seconds=$(TEST_EXECUTION_SUMMARY_FULL_HEARTBEAT_INTERVAL_SECONDS) log=$(TEST_EXECUTION_SUMMARY_FULL_LOG_OUT)"
-	$(PYTHON) -m ops.scripts.test_execution_summary --vault "$(VAULT)" --out "$(TEST_EXECUTION_SUMMARY_FULL_COLLECTION_MANIFEST_OUT)" --suite "$(TEST_EXECUTION_SUMMARY_FULL_SHARD_SUITE)" --collection-only --collect-nodeids -- $(PYTHON) -m pytest $(TEST_EXECUTION_SUMMARY_FULL_PYTEST_FLAGS)
-	$(PYTHON) -m ops.scripts.test_execution_summary --vault "$(VAULT)" --out "$(TEST_EXECUTION_SUMMARY_FULL_SHARD_DIR)/full-suite-shard-1.json" --suite "$(TEST_EXECUTION_SUMMARY_FULL_SHARD_SUITE)" --collect-nodeids --collection-manifest "$(TEST_EXECUTION_SUMMARY_FULL_COLLECTION_MANIFEST_OUT)" --heartbeat-interval-seconds "$(TEST_EXECUTION_SUMMARY_FULL_HEARTBEAT_INTERVAL_SECONDS)" --heartbeat-label "full-suite-shard-1" --junit-xml-path "$(TEST_EXECUTION_SUMMARY_FULL_JUNIT_OUT)" --execution-log-out "$(TEST_EXECUTION_SUMMARY_FULL_LOG_OUT)" --failed-nodeids-out "$(RELEASE_AUDIT_PAYLOAD_STAGING_DIR)/test-execution-summary-full.failed-nodeids.txt" -- $(PYTHON) -m pytest --junit-xml "$(TEST_EXECUTION_SUMMARY_FULL_JUNIT_OUT)" $(TEST_EXECUTION_SUMMARY_FULL_PYTEST_FLAGS)
-	$(PYTHON) -m ops.scripts.test_execution_summary --vault "$(VAULT)" --out "$(TEST_EXECUTION_SUMMARY_FULL_CANDIDATE_OUT)" --suite "$(TEST_EXECUTION_SUMMARY_FULL_SUITE)" --aggregate --aggregate-dir "$(TEST_EXECUTION_SUMMARY_FULL_SHARD_DIR)"
+	$(PYTHON) -m ops.scripts.test_execution_summary --vault "$(VAULT)" --out "$(TEST_EXECUTION_SUMMARY_FULL_SHARD_MANIFEST)" --suite "$(TEST_EXECUTION_SUMMARY_FULL_SHARD_SUITE)" --collection-only --collect-nodeids -- $(PYTHON) -m pytest $(TEST_EXECUTION_SUMMARY_FULL_PYTEST_FLAGS)
+	$(PYTHON) -m ops.scripts.test_execution_summary --vault "$(VAULT)" --out "$(TEST_EXECUTION_SUMMARY_FULL_SHARD_DIR)/full-suite-shard-1.json" --suite "$(TEST_EXECUTION_SUMMARY_FULL_SHARD_SUITE)" --collect-nodeids --collection-manifest "$(TEST_EXECUTION_SUMMARY_FULL_SHARD_MANIFEST)" --heartbeat-interval-seconds "$(TEST_EXECUTION_SUMMARY_FULL_HEARTBEAT_INTERVAL_SECONDS)" --heartbeat-label "full-suite-shard-1" --junit-xml-path "$(TEST_EXECUTION_SUMMARY_FULL_JUNIT_OUT)" --execution-log-out "$(TEST_EXECUTION_SUMMARY_FULL_LOG_OUT)" --failed-nodeids-out "$(RELEASE_AUDIT_PAYLOAD_STAGING_DIR)/test-execution-summary-full.failed-nodeids.txt" -- $(TEST_EXECUTION_SUMMARY_FULL_COMMAND)
+	$(PYTHON) -m ops.scripts.test_execution_summary --vault "$(VAULT)" --out "$(TEST_EXECUTION_SUMMARY_FULL_CANDIDATE_OUT)" --suite "$(TEST_EXECUTION_SUMMARY_FULL_SUITE)" --aggregate --aggregate-collection-out "$(TEST_EXECUTION_SUMMARY_FULL_COLLECTION_MANIFEST_OUT)" --aggregate-dir "$(TEST_EXECUTION_SUMMARY_FULL_SHARD_DIR)"
 	$(PYTHON) -m ops.scripts.canonical_artifact_promote --vault "$(VAULT)" --candidate "$(TEST_EXECUTION_SUMMARY_FULL_CANDIDATE_OUT)" --out "$(TEST_EXECUTION_SUMMARY_FULL_OUT)" --schema ops/schemas/test-execution-summary.schema.json --expected-artifact-kind test_execution_summary --expected-producer ops.scripts.test_execution_summary
 else ifeq ($(TEST_EXECUTION_SUMMARY_FULL_MODE),refresh)
 test-execution-summary-full:
@@ -265,7 +270,7 @@ test-execution-summary-full:
 else ifeq ($(TEST_EXECUTION_SUMMARY_FULL_MODE),revision-rebind)
 test-execution-summary-full:
 	rm -f "$(TEST_EXECUTION_SUMMARY_FULL_CANDIDATE_OUT)"
-	$(PYTHON) -m ops.scripts.test_execution_summary --vault "$(VAULT)" --out "$(TEST_EXECUTION_SUMMARY_FULL_CANDIDATE_OUT)" --suite "$(TEST_EXECUTION_SUMMARY_FULL_SUITE)" --aggregate --aggregate-dir "$(TEST_EXECUTION_SUMMARY_FULL_SHARD_DIR)" --reuse-if-current --reuse-only --refresh-revision-if-same-tree --reuse-from "$(TEST_EXECUTION_SUMMARY_FULL_REUSE_FROM)"
+	$(PYTHON) -m ops.scripts.test_execution_summary --vault "$(VAULT)" --out "$(TEST_EXECUTION_SUMMARY_FULL_CANDIDATE_OUT)" --suite "$(TEST_EXECUTION_SUMMARY_FULL_SUITE)" --aggregate --aggregate-collection-out "$(TEST_EXECUTION_SUMMARY_FULL_COLLECTION_MANIFEST_OUT)" --aggregate-dir "$(TEST_EXECUTION_SUMMARY_FULL_SHARD_DIR)" --reuse-if-current --reuse-only --refresh-revision-if-same-tree --reuse-from "$(TEST_EXECUTION_SUMMARY_FULL_REUSE_FROM)" -- $(TEST_EXECUTION_SUMMARY_FULL_COMMAND)
 	@if test -f "$(TEST_EXECUTION_SUMMARY_FULL_CANDIDATE_OUT)"; then \
 		$(PYTHON) -m ops.scripts.canonical_artifact_promote --vault "$(VAULT)" --candidate "$(TEST_EXECUTION_SUMMARY_FULL_CANDIDATE_OUT)" --out "$(TEST_EXECUTION_SUMMARY_FULL_OUT)" --schema ops/schemas/test-execution-summary.schema.json --expected-artifact-kind test_execution_summary --expected-producer ops.scripts.test_execution_summary --binding-mode revision && rm -f "$(TEST_EXECUTION_SUMMARY_FULL_CANDIDATE_OUT)"; \
 	else \
@@ -273,7 +278,7 @@ test-execution-summary-full:
 	fi
 else ifeq ($(TEST_EXECUTION_SUMMARY_FULL_MODE),current-check)
 test-execution-summary-full:
-	$(PYTHON) -m ops.scripts.test_execution_summary --vault "$(VAULT)" --out "$(TEST_EXECUTION_SUMMARY_FULL_CHECK_OUT)" --suite "$(TEST_EXECUTION_SUMMARY_FULL_SUITE)" --aggregate --reuse-if-current --reuse-only --reuse-from "$(TEST_EXECUTION_SUMMARY_FULL_REUSE_FROM)"
+	$(PYTHON) -m ops.scripts.test_execution_summary --vault "$(VAULT)" --out "$(TEST_EXECUTION_SUMMARY_FULL_CHECK_OUT)" --suite "$(TEST_EXECUTION_SUMMARY_FULL_SUITE)" --aggregate --reuse-if-current --reuse-only --reuse-from "$(TEST_EXECUTION_SUMMARY_FULL_REUSE_FROM)" -- $(TEST_EXECUTION_SUMMARY_FULL_COMMAND)
 else ifeq ($(TEST_EXECUTION_SUMMARY_FULL_MODE),current-or-refresh)
 test-execution-summary-full:
 	@if $(MAKE) test-execution-summary-full TEST_EXECUTION_SUMMARY_FULL_MODE=current-check; then \

@@ -11,24 +11,23 @@ import tempfile
 import unittest
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
 
-import hypothesis.strategies as st
 import pytest
-from hypothesis import given
 
-from ops.scripts.core.artifact_envelope_runtime import local_corpus_policy_is_current
-from ops.scripts.core.artifact_freshness_runtime import (
-    build_report as build_freshness_report,
-)
 from ops.scripts.core.command_runtime import CommandHeartbeat, TimedProcessResult
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_constants_runtime import TEST_EXECUTION_SUMMARY_SCHEMA_PATH
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
 from ops.scripts.test.test_execution_aggregate_runtime import (
     reusable_aggregate_summary_diagnostics,
+)
+from ops.scripts.test.test_execution_command_runtime import (
+    CollectedInputs,
+    _PytestRuntime,
 )
 from ops.scripts.test.test_execution_derivation_runtime import (
     build_collection_manifest,
@@ -39,9 +38,7 @@ from ops.scripts.test.test_execution_derivation_runtime import (
     write_collection_manifest,
 )
 from ops.scripts.test.test_execution_summary import (
-    REUSE_MISMATCH_COMMAND_IDENTITY,
     REUSE_MISMATCH_INTERPRETER_TOOLCHAIN,
-    REUSE_MISMATCH_MISSING_SUMMARY,
     REUSE_MISMATCH_SOURCE_REVISION,
     REUSE_MISMATCH_SOURCE_TREE,
     build_aggregate_report,
@@ -55,1142 +52,18 @@ from ops.scripts.test.test_execution_summary import (
     resolve_pytest_target_paths,
     reusable_summary_is_current,
     reuse_currentness_diagnostics,
-    reuse_currentness_diagnostics_from_state,
     semantic_command,
+)
+from tests.execution_summary_test_support import (
+    REPO_ROOT,
+    _fixed_context,
+    _passing_execution,
+    _result,
+    python_for_test_commands as python_for_test_commands,
 )
 from tests.minimal_vault_runtime import seed_minimal_vault
 
 pytestmark = [pytest.mark.report_contract, pytest.mark.report_contract_core]
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-
-
-def _result(
-    *,
-    returncode: int,
-    stdout: str = "",
-    stderr: str = "",
-    timed_out: bool = False,
-    termination_reason: str = "completed",
-) -> TimedProcessResult:
-    return TimedProcessResult(
-        args=["python", "-m", "pytest"],
-        returncode=returncode,
-        stdout=stdout,
-        stderr=stderr,
-        timed_out=timed_out,
-        timeout_seconds=30,
-        termination_reason=termination_reason,
-    )
-
-
-def _fixed_context() -> RuntimeContext:
-    return RuntimeContext(
-        display_timezone=dt.UTC,
-        clock=lambda: dt.datetime(2026, 4, 29, 0, 0, tzinfo=dt.UTC),
-    )
-
-
-@pytest.mark.parametrize("mutation", ["none", "missing", "swapped"])
-def test_aggregate_checks_artifacts_against_their_own_shard_counts(tmp_path: Path, mutation: str) -> None:
-    from ops.scripts.test.test_execution_evidence_runtime import junit_artifact_identity
-
-    seed_minimal_vault(tmp_path)
-    (tmp_path / "tmp").mkdir(exist_ok=True)
-    paths = []
-    for index, count in enumerate((2, 3)):
-        junit_path = f"tmp/shard-{index}.xml"
-        (tmp_path / junit_path).write_text(f'<testsuite tests="{count}"/>', encoding="utf-8")
-        report = build_report(
-            tmp_path, command=["python", "-m", "pytest"], suite="full", duration_ms=1,
-            result=_result(returncode=0, stdout=f"{count} passed"), context=_fixed_context(),
-            collect_nodeid_digest={"status": "collected", "command": "python -m pytest --collect-only",
-                                  "nodeid_count": count, "sha256": str(index) * 64, "reason": ""},
-            evidence_artifacts=[junit_artifact_identity(tmp_path, junit_path, counts={"passed": count})],
-        )
-        assert report["status"] == "pass"
-        path = f"tmp/shard-{index}.json"
-        (tmp_path / path).write_text(json.dumps(report), encoding="utf-8")
-        paths.append(path)
-    if mutation == "missing":
-        (tmp_path / "tmp/shard-0.xml").unlink()
-    elif mutation == "swapped":
-        # The total still matches; each individual shard must match as well.
-        (tmp_path / "tmp/shard-0.xml").write_text('<testsuite tests="3"/>', encoding="utf-8")
-        (tmp_path / "tmp/shard-1.xml").write_text('<testsuite tests="2"/>', encoding="utf-8")
-    out = "tmp/aggregate.json"
-    assert summary_main([
-        "--vault", str(tmp_path), "--suite", "full", "--out", out,
-        *[arg for path in paths for arg in ("--aggregate-from", path)],
-    ]) == (0 if mutation == "none" else 1)
-    aggregate = json.loads((tmp_path / out).read_text(encoding="utf-8"))
-    assert aggregate["counts"]["passed"] == 5
-    assert aggregate["represents_full_suite"] is (mutation == "none")
-    assert aggregate["evidence_artifact_consistency"]["status"] == ("pass" if mutation == "none" else "fail")
-    nested = build_aggregate_report(tmp_path, shard_paths=[out], suite="full", context=_fixed_context())
-    assert nested["status"] == aggregate["status"]
-    assert nested["evidence_artifact_consistency"] == aggregate["evidence_artifact_consistency"]
-    if mutation == "none":
-        assert reusable_aggregate_summary_diagnostics(tmp_path, out, suite="full")["reusable"]
-        shard_path = tmp_path / paths[0]
-        original = shard_path.read_bytes()
-        # An overwritten shard cannot redefine the counts behind a cached aggregate.
-        overwritten = json.loads(original)
-        overwritten["counts"]["passed"] = 3
-        shard_path.write_text(json.dumps(overwritten), encoding="utf-8")
-        assert not reusable_aggregate_summary_diagnostics(tmp_path, out, suite="full")["reusable"]
-        shard_path.write_bytes(original)
-        (tmp_path / "tmp/shard-0.xml").unlink()
-        assert not reusable_aggregate_summary_diagnostics(tmp_path, out, suite="full")["reusable"]
-        assert build_aggregate_report(
-            tmp_path, shard_paths=[out], suite="full", context=_fixed_context(),
-        )["status"] == "fail"
-
-
-@pytest.mark.parametrize("mutation", ["none", "missing", "count"])
-@pytest.mark.parametrize("mode", ["rerun", "reuse-only", "rebind-only"])
-def test_reuse_rechecks_current_artifacts_before_skipping_execution(
-    tmp_path: Path, mutation: str, mode: str,
-) -> None:
-    from ops.scripts.test.test_execution_evidence_runtime import junit_artifact_identity
-
-    seed_minimal_vault(tmp_path)
-    (tmp_path / "tmp").mkdir(exist_ok=True)
-    junit_path = "tmp/cached.xml"
-    junit = tmp_path / junit_path
-    junit.write_text('<testsuite tests="2"/>', encoding="utf-8")
-    command = [sys.executable, "-m", "pytest"]
-    existing = build_report(
-        tmp_path, command=command, suite="unit", duration_ms=1, context=_fixed_context(),
-        result=_result(returncode=0, stdout="2 passed"),
-        evidence_artifacts=[junit_artifact_identity(tmp_path, junit_path, counts={"passed": 2})],
-    )
-    cache = tmp_path / "tmp/cached.json"
-    cache.write_text(json.dumps(existing), encoding="utf-8")
-    cache_bytes = cache.read_bytes()
-    if mutation == "missing":
-        junit.unlink()
-    elif mutation == "count":
-        junit.write_text('<testsuite tests="1"/>', encoding="utf-8")
-    flags = ["--reuse-if-current"]
-    if mode != "rerun":
-        flags.append("--reuse-only")
-    if mode == "rebind-only":
-        flags.append("--refresh-revision-if-same-tree")
-    out = tmp_path / "tmp/reused.json"
-    with patch("ops.scripts.test.test_execution_summary.run_with_timeout",
-               return_value=_result(returncode=0, stdout="2 passed")) as run:
-        result = summary_main([
-            "--vault", str(tmp_path), "--suite", "unit", "--reuse-from", str(cache),
-            "--out", str(out), *flags, "--", *command,
-        ])
-    stale = mutation != "none"
-    assert result == (1 if stale and mode != "rerun" else 0)
-    assert run.call_count == int(stale and mode == "rerun")
-    assert cache.read_bytes() == cache_bytes
-    if stale and mode != "rerun":
-        assert not out.exists()
-    elif mode != "reuse-only":
-        report = json.loads(out.read_text(encoding="utf-8"))
-        assert report["status"] == "pass"
-        assert (report.get("summary_mode") == "reused") is (not stale)
-
-
-def test_reuse_returns_failure_if_artifact_changes_after_currentness_check(tmp_path: Path) -> None:
-    from ops.scripts.test.test_execution_evidence_runtime import junit_artifact_identity
-
-    seed_minimal_vault(tmp_path)
-    (tmp_path / "tmp").mkdir(exist_ok=True)
-    junit = tmp_path / "tmp/cached.xml"
-    junit.write_text('<testsuite tests="2"/>', encoding="utf-8")
-    command = [sys.executable, "-m", "pytest"]
-    existing = build_report(
-        tmp_path, command=command, suite="unit", duration_ms=1, context=_fixed_context(),
-        result=_result(returncode=0, stdout="2 passed"),
-        evidence_artifacts=[junit_artifact_identity(tmp_path, junit, counts={"passed": 2})],
-    )
-    cache = tmp_path / "tmp/cached.json"
-    cache.write_text(json.dumps(existing), encoding="utf-8")
-
-    def change_after_check(*args, **kwargs):
-        junit.unlink()
-        return build_reused_report(*args, **kwargs)
-
-    # Keep the real admission and report construction; alter only their ordering boundary.
-    with patch("ops.scripts.test.test_execution_summary.build_reused_report", side_effect=change_after_check):
-        assert summary_main([
-            "--vault", str(tmp_path), "--suite", "unit", "--reuse-if-current",
-            "--reuse-from", str(cache), "--out", "tmp/reused.json", "--", *command,
-        ]) == 1
-    report = json.loads((tmp_path / "tmp/reused.json").read_text(encoding="utf-8"))
-    assert report["status"] == "fail"
-
-
-@pytest.mark.parametrize("selection", [
-    ["--cache-clear", "tests/test_selected.py"],
-    ["-ktest_selected"],
-    ["-k=test_selected"],
-    ["--ignore", "tests/test_unselected.py"],
-])
-def test_partial_execution_cannot_become_full_suite_evidence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selection: list[str],
-) -> None:
-    seed_minimal_vault(tmp_path)
-    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
-    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
-    tests = tmp_path / "tests"
-    tests.mkdir(exist_ok=True)
-    (tests / "test_selected.py").write_text("def test_selected():\n    assert True\n", encoding="utf-8")
-    (tests / "test_unselected.py").write_text("def test_other():\n    assert False\n", encoding="utf-8")
-    command = [sys.executable, "-m", "pytest", *selection, "-q"]
-    out = "tmp/subset.json"
-    assert summary_main([
-        "--vault", str(tmp_path), "--suite", "full", "--collect-nodeids",
-        "--out", out, "--", *command,
-    ]) == 0
-    report = json.loads((tmp_path / out).read_text(encoding="utf-8"))
-    assert report["counts"]["passed"] == 1
-    assert report["represents_full_suite"] is False
-    assert report["pytest_collect_nodeid_digest"]["nodeid_count"] == 1
-    assert report["pytest_collect_nodeid_digest"]["sha256"] == hashlib.sha256(
-        b"tests/test_selected.py::test_selected\n"
-    ).hexdigest()
-    assert report["nodeid_outcome_consistency"]["status"] == "pass"
-    aggregate = build_aggregate_report(tmp_path, shard_paths=[out], suite="full", context=_fixed_context())
-    assert aggregate["represents_full_suite"] is False
-
-
-def test_collection_keeps_configuration_and_ini_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    seed_minimal_vault(tmp_path)
-    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
-    (tmp_path / "configured").mkdir()
-    (tmp_path / "configured/test_one.py").write_text("def test_one():\n    pass\n", encoding="utf-8")
-    (tmp_path / "pytest-alternate.ini").write_text("[pytest]\ntestpaths = configured\n", encoding="utf-8")
-    digest = collect_pytest_nodeid_digest(
-        tmp_path, [sys.executable, "-m", "pytest", "-cpytest-alternate.ini", "-o", "cache_dir=tmp/cache"],
-        timeout_seconds=30,
-    )
-    assert digest["status"] == "collected"
-    assert digest["sha256"] == hashlib.sha256(b"configured/test_one.py::test_one\n").hexdigest()
-
-
-@pytest.mark.parametrize(("options", "ini", "env_options", "execution_verbosity", "selected_only"), [
-    (["-oaddopts=-q"], "", "", "auto", False),
-    (["-overbosity_test_cases=2"], "", "", "2", False),
-    (["-o", "verbosity_test_cases=-2"], "", "", "-2", False),
-    (["--override-ini=verbosity_test_cases=2", "--"], "", "", "2", False),
-    (["--override-ini", "addopts=-q -k selected"], "", "", "auto", True),
-    (["-o", "verbosity_test_cases=0", "-o", "verbosity_test_cases=2"], "", "", "2", False),
-    ([], "verbosity_test_cases = 2\n", "", "2", False),
-    ([], "", "-q -o verbosity_test_cases=2", "2", False),
-], ids=["addopts", "attached", "separate", "long-equals", "addopts-selection", "repeated", "config", "environment"])
-def test_collection_output_overrides_preserve_nodeids_and_execution_settings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: list[str], ini: str,
-    env_options: str, execution_verbosity: str, selected_only: bool,
-) -> None:
-    seed_minimal_vault(tmp_path)
-    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
-    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
-    monkeypatch.setenv("PYTEST_ADDOPTS", env_options)
-    (tmp_path / "pytest.ini").write_text(f"[pytest]\n{ini}", encoding="utf-8")
-    (tmp_path / "tests").mkdir(exist_ok=True)
-    # pytest 9.2 returns numeric verbosity ini values as integers; older versions
-    # return strings. Verify the configured value without depending on that type.
-    (tmp_path / "tests/test_sample.py").write_text(
-        "def test_selected(request):\n"
-        f"    assert str(request.config.getini('verbosity_test_cases')) == {execution_verbosity!r}\n"
-        "def test_other():\n    pass\n",
-        encoding="utf-8",
-    )
-    command = [sys.executable, "-m", "pytest", *options, "tests/test_sample.py"]
-    assert summary_main([
-        "--vault", str(tmp_path), "--suite", "unit", "--collect-nodeids",
-        "--out", "tmp/summary.json", "--", *command,
-    ]) == 0
-    report = json.loads((tmp_path / "tmp/summary.json").read_text(encoding="utf-8"))
-    nodeids = ["tests/test_sample.py::test_selected"]
-    if not selected_only:
-        nodeids.insert(0, "tests/test_sample.py::test_other")
-    assert report["status"] == "pass"
-    assert report["returncode"] == 0
-    assert report["counts"]["passed"] == len(nodeids)
-    assert report["pytest_collect_nodeid_digest"]["nodeid_count"] == len(nodeids)
-    assert report["pytest_collect_nodeid_digest"]["sha256"] == hashlib.sha256(
-        ("\n".join(nodeids) + "\n").encode(),
-    ).hexdigest()
-    assert report["nodeid_outcome_consistency"]["status"] == "pass"
-
-
-@pytest.mark.parametrize(("options", "expected_count", "full_scope"), [
-    (["--cache-clear", "--lf"], 2, False),
-    (["--lf", "--last-failed-no-failures=all"], 1, False),
-    (["--ff"], 2, True), (["--nf"], 2, True),
-])
-def test_collection_and_execution_share_cache_selection_semantics(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: list[str], expected_count: int, full_scope: bool,
-) -> None:
-    seed_minimal_vault(tmp_path)
-    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
-    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
-    tests = tmp_path / "tests"
-    tests.mkdir(exist_ok=True)
-    (tests / "test_pair.py").write_text("def test_one():\n    pass\ndef test_two():\n    pass\n", encoding="utf-8")
-    cache = tmp_path / ".pytest_cache/v/cache/lastfailed"
-    cache.parent.mkdir(parents=True)
-    cache.write_text(json.dumps({"tests/test_pair.py::test_one": True}), encoding="utf-8")
-    assert summary_main([
-        "--vault", str(tmp_path), "--suite", "full", "--collect-nodeids", "--out", "tmp/cache-flags.json",
-        "--", sys.executable, "-m", "pytest", *options, "-q",
-    ]) == 0
-    report = json.loads((tmp_path / "tmp/cache-flags.json").read_text(encoding="utf-8"))
-    assert report["counts"]["passed"] == expected_count
-    assert report["pytest_collect_nodeid_digest"]["nodeid_count"] == expected_count
-    assert report["represents_full_suite"] is full_scope
-
-
-def test_invalid_legacy_shards_cannot_cancel_count_drift_or_be_reused(tmp_path: Path) -> None:
-    seed_minimal_vault(tmp_path)
-    command = ["python", "-m", "pytest"]
-    paths = []
-    for index, (passed, collected) in enumerate([(1, 2), (2, 1)]):
-        report = build_report(
-            tmp_path, command=command, suite="full", duration_ms=1, context=_fixed_context(),
-            result=_result(returncode=0, stdout=f"{passed} passed"), collect_nodeids=True,
-            collect_nodeid_digest={"status": "collected", "command": "python -m pytest --collect-only -q",
-                                  "nodeid_count": collected, "sha256": str(index) * 64, "reason": ""},
-        )
-        # Older writers allowed a successful process to override failed evidence.
-        report["status"] = "pass"
-        report["represents_full_suite"] = True
-        diagnostics = reuse_currentness_diagnostics(
-            report, vault=tmp_path, suite="full", command=command,
-            collect_nodeids=False, collect_nodeid_digest=None,
-        )
-        assert diagnostics["reusable"] is False
-        assert diagnostics["checks"]["execution_evidence"] is False
-        path = f"tmp/shard-{index}.json"
-        (tmp_path / path).parent.mkdir(exist_ok=True)
-        (tmp_path / path).write_text(json.dumps(report), encoding="utf-8")
-        paths.append(path)
-    aggregate = build_aggregate_report(tmp_path, shard_paths=paths, suite="full", context=_fixed_context())
-    assert aggregate["nodeid_outcome_consistency"]["status"] == "pass"
-    assert aggregate["status"] == "fail"
-    assert aggregate["represents_full_suite"] is False
-
-
-def test_reuse_validates_recorded_counts_instead_of_truncated_output(tmp_path: Path) -> None:
-    seed_minimal_vault(tmp_path)
-    command = ["python", "-m", "pytest"]
-    digest = {"status": "collected", "command": "python -m pytest --collect-only -q",
-              "nodeid_count": 2, "sha256": "a" * 64, "reason": ""}
-    existing = build_report(tmp_path, command=command, suite="full", duration_ms=1,
-                            result=_result(returncode=0, stdout="2 passed"), collect_nodeid_digest=digest,
-                            context=_fixed_context())
-    existing["stdout_tail"] = "truncated diagnostic tail"
-    reused = build_reused_report(tmp_path, existing=existing, command=command, suite="full", context=_fixed_context())
-    assert reused["counts"]["passed"] == 2
-    assert reused["nodeid_outcome_consistency"]["status"] == "pass"
-    assert reused["status"] == "pass"
-    assert reused["represents_full_suite"] is True
-
-
-@pytest.mark.parametrize("option", ["--junit-xml", "--junitxml"])
-@pytest.mark.parametrize("joined", [False, True], ids=["separate", "equals"])
-@pytest.mark.parametrize("collect", [False, True], ids=["execution", "collection-manifest"])
-def test_junit_output_alias_full_suite_evidence_lifecycle(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str, joined: bool, collect: bool,
-) -> None:
-    seed_minimal_vault(tmp_path)
-    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
-    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
-    tests = tmp_path / "tests"
-    tests.mkdir(exist_ok=True)
-    (tests / "test_sample.py").write_text(
-        "from pathlib import Path\n"
-        "counter = Path('tmp/imports.txt')\n"
-        "counter.parent.mkdir(exist_ok=True)\n"
-        "counter.write_text(str(int(counter.read_text()) + 1) if counter.exists() else '1')\n"
-        "def test_one():\n    assert True\n"
-        "def test_two():\n    assert True\n",
-        encoding="utf-8",
-    )
-    junit_path = "tmp/junit results.xml"
-    manifest_path = "ops/reports/full.collection.json"
-    report_path = "ops/reports/full.json"
-    output_args = [f"{option}={junit_path}"] if joined else [option, junit_path]
-    command = [sys.executable, "-m", "pytest", *output_args, "-q", "-p", "no:cacheprovider"]
-    common = [
-        "--vault", str(tmp_path), "--suite", "full-shard-1",
-        "--timeout-seconds", "30", "--collect-timeout-seconds", "30",
-    ]
-    if collect:
-        assert summary_main([
-            *common, "--collect-nodeids", "--collection-only", "--out", manifest_path,
-            "--", *command,
-        ]) == 0
-        manifest = json.loads((tmp_path / manifest_path).read_bytes())
-        assert manifest["selection_kind"] == "full_suite"
-        assert manifest["nodeid_count"] == 2
-        assert manifest["semantic_command"] == "-m pytest -q -p no:cacheprovider"
-        assert not (tmp_path / junit_path).exists()
-    execution_args = [*common, "--out", report_path, "--junit-xml-path", junit_path]
-    if collect:
-        execution_args += ["--collect-nodeids", "--collection-manifest", manifest_path]
-    assert summary_main([*execution_args, "--", *command]) == 0
-    stored = tmp_path / report_path
-    report = json.loads(stored.read_bytes())
-    assert report["counts"]["passed"] == 2
-    assert report["represents_full_suite"] is True
-    assert report["test_target_fingerprints"] == []
-    assert report["evidence_artifact_consistency"]["status"] == "pass"
-    if collect:
-        assert report["nodeid_outcome_consistency"]["status"] == "pass"
-        assert summary_main([
-            "--vault", str(tmp_path), "--validate-full-suite-sidecars", "--full-summary", report_path,
-            "--full-collection-manifest", manifest_path, "--junit-xml-path", junit_path,
-        ]) == 0
-    aggregate = build_aggregate_report(
-        tmp_path, shard_paths=[report_path], suite="full", context=_fixed_context(),
-    )
-    assert aggregate["status"] == "pass"
-    assert aggregate["represents_full_suite"] is True
-    original = stored.read_bytes()
-    original_mtime = stored.stat().st_mtime_ns
-    assert summary_main([*execution_args, "--reuse-only", "--", *command]) == 0
-    assert stored.read_bytes() == original
-    assert stored.stat().st_mtime_ns == original_mtime
-    assert (tmp_path / "tmp/imports.txt").read_text() == ("2" if collect else "1")
-
-
-def _reusable_existing_summary() -> dict[str, object]:
-    return {
-        "artifact_kind": "test_execution_summary",
-        "status": "pass",
-        "source_revision": "rev-current",
-        "source_tree_fingerprint": "tree-current",
-        "suite": "unit",
-        "command": "python -m pytest tests/test_sample.py",
-        "semantic_command": "-m pytest tests/test_sample.py",
-        "toolchain_fingerprint": "toolchain-current",
-        "test_target_fingerprints": [],
-        "deselected_tests": [],
-        "deselection_lifecycle": {"status": "pass"},
-        "pytest_collect_nodeid_digest": {"status": "skipped"},
-        "nodeid_outcome_consistency": {"status": "skipped"},
-    }
-
-
-def _current_reuse_state(**overrides: object) -> dict[str, object]:
-    state: dict[str, object] = {
-        "suite": "unit",
-        "current_source_revision": "rev-current",
-        "current_source_tree_fingerprint": "tree-current",
-        "current_semantic_command": "-m pytest tests/test_sample.py",
-        "current_toolchain_fingerprint": "toolchain-current",
-        "current_display_command": "python -m pytest tests/test_sample.py",
-        "current_target_fingerprints": [],
-        "current_deselected_tests": [],
-        "current_deselection_lifecycle": {"status": "pass"},
-        "collect_nodeids": False,
-        "collect_nodeid_digest": None,
-    }
-    state.update(overrides)
-    return state
-
-
-def _reuse_diagnostics(
-    existing: dict[str, object],
-    current_state: dict[str, object] | None = None,
-) -> dict[str, Any]:
-    state = _current_reuse_state() if current_state is None else current_state
-    current_deselection_lifecycle = state["current_deselection_lifecycle"]
-    current_target_fingerprints = state["current_target_fingerprints"]
-    current_deselected_tests = state["current_deselected_tests"]
-    collect_nodeid_digest = state["collect_nodeid_digest"]
-    assert isinstance(current_deselection_lifecycle, dict)
-    assert isinstance(current_target_fingerprints, list)
-    assert isinstance(current_deselected_tests, list)
-    assert collect_nodeid_digest is None or isinstance(collect_nodeid_digest, dict)
-    return reuse_currentness_diagnostics_from_state(
-        existing,
-        suite=str(state["suite"]),
-        current_source_revision=str(state["current_source_revision"]),
-        current_source_tree_fingerprint=str(state["current_source_tree_fingerprint"]),
-        current_semantic_command=str(state["current_semantic_command"]),
-        current_toolchain_fingerprint=str(state["current_toolchain_fingerprint"]),
-        current_display_command=str(state["current_display_command"]),
-        current_target_fingerprints=cast(list[dict[str, Any]], current_target_fingerprints),
-        current_deselected_tests=cast(list[dict[str, Any]], current_deselected_tests),
-        current_deselection_lifecycle=cast(dict[str, Any], current_deselection_lifecycle),
-        collect_nodeids=bool(state["collect_nodeids"]),
-        collect_nodeid_digest=cast(dict[str, Any] | None, collect_nodeid_digest),
-    )
-
-
-@given(
-    reason=st.sampled_from(
-        [
-            REUSE_MISMATCH_MISSING_SUMMARY,
-            REUSE_MISMATCH_SOURCE_REVISION,
-            REUSE_MISMATCH_SOURCE_TREE,
-            REUSE_MISMATCH_COMMAND_IDENTITY,
-            REUSE_MISMATCH_INTERPRETER_TOOLCHAIN,
-        ]
-    )
-)
-def test_property_6_reuse_diagnostics_select_exactly_one_mismatch_code(reason: str) -> None:
-    """Feature: release-evidence-sync, Property 6: reuse diagnostics select exactly one mismatch code"""
-    existing = _reusable_existing_summary()
-    if reason == REUSE_MISMATCH_MISSING_SUMMARY:
-        existing = {}
-    elif reason == REUSE_MISMATCH_SOURCE_REVISION:
-        existing["source_revision"] = "rev-observed"
-    elif reason == REUSE_MISMATCH_SOURCE_TREE:
-        existing["source_tree_fingerprint"] = "tree-observed"
-    elif reason == REUSE_MISMATCH_COMMAND_IDENTITY:
-        existing["semantic_command"] = "-m pytest tests/test_other.py"
-    elif reason == REUSE_MISMATCH_INTERPRETER_TOOLCHAIN:
-        existing["toolchain_fingerprint"] = "toolchain-observed"
-
-    diagnostics = _reuse_diagnostics(existing)
-
-    assert diagnostics["reusable"] is False
-    assert diagnostics["reason"] == reason
-    assert diagnostics["executable_path_differs_only"] is False
-    if reason == REUSE_MISMATCH_SOURCE_REVISION:
-        assert diagnostics["current_source_revision"] == "rev-current"
-        assert diagnostics["observed_source_revision"] == "rev-observed"
-        assert diagnostics["result_reusable"] is True
-    if reason == REUSE_MISMATCH_SOURCE_TREE:
-        assert diagnostics["current_source_tree_fingerprint"] == "tree-current"
-        assert diagnostics["observed_source_tree_fingerprint"] == "tree-observed"
-
-
-@given(component=st.sampled_from(["path_only", "source_tree", "command", "toolchain"]))
-def test_property_7_executable_path_only_differences_never_fail_reuse(component: str) -> None:
-    """Feature: release-evidence-sync, Property 7: executable-path-only differences never fail reuse"""
-    existing = _reusable_existing_summary()
-    current_state = _current_reuse_state()
-    if component == "path_only":
-        existing["command"] = "/old/venv/bin/python -m pytest tests/test_sample.py"
-        current_state["current_display_command"] = "/new/venv/bin/python -m pytest tests/test_sample.py"
-    elif component == "source_tree":
-        existing["source_tree_fingerprint"] = "tree-observed"
-    elif component == "command":
-        existing["semantic_command"] = "-m pytest tests/test_other.py"
-    elif component == "toolchain":
-        existing["toolchain_fingerprint"] = "toolchain-observed"
-
-    diagnostics = _reuse_diagnostics(existing, current_state)
-
-    if component == "path_only":
-        assert diagnostics["reusable"] is True
-        assert diagnostics["reason"] is None
-        assert diagnostics["executable_path_differs_only"] is True
-    elif component == "source_tree":
-        assert diagnostics["reason"] == REUSE_MISMATCH_SOURCE_TREE
-    elif component == "command":
-        assert diagnostics["reason"] == REUSE_MISMATCH_COMMAND_IDENTITY
-    elif component == "toolchain":
-        assert diagnostics["reason"] == REUSE_MISMATCH_INTERPRETER_TOOLCHAIN
-
-
-@pytest.mark.parametrize(
-    ("mutator", "expected_reason"),
-    [
-        (lambda existing: existing.clear(), REUSE_MISMATCH_MISSING_SUMMARY),
-        (lambda existing: existing.update({"source_revision": "old-rev"}), REUSE_MISMATCH_SOURCE_REVISION),
-        (lambda existing: existing.update({"source_tree_fingerprint": "old-tree"}), REUSE_MISMATCH_SOURCE_TREE),
-        (lambda existing: existing.update({"semantic_command": "-m pytest tests/test_other.py"}), REUSE_MISMATCH_COMMAND_IDENTITY),
-        (lambda existing: existing.update({"toolchain_fingerprint": "old-toolchain"}), REUSE_MISMATCH_INTERPRETER_TOOLCHAIN),
-    ],
-)
-def test_reuse_diagnostics_reports_each_mismatch_code(
-    mutator: Callable[[dict[str, object]], None], expected_reason: str
-) -> None:
-    existing = _reusable_existing_summary()
-    mutator(existing)
-
-    diagnostics = _reuse_diagnostics(existing)
-
-    assert diagnostics["reusable"] is False
-    assert diagnostics["reason"] == expected_reason
-
-
-@pytest.mark.parametrize("transition", ["create", "edit", "remove", "directory", "permission"])
-@pytest.mark.parametrize("custom_shard", [False, True], ids=["default-shard", "custom-shard"])
-@pytest.mark.parametrize("collection_policy", [None, "default", "custom"])
-def test_composed_summary_preserves_shard_overlay_dependency(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, transition: str, custom_shard: bool,
-    collection_policy: str | None,
-) -> None:
-    seed_minimal_vault(tmp_path)
-    custom = "ops/policies/custom-policy.yaml"
-    (tmp_path / custom).write_bytes((tmp_path / "ops/policies/wiki-maintainer-policy.yaml").read_bytes())
-    local = tmp_path / "ops/policies/wiki-maintainer-policy.local.yaml"
-    if transition in {"edit", "remove"}:
-        local.write_text("schema_version: 1\noverrides: {}\n", encoding="utf-8")
-    command = [sys.executable, "-m", "pytest"]
-    shard = build_report(
-        tmp_path, command=command, suite="unit", duration_ms=1,
-        result=_result(returncode=0, stdout="1 passed in 0.01s"),
-        policy_path=custom if custom_shard else None, context=_fixed_context(),
-    )
-    manifest = build_collection_manifest(
-        tmp_path, suite="unit", semantic_command="-m pytest",
-        nodeids=["tests/test_sample.py::test_ok"], selection_kind="selector_subset",
-        deselected_tests=[], deselection_lifecycle=shard["deselection_lifecycle"],
-        policy_path=custom if collection_policy == "custom" or (collection_policy is None and custom_shard) else None,
-        context=_fixed_context(),
-    )
-    manifest_path = "ops/reports/policy-collection.json"
-    write_collection_manifest(tmp_path, manifest, manifest_path)
-    digest = load_collection_manifest_digest(
-        tmp_path, manifest_path, expected_suite="unit", expected_semantic_command="-m pytest"
-    )
-    assert collection_manifest_reference_is_current(tmp_path, digest)
-    assert collection_manifest_reference_is_rebindable(tmp_path, digest)
-
-    if collection_policy is not None:
-        shard = build_report(
-            tmp_path, command=command, suite="unit", duration_ms=1,
-            result=_result(returncode=0, stdout="1 passed in 0.01s"),
-            policy_path=custom if custom_shard else None, context=_fixed_context(),
-            collect_nodeids=True, collect_nodeid_digest=digest,
-        )
-    independent = custom_shard and collection_policy != "default"
-    collection_independent = collection_policy == "custom" or (collection_policy is None and custom_shard)
-    paths = ["ops/reports/policy-shard.json"]
-    (tmp_path / paths[0]).parent.mkdir(parents=True, exist_ok=True)
-    (tmp_path / paths[0]).write_text(json.dumps(shard), encoding="utf-8")
-    control_path = "ops/reports/independent-shard.json"
-    control = build_report(
-        tmp_path, command=command, suite="unit", duration_ms=1,
-        result=_result(returncode=0, stdout="1 passed in 0.01s"),
-        policy_path=custom, context=_fixed_context(),
-    )
-    (tmp_path / control_path).write_text(json.dumps(control), encoding="utf-8")
-    # Multiple shards drop the single-manifest reference; the dependency must
-    # still survive both that composition and a subsequent custom aggregate.
-    for name in ("aggregate", "mixed", "nested"):
-        report = build_aggregate_report(
-            tmp_path, shard_paths=[paths[-1], *([control_path] if name == "mixed" else [])], suite="unit",
-            policy_path=custom, context=_fixed_context(),
-        )
-        path = f"ops/reports/policy-{name}.json"
-        (tmp_path / path).write_text(json.dumps(report), encoding="utf-8")
-        assert report["status"] == "pass"
-        assert reusable_aggregate_summary_diagnostics(tmp_path, path, suite="unit")["reusable"]
-        paths.append(path)
-    reused = build_reused_report(
-        tmp_path, existing=shard, command=command, suite="unit",
-        policy_path=custom, context=_fixed_context(),
-        collect_nodeids=collection_policy is not None,
-        collect_nodeid_digest=digest if collection_policy is not None else None,
-    )
-    reused_path = "ops/reports/policy-reused.json"
-    (tmp_path / reused_path).write_text(json.dumps(reused), encoding="utf-8")
-
-    if transition == "remove":
-        local.unlink()
-    elif transition == "directory":
-        local.mkdir()
-    elif transition == "permission":
-        # Model an inaccessible parent without depending on the runner's UID.
-        # Path.exists() also hides this stat failure on supported Python 3.14.
-        original_stat = Path.stat
-        original_read_bytes = Path.read_bytes
-
-        def denied_stat(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
-            if path == local:
-                raise PermissionError("synthetic overlay access denied")
-            return original_stat(path, follow_symlinks=follow_symlinks)
-
-        def denied_read_bytes(path: Path) -> bytes:
-            if path == local:
-                raise PermissionError("synthetic overlay access denied")
-            return original_read_bytes(path)
-
-        monkeypatch.setattr(Path, "stat", denied_stat)
-        monkeypatch.setattr(Path, "read_bytes", denied_read_bytes)
-    else:
-        local.write_text("schema_version: 1\noverrides: {}\n# changed\n", encoding="utf-8")
-    for path in paths[1:]:
-        out_path = tmp_path / "ops/reports/reuse-only-output.json"
-        assert summary_main([
-            "--vault", str(tmp_path), "--aggregate", "--suite", "unit",
-            "--reuse-only", "--reuse-from", path, "--out", str(out_path),
-        ]) == (0 if independent else 1)
-        assert not out_path.exists()
-        diagnostics = reusable_aggregate_summary_diagnostics(tmp_path, path, suite="unit")
-        assert diagnostics["reusable"] is independent
-        assert diagnostics["result_reusable"] is independent
-    assert reuse_currentness_diagnostics(
-        reused, vault=tmp_path, command=command, suite="unit",
-        collect_nodeids=collection_policy is not None,
-        collect_nodeid_digest=digest if collection_policy is not None else None,
-    )["reusable"] is independent
-    assert collection_manifest_reference_is_current(tmp_path, digest) is collection_independent
-    assert collection_manifest_reference_is_rebindable(tmp_path, digest) is collection_independent
-    if not collection_independent:
-        with pytest.raises(ValueError, match="local corpus policy drift"):
-            load_collection_manifest_digest(
-                tmp_path, manifest_path, expected_suite="unit", expected_semantic_command="-m pytest"
-            )
-    freshness = build_freshness_report(
-        tmp_path, policy_path=custom, context=_fixed_context(), mtime_source="embedded_currentness"
-    )
-    records = {row["path"]: row for row in freshness["artifact_records"]}
-    for path in [*paths, reused_path]:
-        assert records[path]["schema_validation_status"] == "pass"
-        assert records[path]["source_tree_fingerprint_status"] == "current"
-        assert records[path]["currentness_status"] == ("current" if independent else "stale")
-    rebuilt = build_aggregate_report(
-        tmp_path, shard_paths=[paths[0]], suite="unit", policy_path=custom, context=_fixed_context()
-    )
-    assert rebuilt["status"] == ("pass" if independent else "fail")
-
-
-@pytest.mark.parametrize("transition", ["create", "edit", "remove"])
-@pytest.mark.parametrize("collection_mode", ["default", "custom", "inline"])
-def test_cross_policy_collection_cli_reuse_lifecycle(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    transition: str, collection_mode: str,
-) -> None:
-    """Exercise real pytest collection/execution, persisted evidence and cache-only CLI."""
-    seed_minimal_vault(tmp_path)
-    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
-    custom = "ops/policies/custom-policy.yaml"
-    (tmp_path / custom).write_bytes((tmp_path / "ops/policies/wiki-maintainer-policy.yaml").read_bytes())
-    local = tmp_path / "ops/policies/wiki-maintainer-policy.local.yaml"
-    if transition != "create":
-        local.write_text("schema_version: 1\noverrides: {}\n", encoding="utf-8")
-    test_path = tmp_path / "tests/test_policy_flow.py"
-    test_path.parent.mkdir(exist_ok=True)
-    test_path.write_text(
-        "from pathlib import Path\n"
-        "def test_ok():\n"
-        "    counter = Path('tmp/executions.txt')\n"
-        "    counter.parent.mkdir(exist_ok=True)\n"
-        "    counter.write_text(str(int(counter.read_text()) + 1) if counter.exists() else '1')\n",
-        encoding="utf-8",
-    )
-    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_policy_flow.py"]
-    manifest_path = "ops/reports/native-collection.json"
-    summary_path = "ops/reports/native-summary.json"
-    common = ["--vault", str(tmp_path), "--suite", "unit", "--collect-nodeids"]
-    collection_args = [*common, "--collection-only", "--out", manifest_path]
-    independent = collection_mode != "default"
-    if collection_mode == "custom":
-        collection_args += ["--policy", custom]
-    execution_args = [*common, "--policy", custom, "--out", summary_path]
-    if collection_mode != "inline":
-        execution_args += ["--collection-manifest", manifest_path]
-        assert summary_main([*collection_args, "--", *command]) == 0
-    assert summary_main([*execution_args, "--", *command]) == 0
-    stored = tmp_path / summary_path
-    original = stored.read_bytes()
-    original_mtime = stored.stat().st_mtime_ns
-    assert summary_main([*execution_args, "--reuse-only", "--", *command]) == 0
-
-    if transition == "remove":
-        local.unlink()
-    else:
-        local.write_text("schema_version: 1\noverrides: {}\n# updated\n", encoding="utf-8")
-    assert summary_main([*execution_args, "--reuse-only", "--", *command]) == (0 if independent else 1)
-    assert stored.read_bytes() == original
-    assert stored.stat().st_mtime_ns == original_mtime
-    assert (tmp_path / "tmp/executions.txt").read_text() == "1"
-    # Refresh the actual collection input, then let the normal fallback run.
-    if collection_mode != "inline":
-        assert summary_main([*collection_args, "--", *command]) == 0
-    assert summary_main([*execution_args, "--reuse-if-current", "--", *command]) == 0
-    assert (tmp_path / "tmp/executions.txt").read_text() == ("1" if independent else "2")
-    assert summary_main([*execution_args, "--reuse-only", "--", *command]) == 0
-
-
-@pytest.mark.parametrize("write_manifest", [False, True])
-def test_collection_preserves_its_original_policy_snapshot(tmp_path: Path, write_manifest: bool) -> None:
-    seed_minimal_vault(tmp_path)
-    local = tmp_path / "ops/policies/wiki-maintainer-policy.local.yaml"
-    command = [sys.executable, "-m", "pytest"]
-
-    def collect_with_policy_change(*args: Any, **kwargs: Any) -> TimedProcessResult:
-        local.write_text("schema_version: 1\noverrides: {}\n", encoding="utf-8")
-        return _result(returncode=0, stdout="tests/test_sample.py::test_ok\n")
-
-    output = "ops/reports/changing-collection.json"
-    with patch("ops.scripts.test.test_execution_summary.run_with_timeout", side_effect=collect_with_policy_change):
-        if write_manifest:
-            with pytest.raises(ValueError, match="policy changed during collection"):
-                collect_pytest_nodeid_digest(
-                    tmp_path, command, timeout_seconds=30,
-                    collection_manifest_out=output, context=_fixed_context(),
-                )
-            assert not (tmp_path / output).exists()
-        else:
-            digest = collect_pytest_nodeid_digest(tmp_path, command, timeout_seconds=30)
-            assert digest["local_corpus_policy"] == "missing"
-            with pytest.raises(ValueError, match="local corpus policy drift"):
-                build_report(
-                    tmp_path, command=command, suite="unit", duration_ms=1,
-                    result=_result(returncode=0, stdout="1 passed in 0.01s"),
-                    collect_nodeids=True, collect_nodeid_digest=digest, context=_fixed_context(),
-                )
-
-
-@pytest.mark.parametrize("transition", ["create", "edit", "remove"])
-@pytest.mark.parametrize("mode", ["direct", "inline", "inherited", "independent"])
-def test_cli_rejects_policy_changes_during_real_test_execution(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, transition: str, mode: str,
-) -> None:
-    seed_minimal_vault(tmp_path)
-    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
-    custom = "ops/policies/custom-policy.yaml"
-    (tmp_path / custom).write_bytes((tmp_path / "ops/policies/wiki-maintainer-policy.yaml").read_bytes())
-    local_path = "ops/policies/wiki-maintainer-policy.local.yaml"
-    before = None if transition == "create" else "schema_version: 1\noverrides: {}\n"
-    if before is not None:
-        (tmp_path / local_path).write_text(before, encoding="utf-8")
-    observed_path = custom if mode == "independent" else local_path
-    observed_file = tmp_path / observed_path
-    expected = hashlib.sha256(observed_file.read_bytes()).hexdigest() if observed_file.exists() else None
-    update = (
-        "local.unlink()" if transition == "remove" else
-        "local.write_text('schema_version: 1\\noverrides: {}\\n# changed during execution\\n', encoding='utf-8')"
-    )
-    test_file = tmp_path / "tests/test_policy_during_execution.py"
-    test_file.parent.mkdir(exist_ok=True)
-    test_file.write_text(
-        "import hashlib\n"
-        "from pathlib import Path\n"
-        "def test_consumes_policy_before_it_changes():\n"
-        f"    local = Path({local_path!r})\n"
-        f"    policy_input = Path({observed_path!r})\n"
-        "    observed = hashlib.sha256(policy_input.read_bytes()).hexdigest() if policy_input.exists() else None\n"
-        f"    assert observed == {expected!r}\n"
-        "    counter = Path('tmp/executions.txt')\n"
-        "    counter.parent.mkdir(exist_ok=True)\n"
-        "    counter.write_text(str(int(counter.read_text()) + 1) if counter.exists() else '1')\n"
-        "    if Path('tmp/change-policy').exists():\n"
-        f"        {update}\n",
-        encoding="utf-8",
-    )
-    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(test_file.relative_to(tmp_path))]
-    out_path = "ops/reports/during-execution.json"
-    args = ["--vault", str(tmp_path), "--suite", "unit", "--timeout-seconds", "30", "--out", out_path]
-    if mode in {"inherited", "independent"}:
-        args += ["--policy", custom]
-    if mode in {"inline", "inherited"}:
-        args += ["--collect-nodeids"]
-    if mode == "inherited":
-        manifest_path = "ops/reports/during-execution-collection.json"
-        assert summary_main([
-            "--vault", str(tmp_path), "--suite", "unit", "--collect-nodeids",
-            "--collection-only", "--out", manifest_path, "--", *command,
-        ]) == 0
-        args += ["--collection-manifest", manifest_path]
-    assert summary_main([*args, "--", *command]) == 0
-    stored = tmp_path / out_path
-    original, original_mtime = stored.read_bytes(), stored.stat().st_mtime_ns
-    (tmp_path / "tmp/change-policy").touch()
-    if mode == "independent":
-        assert summary_main([*args, "--", *command]) == 0
-    else:
-        with pytest.raises(ValueError, match="policy.*(changed|drift)"):
-            summary_main([*args, "--", *command])
-        assert stored.read_bytes() == original
-        assert stored.stat().st_mtime_ns == original_mtime
-    assert (tmp_path / "tmp/executions.txt").read_text() == "2"
-    assert summary_main([*args, "--reuse-only", "--", *command]) == (0 if mode == "independent" else 1)
-    assert (tmp_path / "tmp/executions.txt").read_text() == "2"
-
-
-@pytest.mark.parametrize("composition", ["direct", "collection", "aggregate", "reused", "derived"])
-def test_legacy_custom_evidence_requires_known_composed_dependencies(
-    tmp_path: Path, composition: str,
-) -> None:
-    seed_minimal_vault(tmp_path)
-    custom = "ops/policies/custom-policy.yaml"
-    (tmp_path / custom).write_bytes((tmp_path / "ops/policies/wiki-maintainer-policy.yaml").read_bytes())
-    report = build_report(
-        tmp_path, command=[sys.executable, "-m", "pytest"], suite="unit", duration_ms=1,
-        result=_result(returncode=0, stdout="1 passed in 0.01s"),
-        policy_path=custom, context=_fixed_context(),
-    )
-    # These are the fields an older writer emitted without transitive binding.
-    report["input_fingerprints"].pop("local_corpus_policy", None)
-    if composition == "collection":
-        manifest = build_collection_manifest(
-            tmp_path, suite="unit", semantic_command="-m pytest",
-            nodeids=["tests/test_sample.py::test_ok"], selection_kind="selector_subset",
-            deselected_tests=[], deselection_lifecycle=report["deselection_lifecycle"],
-            context=_fixed_context(),
-        )
-        path = "ops/reports/old-collection.json"
-        write_collection_manifest(tmp_path, manifest, path)
-        digest = load_collection_manifest_digest(
-            tmp_path, path, expected_suite="unit", expected_semantic_command="-m pytest",
-        )
-        digest.pop("local_corpus_policy", None)
-        report["pytest_collect_nodeid_digest"] = digest
-    elif composition != "direct":
-        report["summary_mode"] = composition
-    for legacy_scope in (False, True):
-        if legacy_scope:
-            report["input_fingerprints"].pop("custom_policy_path", None)
-        assert local_corpus_policy_is_current(tmp_path, report) is (composition == "direct")
-        path = "ops/reports/legacy-policy-summary.json"
-        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / path).write_text(json.dumps(report), encoding="utf-8")
-        aggregate = build_aggregate_report(
-            tmp_path, shard_paths=[path], suite="unit", policy_path=custom, context=_fixed_context(),
-        )
-        assert aggregate["status"] == ("pass" if composition == "direct" else "fail")
-        assert local_corpus_policy_is_current(tmp_path, aggregate) is (composition == "direct")
-
-
-@pytest.mark.parametrize("outcome", ["pass", "fail", "timeout", "interrupted"])
-@pytest.mark.parametrize("change", ["unchanged", "overlay", "base", "custom"])
-def test_execution_policy_guard_covers_every_completion_path(
-    tmp_path: Path, outcome: str, change: str,
-) -> None:
-    seed_minimal_vault(tmp_path)
-    custom = "ops/policies/custom-policy.yaml"
-    base = tmp_path / "ops/policies/wiki-maintainer-policy.yaml"
-    (tmp_path / custom).write_bytes(base.read_bytes())
-    local = tmp_path / "ops/policies/wiki-maintainer-policy.local.yaml"
-    local.write_text("schema_version: 1\noverrides: {}\n", encoding="utf-8")
-    policy_path = custom if change == "custom" else None
-    command = [sys.executable, "-m", "pytest"]
-    prior = build_report(
-        tmp_path, command=command, suite="unit", duration_ms=1,
-        result=_result(returncode=0, stdout="1 passed in 0.01s"),
-        policy_path=policy_path, context=_fixed_context(),
-    )
-    output = tmp_path / "ops/reports/completion-summary.json"
-    output.parent.mkdir(parents=True, exist_ok=True)
-    original = json.dumps(prior).encode()
-    output.write_bytes(original)
-
-    def complete(*args: Any, **kwargs: Any) -> TimedProcessResult:
-        if change != "unchanged":
-            changed_path = {"overlay": local, "base": base, "custom": tmp_path / custom}[change]
-            changed_path.write_bytes(changed_path.read_bytes() + b"\n# changed during execution\n")
-        if outcome == "interrupted":
-            raise KeyboardInterrupt
-        return _result(
-            returncode=0 if outcome == "pass" else 1,
-            stdout="1 passed in 0.01s" if outcome == "pass" else "1 failed in 0.01s",
-            timed_out=outcome == "timeout",
-            termination_reason="timeout" if outcome == "timeout" else "completed",
-        )
-
-    args = ["--vault", str(tmp_path), "--suite", "unit", "--out", str(output)]
-    if policy_path:
-        args += ["--policy", policy_path]
-    with patch("ops.scripts.test.test_execution_summary.run_with_timeout", side_effect=complete):
-        if change != "unchanged":
-            with pytest.raises(ValueError, match="policy changed during test execution"):
-                summary_main([*args, "--", *command])
-            assert output.read_bytes() == original
-        else:
-            expected_code = 130 if outcome == "interrupted" else (0 if outcome == "pass" else 1)
-            assert summary_main([*args, "--", *command]) == expected_code
-            report = json.loads(output.read_text())
-            assert report["status"] == outcome
-            assert report["input_fingerprints"]["policy"] == prior["input_fingerprints"]["policy"]
-            assert report["input_fingerprints"]["local_corpus_policy"] == prior["input_fingerprints"]["local_corpus_policy"]
-
-
-def test_changed_collection_policy_blocks_command_start(tmp_path: Path) -> None:
-    seed_minimal_vault(tmp_path)
-    output = tmp_path / "ops/reports/blocked-summary.json"
-
-    def collect_with_changed_policy(*args: Any, **kwargs: Any) -> TimedProcessResult:
-        (tmp_path / "ops/policies/wiki-maintainer-policy.local.yaml").write_text(
-            "schema_version: 1\noverrides: {}\n", encoding="utf-8",
-        )
-        return _result(returncode=0, stdout="tests/test_sample.py::test_ok\n")
-
-    with patch("ops.scripts.test.test_execution_summary.run_with_timeout", side_effect=collect_with_changed_policy) as run:
-        with pytest.raises(ValueError, match="local corpus policy drift"):
-            summary_main([
-                "--vault", str(tmp_path), "--suite", "unit", "--collect-nodeids",
-                "--out", str(output), "--", sys.executable, "-m", "pytest",
-            ])
-        assert run.call_count == 1  # Collection ran; the test command never started.
-        assert "--collect-only" in run.call_args.args[0]
-    assert not output.exists()
-
-
-@pytest.mark.parametrize("unreadable", ["directory", "permission"])
-def test_inherited_policy_read_failure_after_execution_preserves_cached_report(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unreadable: str,
-) -> None:
-    seed_minimal_vault(tmp_path)
-    custom = "ops/policies/custom-policy.yaml"
-    (tmp_path / custom).write_bytes((tmp_path / "ops/policies/wiki-maintainer-policy.yaml").read_bytes())
-    command = [sys.executable, "-m", "pytest"]
-    bootstrap = build_report(
-        tmp_path, command=command, suite="unit", duration_ms=1,
-        result=_result(returncode=0, stdout="1 passed in 0.01s"), context=_fixed_context(),
-    )
-    manifest = build_collection_manifest(
-        tmp_path, suite="unit", semantic_command="-m pytest",
-        nodeids=["tests/test_sample.py::test_ok"], selection_kind="selector_subset",
-        deselected_tests=[], deselection_lifecycle=bootstrap["deselection_lifecycle"], context=_fixed_context(),
-    )
-    manifest_path = "ops/reports/unreadable-collection.json"
-    write_collection_manifest(tmp_path, manifest, manifest_path)
-    output = tmp_path / "ops/reports/unreadable-summary.json"
-    original = json.dumps(bootstrap).encode()
-    output.write_bytes(original)
-    local = tmp_path / "ops/policies/wiki-maintainer-policy.local.yaml"
-    original_read = Path.read_bytes
-
-    def deny_local(path: Path) -> bytes:
-        if path == local:
-            raise PermissionError("synthetic inaccessible overlay")
-        return original_read(path)
-
-    def complete(*args: Any, **kwargs: Any) -> TimedProcessResult:
-        if unreadable == "directory":
-            local.mkdir()
-        else:
-            monkeypatch.setattr(Path, "read_bytes", deny_local)
-        return _result(returncode=0, stdout="1 passed in 0.01s")
-
-    with (
-        patch("ops.scripts.test.test_execution_summary.run_with_timeout", side_effect=complete),
-        pytest.raises(ValueError, match="policy changed during test execution"),
-    ):
-        summary_main([
-            "--vault", str(tmp_path), "--suite", "unit", "--policy", custom,
-            "--collect-nodeids", "--collection-manifest", manifest_path,
-            "--out", str(output), "--", *command,
-        ])
-    assert output.read_bytes() == original
-
-
-@pytest.mark.parametrize("initial_overlay", [False, True])
-def test_composition_rejects_conflicting_policy_snapshots(tmp_path: Path, initial_overlay: bool) -> None:
-    seed_minimal_vault(tmp_path)
-    local = tmp_path / "ops/policies/wiki-maintainer-policy.local.yaml"
-    if initial_overlay:
-        local.write_text("schema_version: 1\noverrides: {}\n", encoding="utf-8")
-    command = [sys.executable, "-m", "pytest"]
-    kwargs = {
-        "command": command, "suite": "unit", "duration_ms": 1,
-        "result": _result(returncode=0, stdout="1 passed in 0.01s"), "context": _fixed_context(),
-    }
-    before = build_report(tmp_path, **kwargs)
-    manifest = build_collection_manifest(
-        tmp_path, suite="unit", semantic_command="-m pytest",
-        nodeids=["tests/test_sample.py::test_ok"], selection_kind="selector_subset",
-        deselected_tests=[], deselection_lifecycle=before["deselection_lifecycle"], context=_fixed_context(),
-    )
-    path = "ops/reports/snapshot-collection.json"
-    write_collection_manifest(tmp_path, manifest, path)
-    digest = load_collection_manifest_digest(tmp_path, path, expected_suite="unit", expected_semantic_command="-m pytest")
-    local.write_text("schema_version: 1\noverrides: {}\n# different snapshot\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="local corpus policy drift"):
-        build_report(tmp_path, **kwargs, collect_nodeids=True, collect_nodeid_digest=digest)
-    with pytest.raises(ValueError, match="local corpus policy drift"):
-        build_reused_report(tmp_path, existing=before, command=command, suite="unit", context=_fixed_context())
-    after = build_report(tmp_path, **kwargs)
-    paths = ["ops/reports/before.json", "ops/reports/after.json"]
-    for path, report in zip(paths, (before, after), strict=True):
-        (tmp_path / path).write_text(json.dumps(report), encoding="utf-8")
-    aggregate = build_aggregate_report(tmp_path, shard_paths=paths, suite="unit", context=_fixed_context())
-    assert aggregate["status"] == "fail"
-    assert not local_corpus_policy_is_current(tmp_path, aggregate)
-    assert aggregate["input_fingerprints"]["local_corpus_policy"] != after["input_fingerprints"]["local_corpus_policy"]
-
-
-@pytest.mark.parametrize("relocation", ["delete", "move", "invalid-yaml", "invalid-schema"])
-@pytest.mark.parametrize("mode", ["rerun", "reuse-only", "rebind-only"])
-def test_unavailable_cached_policy_falls_back_without_bypassing_reuse_only(
-    tmp_path: Path, relocation: str, mode: str
-) -> None:
-    seed_minimal_vault(tmp_path)
-    custom = tmp_path / "custom-policy.yaml"
-    custom.write_bytes((tmp_path / "ops/policies/wiki-maintainer-policy.yaml").read_bytes())
-    command = [sys.executable, "-m", "pytest"]
-    existing = build_report(
-        tmp_path, command=command, suite="unit", duration_ms=1,
-        result=_result(returncode=0, stdout="1 passed in 0.01s"),
-        policy_path="custom-policy.yaml", context=_fixed_context(),
-    )
-    cache_path = tmp_path / "ops/reports/cached-summary.json"
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    cache_bytes = json.dumps(existing).encode()
-    cache_path.write_bytes(cache_bytes)
-    if relocation == "delete":
-        custom.unlink()
-    elif relocation == "move":
-        custom.rename(tmp_path / "moved-policy.yaml")
-    elif relocation == "invalid-yaml":
-        custom.write_text("invalid: [", encoding="utf-8")
-    else:
-        custom.write_text("{}\n", encoding="utf-8")
-    flags = ["--reuse-if-current"]
-    if mode != "rerun":
-        flags.append("--reuse-only")
-    if mode == "rebind-only":
-        flags.append("--refresh-revision-if-same-tree")
-    out_path = tmp_path / "ops/reports/refreshed-summary.json"
-    with patch(
-        "ops.scripts.test.test_execution_summary.run_with_timeout",
-        return_value=_result(returncode=0, stdout="2 passed in 0.01s"),
-    ) as run:
-        result = summary_main([
-            "--vault", str(tmp_path), "--out", str(out_path), "--suite", "unit",
-            "--reuse-from", str(cache_path), *flags, "--", *command,
-        ])
-    assert cache_path.read_bytes() == cache_bytes
-    assert result == (0 if mode == "rerun" else 1)
-    assert run.call_count == (1 if mode == "rerun" else 0)
-    if mode == "rerun":
-        refreshed = json.loads(out_path.read_text(encoding="utf-8"))
-        assert refreshed["counts"]["passed"] == 2
-        assert refreshed["policy"]["path"] == "ops/policies/wiki-maintainer-policy.yaml"
-        assert refreshed.get("summary_mode") != "reused"
-    else:
-        assert not out_path.exists()
-
-
-def test_removed_cache_policy_runs_real_pytest_with_current_default_policy(tmp_path: Path) -> None:
-    seed_minimal_vault(tmp_path)
-    custom = tmp_path / "custom-policy.yaml"
-    custom.write_bytes((tmp_path / "ops/policies/wiki-maintainer-policy.yaml").read_bytes())
-    test_file = tmp_path / "tests/test_sample.py"
-    test_file.parent.mkdir(parents=True, exist_ok=True)
-    (tmp_path / "tmp").mkdir(exist_ok=True)
-    test_file.write_text(
-        "from pathlib import Path\ndef test_ok():\n    Path('tmp/executed').write_text('yes')\n",
-        encoding="utf-8",
-    )
-    command = [sys.executable, "-m", "pytest", "tests/test_sample.py", "-p", "no:cacheprovider"]
-    existing = build_report(
-        tmp_path, command=command, suite="unit", duration_ms=1,
-        result=_result(returncode=0, stdout="2 passed in 0.01s"),
-        policy_path="custom-policy.yaml", context=_fixed_context(),
-    )
-    out_path = tmp_path / "ops/reports/test-execution-summary.json"
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(existing), encoding="utf-8")
-    custom.unlink()
-
-    assert summary_main([
-        "--vault", str(tmp_path), "--out", str(out_path), "--suite", "unit",
-        "--reuse-if-current", "--timeout-seconds", "30", "--", *command,
-    ]) == 0
-    assert (tmp_path / "tmp/executed").read_text(encoding="utf-8") == "yes"
-    refreshed = json.loads(out_path.read_text(encoding="utf-8"))
-    assert refreshed["counts"]["passed"] == 1
-    assert refreshed["policy"]["path"] == "ops/policies/wiki-maintainer-policy.yaml"
-    assert refreshed.get("summary_mode") != "reused"
 
 
 class TestExecutionSummaryTest(unittest.TestCase):
@@ -1230,7 +103,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
             vault.mkdir()
             seed_minimal_vault(vault)
 
-            def fake_run_with_timeout(request: object, **_kwargs: object) -> TimedProcessResult:
+            def fake_run_with_timeout(command: list[str], **_kwargs: object) -> tuple[TimedProcessResult, CollectedInputs]:
                 heartbeat_callback = cast(
                     Callable[[CommandHeartbeat], None] | None,
                     _kwargs.get("heartbeat_callback"),
@@ -1246,17 +119,13 @@ class TestExecutionSummaryTest(unittest.TestCase):
                         quiet_seconds=12,
                     )
                 )
-                return _result(
-                    returncode=0,
-                    stdout="= 1 passed in 0.01s =",
-                    termination_reason="completed",
-                )
+                return _passing_execution(command, cwd=vault, stdout="= 1 passed in 0.01s =")
 
             stderr = io.StringIO()
             stdout = io.StringIO()
             with (
                 patch(
-                    "ops.scripts.test.test_execution_summary.run_with_timeout",
+                    "ops.scripts.test.test_execution_summary.execute_test_command",
                     side_effect=fake_run_with_timeout,
                 ),
                 redirect_stderr(stderr),
@@ -1422,8 +291,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
             seed_minimal_vault(vault)
 
             with patch(
-                "ops.scripts.test.test_execution_command_runtime.platform.python_version",
-                return_value="3.10.99",
+                "ops.scripts.test.test_execution_command_runtime._pytest_runtime",
+                return_value=_PytestRuntime("3.10.99", "8.3.5", 0, False, False, "a" * 64),
             ):
                 report = build_report(
                     vault,
@@ -1572,6 +441,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
             manifest = build_collection_manifest(
                 vault, suite="unit", semantic_command="-m pytest", nodeids=["tests/test_sample.py::test_ok"],
                 selection_kind="selector_subset", deselected_tests=[],
+                toolchain_fingerprint=summary["toolchain_fingerprint"],
                 deselection_lifecycle=summary["deselection_lifecycle"], context=_fixed_context(),
             )
             collection_path = "tmp/local-policy-collection.json"
@@ -1649,7 +519,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
             test_file.parent.mkdir(parents=True, exist_ok=True)
             test_file.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
             existing_command = ["python", "-m", "pytest", "tests/test_sample.py"]
-            current_command = ["/opt/venv/bin/python3", "-m", "pytest", "tests/test_sample.py"]
+            current_command = [sys.executable, "-m", "pytest", "tests/test_sample.py"]
             existing = build_report(
                 vault,
                 command=existing_command,
@@ -1681,6 +551,23 @@ class TestExecutionSummaryTest(unittest.TestCase):
                     collect_nodeid_digest=None,
                 )
             )
+
+    def test_reuse_requires_an_observable_pytest_launcher(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            command = [sys.executable, "-m", "pytest"]
+            existing = build_report(
+                vault, command=command, result=_result(returncode=0, stdout="1 passed"),
+                duration_ms=1, suite="unit", context=_fixed_context(),
+            )
+            missing_launcher = str(vault / "removed-env" / "python")
+            diagnostics = reuse_currentness_diagnostics(
+                existing, vault=vault, command=[missing_launcher, *command[1:]],
+                suite="unit", collect_nodeids=False, collect_nodeid_digest=None,
+            )
+            self.assertFalse(diagnostics["reusable"])
+            self.assertEqual(diagnostics["reason"], REUSE_MISMATCH_INTERPRETER_TOOLCHAIN)
 
     def test_interpreter_path_classification_is_portable_and_does_not_record_absolute_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1764,14 +651,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
             )
 
             with patch(
-                "ops.scripts.test.test_execution_summary.run_with_timeout",
-                return_value=_result(
-                    returncode=0,
-                    stdout=(
-                        "tests/test_collect_sample.py::test_one\n"
-                        "tests/test_collect_sample.py::test_two\n"
-                    ),
-                ),
+                "ops.scripts.test.test_execution_summary.collect_pytest_ids",
+                return_value=(_result(returncode=0), CollectedInputs("", {}, ["tests/test_collect_sample.py::test_one", "tests/test_collect_sample.py::test_two"])),
             ) as run, patch(
                 "ops.scripts.test.test_execution_summary.time.monotonic",
                 side_effect=[10.0, 10.25],
@@ -1795,14 +676,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
             vault.mkdir()
 
             with patch(
-                "ops.scripts.test.test_execution_summary.run_with_timeout",
-                return_value=_result(
-                    returncode=0,
-                    stdout=(
-                        "tests/test_alpha.py::test_one\n"
-                        "tests/test_beta.py::test_two\n"
-                    ),
-                ),
+                "ops.scripts.test.test_execution_summary.collect_pytest_ids",
+                return_value=(_result(returncode=0), CollectedInputs("", {}, ["tests/test_alpha.py::test_one", "tests/test_beta.py::test_two"])),
             ) as run:
                 digest = collect_pytest_nodeid_digest(
                     vault,
@@ -1900,11 +775,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
             )
 
             with patch(
-                "ops.scripts.test.test_execution_summary.run_with_timeout",
-                return_value=_result(
-                    returncode=0,
-                    stdout="tests/test_collect_sample.py::test_one\n",
-                ),
+                "ops.scripts.test.test_execution_summary.collect_pytest_ids",
+                return_value=(_result(returncode=0), CollectedInputs("", {}, ["tests/test_collect_sample.py::test_one"])),
             ) as run:
                 digest = collect_pytest_nodeid_digest(
                     vault,
@@ -2088,6 +960,9 @@ class TestExecutionSummaryTest(unittest.TestCase):
             seed_minimal_vault(vault)
             shard_dir = vault / "ops" / "reports" / "test-execution-summary-shards"
             shard_dir.mkdir(parents=True)
+            (vault / "tests").mkdir(exist_ok=True)
+            for name in ("alpha", "beta"):
+                (vault / f"tests/test_{name}.py").write_text("def test_sample(): pass\n")
             first = build_report(
                 vault,
                 command=["python", "-m", "pytest", "tests/test_alpha.py"],
@@ -2320,6 +1195,10 @@ class TestExecutionSummaryTest(unittest.TestCase):
             vault = Path(temp_dir) / "vault"
             vault.mkdir()
             seed_minimal_vault(vault)
+            tests = vault / "tests"
+            tests.mkdir()
+            (tests / "test_sample.py").write_text("def test_sample(): pass\n")
+            (tests / "test_alpha.py").write_text("def test_alpha(): pass\n")
             shard_dir = vault / "ops" / "reports" / "test-execution-summary-shards"
             shard_dir.mkdir(parents=True)
             shard = build_report(
@@ -2333,29 +1212,24 @@ class TestExecutionSummaryTest(unittest.TestCase):
             (shard_dir / "alpha.json").write_text(json.dumps(shard, ensure_ascii=False, indent=2), encoding="utf-8")
             out_path = vault / "ops" / "reports" / "test-execution-summary.json"
 
-            with patch(
-                "ops.scripts.test.test_execution_summary.run_with_timeout",
-                return_value=_result(returncode=0, stdout="= 1 passed in 0.01s ="),
-            ) as run:
-                returncode = summary_main(
-                    [
-                        "--vault",
-                        str(vault),
-                        "--out",
-                        "ops/reports/test-execution-summary.json",
-                        "--suite",
-                        "unit",
-                        "--",
-                        sys.executable,
-                        "-m",
-                        "pytest",
-                        "tests/test_sample.py",
-                    ]
-                )
+            returncode = summary_main(
+                [
+                    "--vault",
+                    str(vault),
+                    "--out",
+                    "ops/reports/test-execution-summary.json",
+                    "--suite",
+                    "unit",
+                    "--",
+                    sys.executable,
+                    "-m",
+                    "pytest",
+                    "tests/test_sample.py",
+                ]
+            )
             payload = json.loads(out_path.read_text(encoding="utf-8"))
 
             self.assertEqual(returncode, 0)
-            self.assertEqual(run.call_count, 1)
             self.assertNotEqual(payload.get("summary_mode"), "aggregate")
             self.assertEqual(payload["counts"]["passed"], 1)
 
@@ -2366,7 +1240,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
             seed_minimal_vault(vault)
 
             with (
-                patch("ops.scripts.test.test_execution_summary.run_with_timeout") as run,
+                patch("ops.scripts.test.test_execution_summary.execute_test_command") as run,
                 redirect_stderr(io.StringIO()) as stderr,
                 self.assertRaises(SystemExit) as raised,
             ):
@@ -2407,8 +1281,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
             out_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
 
             with patch(
-                "ops.scripts.test.test_execution_summary.run_with_timeout",
-                return_value=_result(returncode=1, stdout="= 1 failed in 0.01s ="),
+                "ops.scripts.test.test_execution_summary.execute_test_command",
+                return_value=(_result(returncode=1, stdout="= 1 failed in 0.01s ="), None),
             ) as run:
                 returncode = summary_main(
                     [
@@ -2454,8 +1328,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
             test_file.write_text("def test_ok():\n    assert True\n\ndef test_new():\n    assert True\n", encoding="utf-8")
 
             with patch(
-                "ops.scripts.test.test_execution_summary.run_with_timeout",
-                return_value=_result(returncode=0, stdout="= 3 passed in 0.01s ="),
+                "ops.scripts.test.test_execution_summary.execute_test_command",
+                side_effect=partial(_passing_execution, stdout="= 3 passed in 0.01s ="),
             ) as run:
                 returncode = summary_main(
                     [
@@ -2501,8 +1375,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
 
             with (
                 patch(
-                    "ops.scripts.test.test_execution_summary.run_with_timeout",
-                    return_value=_result(returncode=0, stdout="= 3 passed in 0.01s ="),
+                    "ops.scripts.test.test_execution_summary.execute_test_command",
+                    side_effect=partial(_passing_execution, stdout="= 3 passed in 0.01s ="),
                 ) as run,
                 patch(
                     "ops.scripts.test.test_execution_summary.collect_pytest_nodeid_digest"
@@ -2563,7 +1437,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
             check_out = vault / "tmp/test-execution-summary-check.json"
 
             with (
-                patch("ops.scripts.test.test_execution_summary.run_with_timeout") as run,
+                patch("ops.scripts.test.test_execution_summary.execute_test_command") as run,
                 patch(
                     "ops.scripts.test.test_execution_summary.collect_pytest_nodeid_digest"
                 ) as collect,
@@ -2619,8 +1493,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
             out_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
 
             with patch(
-                "ops.scripts.test.test_execution_summary.run_with_timeout",
-                return_value=_result(returncode=0, stdout="= 3 passed in 0.01s ="),
+                "ops.scripts.test.test_execution_summary.execute_test_command",
+                side_effect=partial(_passing_execution, stdout="= 3 passed in 0.01s ="),
             ) as run:
                 stdout = io.StringIO()
                 with redirect_stdout(stdout):
@@ -2655,23 +1529,12 @@ class TestExecutionSummaryTest(unittest.TestCase):
             seed_minimal_vault(vault)
             test_file = vault / "tests" / "test_sample.py"
             test_file.parent.mkdir(parents=True, exist_ok=True)
-            test_file.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+            test_file.write_text("def test_one(): pass\ndef test_two(): pass\n", encoding="utf-8")
             command = [sys.executable, "-m", "pytest", "tests/test_sample.py"]
             existing = build_report(
-                vault,
-                command=command,
-                result=_result(returncode=0, stdout="= 2 passed in 1.00s ="),
-                duration_ms=1000,
-                suite="unit",
-                context=_fixed_context(),
-                collect_nodeids=True,
-                collect_nodeid_digest={
-                    "status": "collected",
-                    "command": "python -m pytest --collect-only -q tests/test_sample.py",
-                    "nodeid_count": 2,
-                    "sha256": "a" * 64,
-                    "reason": "",
-                },
+                vault, command=command, result=_result(returncode=0, stdout="= 2 passed in 1.00s ="),
+                duration_ms=1000, suite="unit", context=_fixed_context(), collect_nodeids=True,
+                collect_nodeid_digest=collect_pytest_nodeid_digest(vault, command, timeout_seconds=30),
             )
             existing["source_revision"] = "old-revision"
             out_path = vault / "ops" / "reports" / "test-execution-summary.json"
@@ -2680,8 +1543,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
 
             with (
                 patch(
-                    "ops.scripts.test.test_execution_summary.run_with_timeout",
-                    return_value=_result(returncode=1, stdout="= 1 failed in 0.01s ="),
+                    "ops.scripts.test.test_execution_summary.execute_test_command",
+                    return_value=(_result(returncode=1, stdout="= 1 failed in 0.01s ="), None),
                 ) as run,
                 patch(
                     "ops.scripts.test.test_execution_summary.collect_pytest_nodeid_digest"
@@ -2834,52 +1697,19 @@ class TestExecutionSummaryTest(unittest.TestCase):
             vault = Path(temp_dir) / "vault"
             vault.mkdir()
             seed_minimal_vault(vault)
-            nodeids = [
-                "tests/test_sample.py::test_one",
-                "tests/test_sample.py::test_two",
-            ]
-            bootstrap_shard = build_report(
-                vault,
-                command=[sys.executable, "-m", "pytest"],
-                result=_result(returncode=0, stdout="= 2 passed in 1.00s ="),
-                duration_ms=1000,
-                suite="full-shard-1",
-                context=_fixed_context(),
-                collect_nodeids=True,
-                collect_nodeid_digest={
-                    "status": "collected",
-                    "command": "python -m pytest --collect-only -q",
-                    "nodeid_count": 2,
-                    "sha256": "a" * 64,
-                    "reason": "",
-                },
+            (vault / "tests").mkdir(exist_ok=True)
+            (vault / "tests/test_sample.py").write_text("def test_one(): pass\ndef test_two(): pass\n")
+            manifest_path = vault / "build/release-payloads/test-execution-summary-full.collection.json"
+            self.assertEqual(summary_main([
+                "--vault", str(vault), "--suite", "full-shard-1", "--collect-nodeids", "--collection-only",
+                "--out", str(manifest_path), "--", sys.executable, "-m", "pytest",
+            ]), 0)
+            digest = load_collection_manifest_digest(
+                vault, str(manifest_path), expected_suite="full-shard-1", expected_semantic_command="-m pytest",
             )
-            manifest = build_collection_manifest(
-                vault,
-                suite="full-shard-1",
-                semantic_command="-m pytest",
-                nodeids=nodeids,
-                selection_kind="full_suite",
-                deselected_tests=[],
-                deselection_lifecycle=bootstrap_shard["deselection_lifecycle"],
-                context=_fixed_context(),
-            )
+            manifest = json.loads(manifest_path.read_bytes())
             manifest["source_revision"] = "old-revision"
-            manifest_path = (
-                vault
-                / "build/release-payloads/test-execution-summary-full.collection.json"
-            )
-            manifest_identity = write_collection_manifest(
-                vault, manifest, manifest_path
-            )
-            digest = {
-                **manifest_identity,
-                "status": "collected",
-                "command": "-m pytest",
-                "nodeid_count": len(nodeids),
-                "sha256": manifest["nodeids_sha256"],
-                "reason": "stale revision fixture for aggregate rebind",
-            }
+            digest.update(write_collection_manifest(vault, manifest, manifest_path))
             shard = build_report(
                 vault,
                 command=[sys.executable, "-m", "pytest"],
@@ -2891,7 +1721,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
                 collect_nodeid_digest=digest,
             )
             shard["source_revision"] = "old-revision"
-            shard_dir = vault / "ops" / "reports" / "test-execution-summary-full-shards"
+            shard_dir = vault / "ops" / "reports" / "custom-shards"
             shard_dir.mkdir(parents=True)
             (shard_dir / "full-suite-shard-1.json").write_text(
                 json.dumps(shard, ensure_ascii=False, indent=2),
@@ -2899,7 +1729,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
             )
             aggregate = build_aggregate_report(
                 vault,
-                shard_paths=["ops/reports/test-execution-summary-full-shards/full-suite-shard-1.json"],
+                shard_paths=["ops/reports/custom-shards/full-suite-shard-1.json"],
                 suite="full",
                 context=_fixed_context(),
             )
@@ -2927,8 +1757,6 @@ class TestExecutionSummaryTest(unittest.TestCase):
                     "--suite",
                     "full",
                     "--aggregate",
-                    "--aggregate-dir",
-                    "ops/reports/test-execution-summary-full-shards",
                     "--reuse-if-current",
                     "--refresh-revision-if-same-tree",
                     "--reuse-from",
@@ -2938,10 +1766,13 @@ class TestExecutionSummaryTest(unittest.TestCase):
             payload = json.loads(out_path.read_text(encoding="utf-8"))
 
             self.assertEqual(returncode, 0)
+            self.assertEqual(payload["shards"], aggregate["shards"])
             self.assertEqual(payload["source_revision"], "source_package_without_git")
             self.assertEqual(payload["source_tree_fingerprint"], shard["source_tree_fingerprint"])
             self.assertEqual(payload["counts"]["passed"], 2)
-            rebound_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(json.loads(manifest_path.read_bytes()), manifest)
+            self.assertEqual(hashlib.sha256(manifest_path.read_bytes()).hexdigest(), digest["manifest_sha256"])
+            rebound_manifest = json.loads((vault / payload["pytest_collect_nodeid_digest"]["manifest_path"]).read_bytes())
             self.assertEqual(
                 rebound_manifest["source_revision"], "source_package_without_git"
             )
@@ -3008,20 +1839,21 @@ class TestExecutionSummaryTest(unittest.TestCase):
 
             before_bytes = out_path.read_bytes()
             before_mtime_ns = out_path.stat().st_mtime_ns
+            # A release run can set these Make variables for its own artifacts.
+            # Both rebind checks must read and write only the seeded vault.
+            rebind_command = [
+                "make", "-s", "test-execution-summary-full-revision-rebind",
+                f"VAULT={vault}", f"PYTHON={sys.executable}",
+                "TEST_EXECUTION_SUMMARY_FULL_PYTEST_FLAGS=",
+                f"PYTHONDONTWRITEBYTECODE={os.getenv('PYTHONDONTWRITEBYTECODE', '')}",
+                f"PYTEST_DISABLE_PLUGIN_AUTOLOAD={os.getenv('PYTEST_DISABLE_PLUGIN_AUTOLOAD', '')}",
+                f"TEST_EXECUTION_SUMMARY_FULL_OUT={out_path}",
+                f"TEST_EXECUTION_SUMMARY_FULL_REUSE_FROM={out_path}",
+                f"TEST_EXECUTION_SUMMARY_FULL_SHARD_DIR={shard_dir}",
+                f"TEST_EXECUTION_SUMMARY_FULL_CANDIDATE_OUT={candidate_path}",
+            ]
             current_result = subprocess.run(
-                [
-                    "make",
-                    "-s",
-                    "test-execution-summary-full-revision-rebind",
-                    f"VAULT={vault}",
-                    f"PYTHON={sys.executable}",
-                    f"TEST_EXECUTION_SUMMARY_FULL_CANDIDATE_OUT={candidate_path}",
-                ],
-                cwd=REPO_ROOT,
-                text=True,
-                capture_output=True,
-                timeout=30,
-                check=False,
+                rebind_command, cwd=REPO_ROOT, text=True, capture_output=True, timeout=30,
             )
 
             self.assertEqual(current_result.returncode, 0, current_result.stderr)
@@ -3036,19 +1868,7 @@ class TestExecutionSummaryTest(unittest.TestCase):
             )
             candidate_path.write_text('{"stale": true}\n', encoding="utf-8")
             stale_result = subprocess.run(
-                [
-                    "make",
-                    "-s",
-                    "test-execution-summary-full-revision-rebind",
-                    f"VAULT={vault}",
-                    f"PYTHON={sys.executable}",
-                    f"TEST_EXECUTION_SUMMARY_FULL_CANDIDATE_OUT={candidate_path}",
-                ],
-                cwd=REPO_ROOT,
-                text=True,
-                capture_output=True,
-                timeout=30,
-                check=False,
+                rebind_command, cwd=REPO_ROOT, text=True, capture_output=True, timeout=30,
             )
             rebound = json.loads(out_path.read_text(encoding="utf-8"))
 
@@ -3104,8 +1924,8 @@ class TestExecutionSummaryTest(unittest.TestCase):
             with (
                 patch("ops.scripts.test.test_execution_summary.RuntimeContext.from_policy", return_value=_fixed_context()),
                 patch(
-                    "ops.scripts.test.test_execution_summary.run_with_timeout",
-                    return_value=_result(returncode=0, stdout="= 1 passed, 1 deselected in 0.01s ="),
+                    "ops.scripts.test.test_execution_summary.execute_test_command",
+                    side_effect=partial(_passing_execution, stdout="= 1 passed, 1 deselected in 0.01s ="),
                 ),
             ):
                 returncode = summary_main(
@@ -3143,12 +1963,12 @@ class TestExecutionSummaryTest(unittest.TestCase):
             log_path = vault / "tmp" / "pytest.log"
             out_path = vault / "ops" / "reports" / "test-execution-summary.json"
 
-            def fake_run(command: list[str], *, cwd: Path, timeout_seconds: int) -> TimedProcessResult:
+            def fake_run(command: list[str], *, cwd: Path, timeout_seconds: int, **_kwargs: Any) -> tuple[TimedProcessResult, CollectedInputs]:
                 junit_path.parent.mkdir(parents=True, exist_ok=True)
                 junit_path.write_text("<testsuite tests='3'></testsuite>\n", encoding="utf-8")
-                return _result(returncode=0, stdout="= 1 passed, 2 subtests passed in 0.01s =")
+                return _passing_execution(command, cwd=cwd, stdout="= 1 passed, 2 subtests passed in 0.01s =")
 
-            with patch("ops.scripts.test.test_execution_summary.run_with_timeout", side_effect=fake_run):
+            with patch("ops.scripts.test.test_execution_summary.execute_test_command", side_effect=fake_run):
                 returncode = summary_main(
                     [
                         "--vault",
@@ -3191,12 +2011,12 @@ class TestExecutionSummaryTest(unittest.TestCase):
             junit_path = vault / "tmp" / "pytest.xml"
             out_path = vault / "ops" / "reports" / "test-execution-summary.json"
 
-            def fake_run(command: list[str], *, cwd: Path, timeout_seconds: int) -> TimedProcessResult:
+            def fake_run(command: list[str], *, cwd: Path, timeout_seconds: int, **_kwargs: Any) -> tuple[TimedProcessResult, CollectedInputs]:
                 junit_path.parent.mkdir(parents=True, exist_ok=True)
                 junit_path.write_text("<testsuite tests='1'></testsuite>\n", encoding="utf-8")
-                return _result(returncode=0, stdout="= 2 passed, 1 subtest passed in 0.01s =")
+                return _passing_execution(command, cwd=cwd, stdout="= 2 passed, 1 subtest passed in 0.01s =")
 
-            with patch("ops.scripts.test.test_execution_summary.run_with_timeout", side_effect=fake_run):
+            with patch("ops.scripts.test.test_execution_summary.execute_test_command", side_effect=fake_run):
                 returncode = summary_main(
                     [
                         "--vault",
@@ -3235,15 +2055,15 @@ class TestExecutionSummaryTest(unittest.TestCase):
             out_path = vault / "ops" / "reports" / "test-execution-summary.json"
 
             with patch(
-                "ops.scripts.test.test_execution_summary.run_with_timeout",
-                return_value=_result(
+                "ops.scripts.test.test_execution_summary.execute_test_command",
+                return_value=(_result(
                     returncode=1,
                     stdout=(
                         "FAILED tests/test_sample.py::test_one - AssertionError: boom\n"
                         "ERROR tests/test_sample.py::test_two - RuntimeError: nope\n"
                         "= 1 failed, 1 error in 0.01s =\n"
                     ),
-                ),
+                ), None),
             ):
                 returncode = summary_main(
                     [

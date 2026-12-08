@@ -82,12 +82,11 @@ the repository lane policy.
 Pytest selection, collection, deselection metadata, and entrypoint guidance use
 one argument parser. Boolean options such as `--cache-clear` do not consume a
 following test path; separated and attached `-k`/`-m`, ini overrides, JUnit
-aliases, and the `--` delimiter retain their pytest meanings. Collection keeps
-configuration, plugins, and selection inputs while omitting execution-output
-options and worker/verbosity settings. Collection applies a final
-`verbosity_test_cases=-1` override before `--` so `addopts`, ini settings, and
-environment options cannot change its one-nodeid-per-line output. The original
-test execution retains its requested verbosity and selection settings.
+aliases, and the `--` delimiter retain their pytest meanings. Collection records
+pytest item IDs directly. Distributed collection uses the requested xdist workers,
+checks that their item lists agree, and shuts them down before scheduling tests.
+Each collection process reads a private snapshot of pytest's cache. Collection
+failures and stepwise resets leave the execution cache intact.
 Selection filters, non-executing options,
 and unrecognized options cannot establish full-suite scope.
 
@@ -96,7 +95,8 @@ execution artifact contradicts the outcomes. Such summaries have `status=fail`,
 return a nonzero summary CLI status, and cannot represent the full suite or be
 reused as passing evidence. The report's `returncode` still records the child
 exit code. Aggregation preserves these failures even if shard count differences
-cancel, and checks each artifact against its owning shard's counts. Nested
+cancel, checks each artifact against its owning shard's counts, and rechecks
+selected file digests before reusing an aggregate. Nested
 aggregates retain the referenced shard reports for this revalidation. Reuse
 checks read the current artifacts, including in `--reuse-only` mode; stale
 artifacts trigger execution when allowed, or a nonzero status otherwise.
@@ -243,6 +243,212 @@ are output options: their paths do not restrict collection, become test-target
 fingerprints, or supply a focused selector for the pytest entrypoint guard.
 The wrapped execution keeps the requested JUnit output; collect-only omits it.
 
+### Managed execution and evidence eligibility
+
+For release evidence and its reuse, use a trusted, managed environment: a
+clean `make dev-install` environment or the CI locked dev installation,
+using the requested Python/pytest launcher and its workers. The source tree
+binds `uv.lock` and dependency inputs. The launcher and collection observations
+below bind the observed runtime and selected tests; they do not attest every
+installed non-plugin dependency, native library, external service, or arbitrary
+environment variable read by test code. The supported-version
+`toolchain_contract` is not proof of lock replay or installation integrity.
+Bootstrap preflight checks dependency availability, not equality of all
+installed package bytes to the lock.
+
+Keep the locked installation and test-relevant external inputs unchanged
+between execution and reuse. If packages, import origins, or other
+outcome-relevant inputs outside the observed contract have changed or their
+state is unknown, recreate the managed environment from the lock and run the
+affected tests afresh. Do not use an unchanged lock or a passing fingerprint
+check alone to certify a modified or unmanaged environment.
+
+A test result may report its actual status and counts even when its recorded
+toolchain is unavailable or not verifiable. Such a diagnostic result, including
+a readable historical report, does not authorize release or reuse. Release
+closeout requires both canonical test summaries to have an eligible recorded
+toolchain: supported versions, an eligible version contract, and a nonempty,
+non-`unavailable` fingerprint that recomputes from the saved environment under
+the current fingerprint format. This is a persisted-evidence check, not a live
+probe. Current reuse and revision rebind additionally require matching the
+requested launcher, collection, source and relevant sidecars as described below.
+See [Release Workflow](release.md) for the authority boundary.
+
+Collection and execution use the selected pytest launcher, including Python
+interpreter options such as `-O`. Summaries and collection manifests bind the
+Python and pytest versions, interpreter options, effective Python optimization
+level, effective bytecode-writing setting, Python warning options (including
+`PYTHONWARNINGS`), and the plugin autoload setting. The launcher binds node IDs to
+pytest's root relative to the vault. It fingerprints the config location and contents, configured `addopts`,
+`PYTEST_ADDOPTS`, `PYTEST_PLUGINS`, expanded `@argument-files`, and the
+plugins loaded through entry points, `-p`, and initial conftests (including
+`pytest_plugins`), together with their distribution versions. Collection
+uses the execution's selectors and plugins and records pytest's final item IDs
+directly. Plugin fingerprints cover the registered module and package code,
+including fixture helpers in editable installations, namespace packages, and
+linked package directories. Directory aliases and cycles are bound by their
+logical paths within the package. The fingerprints
+also hash installed code listed by the owning distribution, including sibling
+modules imported by single-file plugins. The execution also fingerprints the defining code of registered plugin objects
+and modules loaded during collection, including fixtures loaded by a test
+module's `pytest_plugins` declaration. Reuse repeats collection in the requested
+launcher, including when the original collection registered no additional plugins.
+For an editable distribution the launcher resolves and hashes the modules and
+packages declared in its top-level metadata. If it cannot identify those
+sources, the probe declines reuse.
+The evidence observer is copied as a single private plugin into the selected
+launcher. Its collection hook owns observation ordering and execution-only
+fixture-plan publication; the collection selection context owns the temporary
+pytest/pluggy dispatch override. Per-item evidence owns source digests and
+shared-container identity for one collection, using an explicit target
+inventory and fixture-plan recorder. Keep these boundaries when adapting
+pytest internals; do not add a second selection or fingerprinting algorithm.
+The collection fingerprint records startup registrations removed or replaced by
+later hooks. Certification requires workers to agree on collected IDs, files, plugin registrations,
+settings and per-item evidence. A disagreement preserves xdist's execution result and prevents reuse.
+Launcher checks use the collection timeout and bind startup-hook arguments
+after parsing and the repository's `LLMWIKI_HYPOTHESIS_MAX_EXAMPLES` setting.
+The launcher fingerprint also includes an explicit `PYTHONHASHSEED` when Python honors it.
+The controller and each worker fingerprint the effective initial options and ini
+settings, including defaults supplied by plugins. Explicit selectors and reporting
+paths remain independently verifiable across subset runs. The observer captures the parsed settings before command-line hooks run and
+compares them with the settings before and after collection. This covers settings modified in place,
+including required fixtures and doctest flags. An opaque plugin setting requires a
+fresh run and makes the result ineligible for reuse. A hook that rewrites discovery
+targets or filters, including `collect_imported_tests`, limits the report to the resulting subset. When a
+`pytest_ignore_collect` hook or a scoped `collect_ignore` or `collect_ignore_glob`
+rule excludes a path pytest would otherwise discover, the collection manifest
+and execution report both describe a subset. A nonempty
+`pytest_deselected` notification from the controller or a worker also limits
+the run to a subset, as does removing an item in `pytest_collection_modifyitems`
+without notifying pytest. Reordering alone does not limit coverage. If pytest enters its test loop in collect-only mode, the report records
+its exit status and is ineligible for full-suite coverage or reuse. Collection records active pytest skip and xfail marks,
+ordered per-test warning filters, and unittest skips and expected failures by node ID.
+Each Python test's per-node record identifies the selected definition by file, line and
+qualified name, including inherited methods defined in the collection file. Imported
+definitions also add their source files to the collected targets. Each definition binds
+its defaults and closure values, including those on the user test exposed by Hypothesis.
+Ordinary wrapper chains also bind each wrapper's defining file, defaults and
+closure values, even when the original test is in the same file. Only the
+reference to the next fingerprinted wrapper or definition is exempt from
+plain-data capture validation. An unreadable definition or opaque capture
+requires fresh execution.
+Each item's record binds its ordered fixture names, resolved scopes and the functions
+pytest registered for those names, including overridden fixtures and `usefixtures`.
+For doctests this includes the namespace fixture pytest requests during setup.
+Each user fixture binds its implementation file's contents, including files imported
+from outside the release tree. Unreadable implementations require fresh execution.
+Fixture factories also bind plain captured values. Opaque captures and fixtures bound to an instance or class require fresh execution.
+If a test requests a fixture outside its collected plan with `request.getfixturevalue()`,
+the report records the execution outcome and requires a fresh run for verification.
+For parametrized tests the per-node record also binds a digest of the collected values,
+including nested plain lists, tuples and dictionaries, their direct or indirect fixture bindings, scopes, and fixture parameter indices. Each record tracks shared containers across parameters and fixture captures.
+When several items share a mutable container, their records bind the group of items that can modify it.
+Opaque parameters and duplicate node IDs require a fresh run.
+Direct and aggregate reuse compare these records,
+and derived subsets must agree for each selected test. Direct reuse rejects
+non-passing evidence, incompatible recorded command data, and unavailable or
+invalid recorded toolchain fingerprints before live pytest observation.
+Aggregate reuse-only likewise rejects missing, invalid or intrinsically
+ineligible summaries before collection. On early rejection, diagnostics report
+only evaluated checks; a rejected result cannot be rebound to another revision.
+A candidate that survives these checks still undergoes the full live checks.
+Direct reuse checks the saved summary and referenced collection manifest
+against their on-disk bytes after pytest collection. Deferred expressions or
+opaque xfail matchers require fresh execution, as do conditional boolean marks without a string reason.
+An unrestricted xfail matcher and an empty exception tuple have distinct fingerprints.
+For distributed runs the launcher starts the configured xdist workers, reads
+their runtime inputs, and shuts them down without collecting or executing test
+items. The reported Python version and optimization level describe the workers.
+The autoload environment value and CLI flag describe the controller. The report
+certifies disabled plugin autoload only when it was disabled on the controller
+and every worker. A controller/worker disagreement is reported as `custom`.
+The real test controller and workers also report their launcher inputs, including the ordered Python
+module search path before target-specific imports. Isolated launchers bind the paths Python actually uses. A mismatch
+with the independent observation prevents certification. A timeout or other
+failed pytest run without a final collection observation retains its diagnostic
+report with an unavailable toolchain fingerprint.
+When the registered plugins differ between collection and session finish, the report preserves
+the actual exit status and counts and marks the toolchain unavailable for reuse.
+Reuse requires a complete, consistent set of worker observations from the local
+checkout. Worker configurations that require a proxy or synchronization into
+another checkout run the original pytest command and produce a diagnostic result
+with an unavailable toolchain fingerprint. Direct and
+aggregate reuse compare the collected file hashes and the node IDs in collection
+order. Manifests store that order and a sorted membership digest for JUnit
+matching. Full reports, derived reports, and trusted CI imports also check the
+observed order against the saved manifest. Regenerate older reports and
+manifests together before requesting reuse. This covers implicit discovery, configured `testpaths`, `--pyargs` imports, doctests,
+and nested `@argument-files`. Aggregation validates each shard and hashes the
+same bytes. Explicit shard files or an explicit shard directory must match the saved aggregate’s
+inputs, including repeated files. With no shard source specified, a reuse check verifies the recorded
+references, including when rebinding to a new revision of the same tree. Aggregate checks
+finish pytest collection before reading the source tree, shard list and referenced artifacts.
+Creation and reuse both verify each referenced collection manifest against its recorded
+file digest, including manifests below nested aggregates. The full-suite Make target
+keeps the execution manifest in the shard directory and publishes a separate copy in
+release staging. Same-tree revision refreshes update the published copy while retaining
+the original shard evidence. For a direct CLI refresh, `--aggregate-collection-out` selects the
+copy's destination. With no explicit destination, the new revision gets a sidecar under
+`revisions/` beside the source manifest. A reusable pass requires the same source-tree fingerprint before execution and after verification.
+If a plugin writes into the release tree, a limited run retains its diagnostic result with the
+starting fingerprint and an unavailable toolchain. Generating full-suite proof requires a stable tree.
+Rewritten reports and aggregates must match the tree of their original evidence. Shards with compatible launchers can use different selectors. The aggregate reports
+limited coverage when any shard is limited. Collected file paths retain their filesystem spelling so aggregation can
+reopen Unicode filenames and follow the current targets of symlinks. Reuse verifies those hashes through nested aggregates.
+The fingerprint binds source-tree conftests by path and contents. Collection also
+fingerprints nested conftests loaded from outside the release tree. Conftests
+registering hooks retain their registration phase because it can affect execution.
+The launcher and collection fingerprints include each registered project or plugin hook's
+implementation file, including functions imported from outside the plugin package.
+Hooks and fixtures share the same checks for readable implementation files and captured values.
+Bound hook receivers and opaque captures, such as a callable held by a decorator, require fresh execution.
+Subset derivation checks the selection manifest’s file hashes against the parent
+execution and verifies that the selected tests retain their relative order in the
+parent collection. A reordered subset needs its own execution. Collection uses
+a private copy of the pytest cache, including dangling links and links back to ancestor directories. The actual
+run owns JUnit, log files, Pastebin submissions and third-party result reporting.
+Independent collection suppresses the JUnit writer and routes pytest file logging
+to the null device, including paths set by configuration and session hooks.
+If an imported module attempts an audited file mutation, process launch or
+network operation during initialization, the probe stops before that operation.
+The original test execution can still produce its result, and verification
+requires a fresh run. These audit-event guards are not a security sandbox:
+untrusted code, native extensions and other side effects require external isolation.
+Only trusted test code and plugins should be used for independent collection.
+Before an independent probe dispatches a hook, it checks the implementations that would run,
+including wrappers, late registrations and plugin-defined hooks. Pytest, xdist, Hypothesis and
+the observer have supported probe paths. To allow a custom hook that only reads inputs or
+changes process-local settings, set `llmwiki_probe_safe = True` on its implementation.
+This applies to collection callbacks such as `pytest_collect_file` and `pytest_generate_tests`
+as well as startup callbacks from plugins selected through CLI, environment or ini options. Hooks that open result files or acquire external resources
+belong to the real run. The declaration covers the hook and the code it calls.
+Independent probes also skip third-party `pytest_runtestloop` implementations
+and wrappers so they cannot overwrite the results when the loop exits.
+Run the summary command without `--collect-nodeids` to record a fresh result
+for this configuration. Reuse and independent manifests require a verifiable
+collection. The release manifest accepts Python test node IDs (`.py::`).
+Direct execution can also report text doctests. Reports
+record the executing JUnit writer’s classname prefix with the XML artifact and how the selected writer encodes
+brackets in file paths so later readers can match each XML case to its node ID.
+
+Discovery overrides such as `-o python_files=...` produce subset evidence,
+including when supplied through `addopts`. Clearing `addopts` also produces subset evidence
+because it can remove configured collectors such as `--doctest-modules`. Disabling or limiting conftest loading
+(`--noconftest` or `--confcutdir`) also limits the scope of the evidence. Blocking a plugin
+with `-p no:NAME` can remove collectors and produces subset evidence. The
+repository's cache isolation option `-p no:cacheprovider` preserves full-suite
+scope. An explicitly selected config file
+(`-c` or `--config-file`) also produces subset evidence. Unrecognized ini overrides produce
+subset evidence because plugins can use them to narrow discovery. Last-failed and stepwise selections, as well as failed-first and new-first ordering,
+depend on mutable pytest cache entries. These commands require fresh execution
+and recheck the selected node IDs when consuming a saved manifest.
+
+Subset derivation permits differences in positional test targets, marker and
+keyword expressions, deselection, and supported output options. Plugin,
+warning, and other execution options must agree with the parent run.
+Equivalent Python paths can reuse the same evidence.
+
 Before spending release-grade runtime, prefer the check/plan targets:
 `make release-run-ready-check`, `make release-sealed-run-ready-check`,
 `make release-sealed-run-ready-plan`, and
@@ -274,9 +480,13 @@ explicit full-proof lanes such as `make release-run-ready` or
 `make test-execution-summary-revision-rebind` and
 `make test-execution-summary-full-revision-rebind` when a lightweight workflow
 may reuse same-tree evidence, especially after the prepared tree has been
-committed. These targets never execute pytest or collect-only and fail fast when
-the source tree differs. This keeps the expensive run in the prepare phase
-instead of repeating it for the commit SHA. Use
+committed. Local aggregate reuse and revision rebinding probe the requested
+pytest environment and the shard selectors before reusing a passing result.
+An aggregate combining different selections can still report their outcomes,
+but cannot satisfy a request to reuse a single selection. Pass the original pytest
+command after `--` when checking an aggregate directly. The default probe uses
+the summary interpreter with `-m pytest`. These checks run pytest collection under the execution flags to verify current files and
+plugins. They leave test execution to the prepare phase. Use
 `test-execution-summary-full-refresh-no-converge` only as the explicit fallback
 when current full-suite evidence cannot be reused and generated-artifact
 convergence must be deferred to a later release lane. The full-suite shard
@@ -424,6 +634,31 @@ The `report-contract` CI tier uses `make test-report-contract-core` on pull
 requests to keep review latency bounded. The full `make test-report-contract-all`
 sweep remains a checkpoint-grade lane for workflow dispatch, release branch
 pushes, tag pushes, and the release workflow before release artifacts are built.
+
+The CI report-contract job temporarily has a separate, larger budget and a
+shorter test-step limit to leave time for diagnostic upload. The executable
+limits live in `.github/workflows/ci.yml`; other test-tier budgets are unchanged.
+The CI Make entrypoint validates workflow Action pins before running pytest,
+so invalid pins do not consume the slow lane's budget. This headroom is for
+diagnosing the slow lane, not a relaxation of test selection or exit status.
+Revisit the budget after the test-module distribution changes are integrated
+and representative runs show stable completion with sufficient margin. Direct CI checks set
+`PYTEST_REPORT_CONTRACT_DIRECT_FLAGS` for verbose per-test progress, the 30
+slowest durations, and a best-effort JUnit timing artifact under `tmp/`.
+The default for direct Make checks remains `PYTEST_REPORT_CONTRACT_FLAGS`;
+canonical report-contract and full-suite evidence commands keep their existing
+flags. A hard cancellation may prevent JUnit finalization or upload; the
+progress log remains the fallback. Timing artifacts are diagnostic, not
+release evidence.
+
+Keep file-based scheduling as the default. Distribute costly, independent
+contract tests by responsibility before changing the global scheduler. For a
+scheduler comparison, run the same revision and registry-backed selector
+with identical launcher, worker count, cache policy and diagnostics, changing
+only the direct scheduler from `loadfile` to `load`. Compare completed test
+identities and outcomes, slow-test durations, job wall time and total runner
+cost before changing a default. Do not keep an extra comparison job in the
+normal CI matrix after the experiment.
 
 Dependabot and other PR branches are checked through the `pull_request` event;
 the CI `push` trigger is limited to release branches and tags so one PR SHA does

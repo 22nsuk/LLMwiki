@@ -69,6 +69,9 @@ def _promotion_report_matches(vault: Path, rel_path: str, iteration_run_id: str)
     report = _payload(vault, rel_path)
     if not report:
         return False
+    history = report.get("history", {})
+    if not isinstance(history, Mapping) or history.get("status", "active") != "active":
+        return False
     report_run_id = str(report.get("run_id", "")).strip()
     return (
         str(report.get("decision", "")).strip() == "PROMOTE"

@@ -52,7 +52,7 @@ def test_attached_short_values_keep_embedded_equals() -> None:
     command = ["python", "-m", "pytest", "-mdevice(serial='123')", "-oaddopts="]
     assert pytest_collect_modifiers(command) == ["-m", "device(serial='123')"]
     assert pytest_selector_args(command) == []
-    assert suite_coverage(suite="full", command=["pytest", "-oaddopts="])["represents_full_suite"]
+    assert not suite_coverage(suite="full", command=["pytest", "-oaddopts="])["represents_full_suite"]
 
 
 @pytest.mark.parametrize("option", ["--junit-xml", "--junitxml"])

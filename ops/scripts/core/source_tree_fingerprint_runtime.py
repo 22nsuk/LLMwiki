@@ -63,6 +63,14 @@ def release_source_tree_fingerprint(
     return _sha256_json(manifest)
 
 
+def release_source_file_digests(vault: Path, basename: str) -> dict[str, str]:
+    """Fingerprint files of one name using the same inclusion rules as the release tree."""
+    entries = _iter_release_source_entries(
+        str(vault.resolve()), "", _release_source_excluded_files(()), (), basename=basename,
+    )
+    return {entry.rel_path: _sha256_file(entry.path) for entry in entries}
+
+
 def release_source_tree_change_sample(
     vault: Path,
     *,
@@ -224,6 +232,8 @@ def _iter_release_source_entries(
     rel_root: str,
     excluded_files: set[str],
     included_prefixes: tuple[str, ...],
+    *,
+    basename: str | None = None,
 ) -> list[_FileEntry]:
     entries: list[_FileEntry] = []
     try:
@@ -242,8 +252,11 @@ def _iter_release_source_entries(
                             rel_path,
                             excluded_files,
                             included_prefixes,
+                            basename=basename,
                         )
                     )
+                continue
+            if basename is not None and entry.name != basename:
                 continue
             if not entry.is_file(follow_symlinks=False) or not _should_include(
                 rel_path,

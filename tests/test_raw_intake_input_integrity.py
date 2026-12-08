@@ -73,6 +73,24 @@ def report_builder(request):
     return build
 
 
+def test_matrix_hash_matches_the_admitted_bytes(intake, report_builder, monkeypatch):
+    vault, _ = intake
+    matrix = vault / "matrix.json"
+    original = matrix.read_text(encoding="utf-8").replace("\n", "\r\n").encode()
+    matrix.write_bytes(original)
+    read_inputs = raw_intake_route_proposal.read_intake_inputs
+
+    def replace_matrix_after_admission(vault, entries):
+        write_matrix(matrix, [])
+        return read_inputs(vault, entries)
+
+    for module in (raw_intake_route_proposal, raw_intake_source_quality):
+        monkeypatch.setattr(module, "read_intake_inputs", replace_matrix_after_admission)
+    report = report_builder(vault)
+    assert report["matrix"]["entry_count"] == 1
+    assert report["input_fingerprints"]["matrix"] == hashlib.sha256(original).hexdigest()
+
+
 @pytest.mark.parametrize("suffix", [".md", ".pdf"])
 @pytest.mark.parametrize("state", ["missing_file", "missing_path", "not_file", "unreadable"])
 def test_raw_admission_blocks_unavailable_file(intake, report_builder, suffix, state):

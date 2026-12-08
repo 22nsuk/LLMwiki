@@ -1,21 +1,32 @@
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import json
+import os
 import re
+import stat
+from collections.abc import Sequence
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
+from ops.scripts.core.artifact_binding_runtime import sha256_bytes
 from ops.scripts.core.policy_runtime import report_path
-from ops.scripts.core.yaml_runtime import parse_simple_yaml
+from ops.scripts.core.yaml_runtime import (
+    YamlKeyCollision,
+    dump_simple_yaml,
+    parse_simple_yaml,
+)
 from ops.scripts.registry.raw_capture_review_runtime import (
     capture_review_reasons,
-    markdown_blocks,
+    independent_paragraph_rows,
+    markdown_row_blocks,
 )
 
+RAW_NORMALIZATION_RECOVERY_PATH = Path("ops/operator/raw-normalization-recovery")
+
+FRONTMATTER_END = re.compile(r"^---(?:\n|\Z)", re.MULTILINE)
 FRONTMATTER_FIELD_ORDER = [
     "title",
     "source",
@@ -34,14 +45,9 @@ TRANSPORT_HEADER_PREFIXES = (
     "Number of Pages:",
     "Markdown Content:",
 )
-COOKIE_BLOCK_START_MARKERS = (
-    "[](https://www.cookiebot.com/",
-    "This website uses cookies",
-    "Consent Selection",
-)
-COOKIE_BLOCK_END_MARKERS = (
-    "Allow all Customize Allow selection Deny",
-)
+COOKIE_BANNER_LABELS = {"This website uses cookies", "Consent Selection"}
+COOKIE_BANNER_VENDOR_LINK = re.compile(r"\[\]\(https://www\.cookiebot\.com/[^()\s]*\)")
+COOKIE_BANNER_ACTIONS = "Allow all Customize Allow selection Deny"
 COOKIE_NOISE_MARKERS = (
     "cookiebot.com",
     "This website uses cookies",
@@ -116,38 +122,261 @@ class RawMarkdownNormalizationResult:
     manual_review_reasons: list[str]
     quality: RawMarkdownQualityReport
     text: str
+    source_identity: tuple[int, int]
+    recovery_root: Path
+
+    def write_if_changed(self, path: Path) -> None:
+        write_raw_markdown_updates([(path, self)])
 
 
-def _sha256_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+def _source_stamp(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _read_source_snapshot(handle: BinaryIO, path: Path) -> tuple[bytes, tuple[int, int]]:
+    before = os.fstat(handle.fileno())
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError(f"normalization source is not a regular file: {path.name}")
+    handle.seek(0)
+    source = handle.read()
+    after = os.fstat(handle.fileno())
+    named = path.stat()
+    if (
+        _source_stamp(before) != _source_stamp(after)
+        or (after.st_dev, after.st_ino) != (named.st_dev, named.st_ino)
+        or len(source) != after.st_size
+    ):
+        raise ValueError(f"source changed since normalization: {path.name}")
+    return source, (after.st_dev, after.st_ino)
+
+
+def _verified_source_bytes(
+    handle: BinaryIO, path: Path, result: RawMarkdownNormalizationResult, expected_hash: str,
+) -> bytes:
+    source, identity = _read_source_snapshot(handle, path)
+    if identity != result.source_identity or sha256_bytes(source) != expected_hash:
+        raise ValueError(f"source changed since normalization: {result.path}")
+    return source
+
+
+def _sync_directory(path: Path) -> None:
+    # Windows does not offer a portable directory fsync through os.open.
+    if os.name == "posix":
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _write_source_bytes(handle: BinaryIO, content: bytes) -> None:
+    handle.seek(0)
+    if handle.write(content) != len(content):
+        raise OSError("short raw normalization write")
+    handle.truncate()
+    os.fsync(handle.fileno())
+
+
+@dataclass
+class _PreparedRawWrite:
+    path: Path
+    result: RawMarkdownNormalizationResult
+    backup: Path
+    write_started: bool = False
+    retain_backup: bool = False
+
+
+def raw_normalization_recovery_root(vault: Path) -> Path:
+    # The operator subtree is excluded from raw inventory, public exports and
+    # generated-artifact retention cleanup. Do not redirect private backups.
+    root = vault.resolve() / RAW_NORMALIZATION_RECOVERY_PATH
+    if root.resolve() != root:
+        raise ValueError("raw normalization recovery path must not traverse a symlink")
+    return root
+
+
+def require_raw_recovery_clear(root: Path) -> None:
+    if root.exists() or root.is_symlink():
+        raise FileExistsError(f"raw normalization recovery directory already exists: {root}")
+
+
+def _prepare_raw_write(path: Path, result: RawMarkdownNormalizationResult) -> _PreparedRawWrite:
+    # Opening read/write without truncation also checks source write access.
+    with path.open("r+b", buffering=0) as handle:
+        original = _verified_source_bytes(handle, path, result, result.pre_sha256)
+    device, inode = result.source_identity
+    directory = result.recovery_root / f"{device:x}-{inode:x}"
+    directory.mkdir(mode=0o700)
+    pending, backup = directory / "original.pending", directory / "original.bak"
+    metadata = directory / "source.json"
+    try:
+        recovery_info = json.dumps({
+            "version": 1,
+            "source": str(path.resolve(strict=True)),
+            "device": device,
+            "inode": inode,
+            "pre_sha256": result.pre_sha256,
+            "post_sha256": result.post_sha256,
+        }, indent=2).encode("utf-8")
+        for destination, content in ((metadata, recovery_info), (pending, original)):
+            with destination.open("xb", buffering=0) as handle:
+                if handle.write(content) != len(content):
+                    raise OSError("short raw normalization backup write")
+                os.fsync(handle.fileno())
+        pending.rename(backup)
+        _sync_directory(directory)
+        _sync_directory(directory.parent)
+    except (OSError, ValueError, KeyboardInterrupt):
+        pending.unlink(missing_ok=True)
+        backup.unlink(missing_ok=True)
+        metadata.unlink(missing_ok=True)
+        directory.rmdir()
+        raise
+    return _PreparedRawWrite(path, result, backup)
+
+
+def _backup_bytes(update: _PreparedRawWrite) -> bytes:
+    original = update.backup.read_bytes()
+    if sha256_bytes(original) != update.result.pre_sha256:
+        update.retain_backup = True
+        raise OSError(f"raw normalization backup changed: {update.backup}")
+    return original
+
+
+def _apply_raw_write(update: _PreparedRawWrite) -> None:
+    path, result = update.path, update.result
+    content = result.text.encode("utf-8")
+    with path.open("r+b", buffering=0) as handle:
+        _verified_source_bytes(handle, path, result, result.pre_sha256)
+        original = _backup_bytes(update)
+        # Record possible mutation before entering the write. An interrupt
+        # between the write and its verification must not discard recovery.
+        update.write_started = True
+        try:
+            _write_source_bytes(handle, content)
+        except (OSError, ValueError, KeyboardInterrupt) as exc:
+            # The current source may already be partially overwritten. Restore
+            # through the same open inode rather than resolving the path again.
+            try:
+                _write_source_bytes(handle, original)
+                _verified_source_bytes(handle, path, result, result.pre_sha256)
+            except (OSError, ValueError, KeyboardInterrupt) as restore_exc:
+                update.retain_backup = True
+                raise OSError(
+                    f"raw normalization write failed: {exc}; restore failed: {restore_exc}; "
+                    f"recovery backup retained: {update.backup}"
+                ) from exc
+            update.write_started = False
+            raise
+        _verified_source_bytes(handle, path, result, result.post_sha256)
+
+
+def _restore_raw_write(update: _PreparedRawWrite) -> None:
+    original = _backup_bytes(update)
+    with update.path.open("r+b", buffering=0) as handle:
+        # Never roll back a completed write over a subsequently changed source.
+        _verified_source_bytes(handle, update.path, update.result, update.result.post_sha256)
+        _write_source_bytes(handle, original)
+        _verified_source_bytes(handle, update.path, update.result, update.result.pre_sha256)
+
+
+def _cleanup_raw_backups(prepared: Sequence[_PreparedRawWrite]) -> list[str]:
+    errors = []
+    for update in prepared:
+        if not update.retain_backup:
+            try:
+                update.backup.unlink()
+                (update.backup.parent / "source.json").unlink()
+                update.backup.parent.rmdir()
+            except OSError as exc:
+                errors.append(f"{update.backup}: {exc}")
+    return errors
+
+
+def write_raw_markdown_updates(updates: Sequence[tuple[Path, RawMarkdownNormalizationResult]]) -> None:
+    """Recoverable same-inode writes; callers must exclude concurrent editors."""
+    if not updates:
+        return
+    root = updates[0][1].recovery_root
+    if root.resolve() != root:
+        raise ValueError("raw normalization recovery path must not traverse a symlink")
+    if any(result.recovery_root != root for _, result in updates):
+        raise ValueError("raw normalization write batch must belong to one vault")
+    require_raw_recovery_clear(root)
+    if not any(result.changed for _, result in updates):
+        return
+    # Exclusive creation protects unresolved recovery data and excludes another
+    # normalizer using this vault. External editors still require coordination.
+    root.mkdir(mode=0o700, parents=True)
+    prepared: list[_PreparedRawWrite] = []
+    try:
+        # The operator directory may have just been created with its parents.
+        for parent in (root.parent, root.parent.parent, root.parent.parent.parent):
+            _sync_directory(parent)
+        for path, result in updates:
+            if result.changed:
+                prepared.append(_prepare_raw_write(path, result))
+        for update in prepared:
+            _apply_raw_write(update)
+    except (OSError, ValueError, KeyboardInterrupt) as exc:
+        errors = []
+        for update in reversed(prepared):
+            if update.write_started and not update.retain_backup:
+                try:
+                    _restore_raw_write(update)
+                except (OSError, ValueError, KeyboardInterrupt) as restore_exc:
+                    update.retain_backup = True
+                    errors.append(f"{restore_exc}; recovery backup retained: {update.backup}")
+        errors.extend(_cleanup_raw_backups(prepared))
+        if not any(update.retain_backup for update in prepared):
+            try:
+                root.rmdir()
+            except OSError as cleanup_exc:
+                errors.append(f"{root}: {cleanup_exc}")
+        if errors:
+            raise OSError(f"raw normalization failed: {exc}; rollback/cleanup issues: {'; '.join(errors)}") from exc
+        raise
+    errors = _cleanup_raw_backups(prepared)
+    try:
+        root.rmdir()
+    except OSError as cleanup_exc:
+        errors.append(f"{root}: {cleanup_exc}")
+    if errors:
+        raise OSError(f"raw normalization sources committed; backup cleanup failed: {'; '.join(errors)}")
 
 
 def _normalized_newlines(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def split_frontmatter(text: str) -> tuple[bool, dict[str, Any], str]:
+def split_frontmatter(text: str, *, preserve_invalid_header: bool = True, for_rewrite: bool = False) -> tuple[bool, dict[str, Any], str]:
     normalized = _normalized_newlines(text)
     if not normalized.startswith("---\n"):
         return False, {}, normalized
 
-    marker = "\n---\n"
-    end_index = normalized.find(marker, 4)
-    if end_index == -1:
+    closing = FRONTMATTER_END.search(normalized, 4)
+    if closing is None:
         return False, {}, normalized
 
-    frontmatter_text = normalized[4:end_index]
-    body = normalized[end_index + len(marker) :]
+    frontmatter_text = normalized[4:closing.start()]
+    body = normalized[closing.end():]
     try:
-        frontmatter = parse_simple_yaml(frontmatter_text)
+        frontmatter = parse_simple_yaml(frontmatter_text, for_rewrite=for_rewrite)
+    except YamlKeyCollision:
+        raise
     except Exception:  # broad-exception: tolerant_parse_boundary
-        return False, {}, normalized
+        # Writers retain malformed metadata verbatim. Body analysis can still
+        # use the delimited body independently of the YAML values.
+        return False, {}, normalized if preserve_invalid_header else body
     return True, frontmatter, body
 
 
-def load_raw_markdown_document(path: Path) -> RawMarkdownDocument:
-    text = _normalized_newlines(path.read_text(encoding="utf-8"))
-    frontmatter_present, frontmatter, body = split_frontmatter(text)
+def load_raw_markdown_document(path: Path, *, for_rewrite: bool = False) -> RawMarkdownDocument:
+    return _parse_document(path, path.read_text(encoding="utf-8"), for_rewrite=for_rewrite)
+
+
+def _parse_document(path: Path, text: str, *, for_rewrite: bool) -> RawMarkdownDocument:
+    frontmatter_present, frontmatter, body = split_frontmatter(text, for_rewrite=for_rewrite)
     return RawMarkdownDocument(
         path=path,
         text=text,
@@ -258,11 +487,17 @@ def _extract_source(document: RawMarkdownDocument) -> str | None:
     return None
 
 
-def _extract_published(document: RawMarkdownDocument) -> str | None:
-    frontmatter_published = _string_value(document.frontmatter.get("published"))
-    if frontmatter_published is not None:
-        normalized = _parse_date_to_iso(frontmatter_published)
-        return normalized or frontmatter_published
+def _existing_date(value: Any) -> dt.date | str | None:
+    if isinstance(value, dt.date):
+        return value
+    text = _string_value(value)
+    return _parse_date_to_iso(text) or text
+
+
+def _extract_published(document: RawMarkdownDocument) -> dt.date | str:
+    existing = _existing_date(document.frontmatter.get("published"))
+    if existing is not None:
+        return existing
 
     match = PUBLISHED_TIME_RE.search(document.body)
     if match:
@@ -285,11 +520,10 @@ def _extract_published(document: RawMarkdownDocument) -> str | None:
     return "unknown"
 
 
-def _extract_created(document: RawMarkdownDocument) -> str | None:
-    frontmatter_created = _string_value(document.frontmatter.get("created"))
-    if frontmatter_created is not None:
-        normalized = _parse_date_to_iso(frontmatter_created)
-        return normalized or frontmatter_created
+def _extract_created(document: RawMarkdownDocument) -> dt.date | str:
+    existing = _existing_date(document.frontmatter.get("created"))
+    if existing is not None:
+        return existing
 
     match = CAPTURE_DATE_RE.search(document.body)
     if match:
@@ -325,91 +559,113 @@ def _metadata_changed(document: RawMarkdownDocument, metadata: dict[str, Any]) -
     return False
 
 
-def _body_changed(original: str, cleaned: str) -> bool:
-    return _normalized_newlines(original).rstrip("\n") != _normalized_newlines(cleaned).rstrip("\n")
-
-
 def _build_normalized_metadata(document: RawMarkdownDocument) -> dict[str, Any]:
     metadata = _preserved_frontmatter_metadata(document)
     metadata["title"] = _extract_title(document)
     metadata["source"] = _extract_source(document)
-    metadata["published"] = _extract_published(document) or "unknown"
-    metadata["created"] = _extract_created(document) or "unknown"
+    metadata["published"] = _extract_published(document)
+    metadata["created"] = _extract_created(document)
     return metadata
 
 
-def strip_transport_headers(body: str) -> tuple[str, bool]:
+def strip_transport_headers(body: str, *, frontmatter: dict[str, Any] | None = None) -> tuple[str, bool]:
     """Remove the leading capture metadata shared by normalization and lead selection."""
-    lines = body.splitlines()
-    index = 0
-    removed = False
-    while index < len(lines):
-        stripped = lines[index].strip()
-        if stripped.startswith(TRANSPORT_HEADER_PREFIXES):
-            removed = True
-        elif stripped:
-            break
-        index += 1
-    if removed:
-        return "\n".join(lines[index:]), True
-    return body, False
-
-
-def _strip_cookie_block(body: str) -> tuple[str, bool]:
-    lines = body.splitlines()
-    start_index: int | None = None
-    for index, line in enumerate(lines):
-        stripped = line.strip()
-        if any(marker in stripped for marker in COOKIE_BLOCK_START_MARKERS):
-            start_index = index
-            break
-    if start_index is None:
+    if not body.lstrip().startswith(TRANSPORT_HEADER_PREFIXES):
         return body, False
-
-    end_index: int | None = None
-    for index in range(start_index, len(lines)):
-        stripped = lines[index].strip()
-        if any(marker in stripped for marker in COOKIE_BLOCK_END_MARKERS):
-            end_index = index + 1
-            break
-        if index > start_index and H1_RE.match(stripped):
-            end_index = index
-            break
-    if end_index is None:
-        end_index = len(lines)
-    return "\n".join(lines[:start_index] + lines[end_index:]), True
-
-
-def _strip_blob_localhost(body: str) -> tuple[str, bool]:
-    if not BLOB_LOCALHOST_RE.search(body):
-        return body, False
-    # A URL on its own line can be the destination in a multiline reference.
-    blocks, _ = markdown_blocks(body)
-    definition_lines = {
-        i for block in blocks if block.type == "definition" and block.map
-        for i in range(*block.map)
-    }
     lines = body.split("\n")
-    updated = "\n".join(line for i, line in enumerate(lines)
-                        if i in definition_lines or not BLOB_LOCALHOST_RE.fullmatch(line))
-    return updated, updated != body
+    end = _transport_header_end(body, lines, frontmatter)
+    return ("\n".join(lines[end:]), True) if end else (body, False)
 
 
-def _cleanup_body(body: str) -> tuple[str, list[str]]:
-    removed_noise_classes: list[str] = []
-    updated = body
+def _transport_header_end(body: str, lines: list[str], frontmatter: dict[str, Any] | None) -> int:
+    end = 0
+    # Without a delimiter, legacy captures with frontmatter can start with
+    # standalone paragraphs duplicating metadata. Keep any other paragraph.
+    duplicate_prefix = True
+    for block, rows in markdown_row_blocks(body, lines):
+        if block.level != 0 or block.map is None:
+            continue
+        setext = block.type == "heading_open" and block.markup in {"=", "-"}
+        if block.type != "paragraph_open" and not setext:
+            break
+        start, stop = block.map
+        # A Setext underline can absorb the transport prefix into the heading.
+        # Keep its title and underline, even when the title starts with "Title:".
+        for i in range(start, stop - 2 if setext else stop):
+            label = lines[i].lstrip(" ")
+            if i not in rows or lines[i].startswith("    ") or not label.startswith(TRANSPORT_HEADER_PREFIXES):
+                return end
+            if label.rstrip() == "Markdown Content:":
+                return i + 1
+            if frontmatter is not None:
+                key, _, value = label.partition(":")
+                field = {"Title": "title", "URL Source": "source", "Published Time": "published"}.get(key)
+                stored = _string_value(frontmatter.get(field)) if field else None
+                if stored is not None and stored != value.strip():
+                    return end
+                duplicate_prefix &= stored is not None
+            elif not setext:
+                end = i + 1
+        if setext:
+            break
+        if duplicate_prefix:
+            end = stop
+    return end
 
-    updated, removed_transport = strip_transport_headers(updated)
-    if removed_transport:
-        removed_noise_classes.append("transport_header")
 
-    updated, removed_cookie = _strip_cookie_block(updated)
-    if removed_cookie:
-        removed_noise_classes.append("cookie_banner")
+def _strip_capture_noise(body: str) -> tuple[str, list[str]]:
+    has_banner = COOKIE_BANNER_ACTIONS in body
+    has_blob = BLOB_LOCALHOST_RE.search(body) is not None
+    if not (has_banner or has_blob):
+        return body, []
 
-    updated, removed_blob = _strip_blob_localhost(updated)
+    lines = body.split("\n")
+    paragraph_rows, list_rows = independent_paragraph_rows(body, lines)
+    removed: set[int] = set()
+    banner_start: int | None = None
+    removed_banner = removed_blob = False
+    for i, line in enumerate(lines):
+        label = line.strip()
+        if not label:
+            continue
+        paragraph = i in paragraph_rows
+        if has_blob and paragraph and BLOB_LOCALHOST_RE.fullmatch(line):
+            removed.add(i)
+            removed_blob = True
+            continue
+        if has_banner and paragraph and (label in COOKIE_BANNER_LABELS or COOKIE_BANNER_VENDOR_LINK.fullmatch(label)):
+            if banner_start is None:
+                banner_start = i
+        elif banner_start is not None and (paragraph or i in list_rows):
+            if label == COOKIE_BANNER_ACTIONS:
+                removed.update(range(banner_start, i + 1))
+                removed_banner = True
+            elif COOKIE_OPTION_RE.fullmatch(label):
+                continue
+            banner_start = None
+        else:
+            banner_start = None
+
+    classes = []
+    if removed_banner:
+        classes.append("cookie_banner")
     if removed_blob:
-        removed_noise_classes.append("blob_localhost")
+        classes.append("blob_localhost")
+    return "\n".join(line for i, line in enumerate(lines) if i not in removed), classes
+
+
+def _cleanup_body(document: RawMarkdownDocument, metadata: dict[str, Any] | None = None) -> tuple[str, list[str]]:
+    updated, removed_transport = strip_transport_headers(document.body, frontmatter=document.frontmatter if document.frontmatter_present else None)
+    updated, removed_noise_classes = _strip_capture_noise(updated)
+    # Keep one explicit boundary when removing it would make the next write
+    # interpret article text as a second transport header.
+    if updated.lstrip().startswith(TRANSPORT_HEADER_PREFIXES) and strip_transport_headers(
+        updated, frontmatter=metadata if metadata is not None else _build_normalized_metadata(document),
+    )[1]:
+        updated = "Markdown Content:\n\n" + updated.lstrip("\n")
+        removed_transport = removed_transport and not document.body.lstrip("\n").startswith("Markdown Content:\n")
+    if removed_transport:
+        removed_noise_classes.insert(0, "transport_header")
 
     updated = updated.strip("\n")
     if updated:
@@ -423,34 +679,24 @@ def _render_frontmatter(metadata: dict[str, Any]) -> str:
     ordered_keys = [key for key in FRONTMATTER_FIELD_ORDER if key in metadata]
     ordered_keys.extend(key for key in metadata if key not in ordered_keys)
 
-    lines = ["---"]
-    for key in ordered_keys:
-        value = metadata[key]
-        if isinstance(value, list):
-            lines.append(f"{key}:")
-            for item in value:
-                lines.append(f"  - {json.dumps(str(item), ensure_ascii=False)}")
-            continue
-        scalar = _string_value(value)
-        if scalar is None:
-            lines.append(f"{key}:")
-            continue
-        lines.append(f"{key}: {json.dumps(str(scalar), ensure_ascii=False)}")
-    lines.append("---")
-    return "\n".join(lines)
+    ordered = {key: metadata[key] for key in ordered_keys}
+    return "---\n" + dump_simple_yaml(ordered) + "---"
 
 
-def _compose_text(metadata: dict[str, Any], body: str) -> str:
-    frontmatter = _render_frontmatter(metadata)
+def _compose_text(frontmatter: str, body: str) -> str:
     if body:
-        return f"{frontmatter}\n\n{body.lstrip()}"
+        return f"{frontmatter}\n\n{body}"
     return f"{frontmatter}\n"
 
 
 def raw_markdown_capture_review_reasons(document: RawMarkdownDocument) -> list[str]:
     """Share title resolution and noise-aware analysis across all report callers."""
+    cleaned_body, _ = _cleanup_body(document)
+    return _capture_reasons(document, cleaned_body)
+
+
+def _capture_reasons(document: RawMarkdownDocument, cleaned_body: str) -> list[str]:
     title = _extract_title(document)
-    cleaned_body, _ = _cleanup_body(document.body)
     reasons = capture_review_reasons(
         body=document.body, title=title or "", filename=document.path.name,
     )
@@ -464,41 +710,42 @@ def raw_markdown_capture_review_reasons(document: RawMarkdownDocument) -> list[s
 
 def raw_markdown_quality_report(vault: Path, path: Path) -> RawMarkdownQualityReport:
     document = load_raw_markdown_document(path)
+    cleaned_body, removed = _cleanup_body(document)
+    return _quality_report(vault, document, cleaned_body, removed)
+
+
+def _quality_report(
+    vault: Path, document: RawMarkdownDocument, cleaned_body: str, removed: list[str],
+) -> RawMarkdownQualityReport:
     body = document.body
     title = _string_value(document.frontmatter.get("title"))
     source = _string_value(document.frontmatter.get("source"))
     published = _string_value(document.frontmatter.get("published"))
     created = _string_value(document.frontmatter.get("created"))
 
-    transport_noise_present = any(
-        body_line.strip().startswith(prefix)
-        for body_line in body.splitlines()
-        for prefix in TRANSPORT_HEADER_PREFIXES
-    )
     cookie_noise_present = any(
         marker in body
         for marker in COOKIE_NOISE_MARKERS
     ) or any(COOKIE_OPTION_RE.match(line.strip()) for line in body.splitlines())
-    _, blob_noise_present = _strip_blob_localhost(body)
     replacement_char_present = REPLACEMENT_CHAR in body
     manual_review_reasons: list[str] = []
     if replacement_char_present:
         manual_review_reasons.append("replacement_char")
     if source is None:
         manual_review_reasons.append("missing_source")
-    capture_reasons = raw_markdown_capture_review_reasons(document)
+    capture_reasons = _capture_reasons(document, cleaned_body)
     manual_review_reasons.extend(capture_reasons)
 
     return RawMarkdownQualityReport(
-        path=report_path(vault, path),
+        path=report_path(vault, document.path),
         frontmatter_present=document.frontmatter_present,
         missing_title=title is None,
         missing_source=source is None,
         blank_published=published is None,
         blank_created=created is None,
-        transport_noise_present=transport_noise_present,
+        transport_noise_present="transport_header" in removed,
         cookie_noise_present=cookie_noise_present,
-        blob_noise_present=blob_noise_present,
+        blob_noise_present="blob_localhost" in removed,
         replacement_char_present=replacement_char_present,
         capture_review_reasons=capture_reasons,
         manual_review_required=bool(manual_review_reasons),
@@ -507,28 +754,33 @@ def raw_markdown_quality_report(vault: Path, path: Path) -> RawMarkdownQualityRe
 
 
 def normalize_raw_markdown_file(vault: Path, path: Path) -> RawMarkdownNormalizationResult:
-    document = load_raw_markdown_document(path)
+    with path.open("rb") as handle:
+        source, source_identity = _read_source_snapshot(handle, path)
+    document = _parse_document(path, source.decode("utf-8"), for_rewrite=True)
     metadata = _build_normalized_metadata(document)
-    capture_reasons = raw_markdown_capture_review_reasons(document)
-    cleaned_body, removed_noise_classes = _cleanup_body(document.body)
+    cleaned_body, removed_noise_classes = _cleanup_body(document, metadata)
+    quality = _quality_report(vault, document, cleaned_body, removed_noise_classes)
 
     manual_review_reasons: list[str] = []
     if REPLACEMENT_CHAR in cleaned_body:
         manual_review_reasons.append("replacement_char")
     if _string_value(metadata.get("source")) is None:
         manual_review_reasons.append("missing_source")
-    manual_review_reasons.extend(capture_reasons)
+    manual_review_reasons.extend(quality.capture_review_reasons)
 
-    semantic_change = _metadata_changed(document, metadata) or _body_changed(document.body, cleaned_body)
     normalized_text = document.text
-    if not document.frontmatter_present or semantic_change:
-        normalized_text = _compose_text(metadata, cleaned_body)
-    pre_sha256 = _sha256_text(document.text)
-    post_sha256 = _sha256_text(normalized_text)
+    if _metadata_changed(document, metadata):
+        normalized_text = _compose_text(_render_frontmatter(metadata), cleaned_body)
+    elif document.body.strip("\n") != cleaned_body.strip("\n"):
+        original_header = _normalized_newlines(document.text).removesuffix(document.body).removesuffix("\n")
+        normalized_text = _compose_text(original_header, cleaned_body)
+    changed = normalized_text != document.text
+    pre_sha256 = sha256_bytes(source)
+    post_sha256 = sha256_bytes(normalized_text.encode("utf-8")) if changed else pre_sha256
 
     return RawMarkdownNormalizationResult(
         path=report_path(vault, path),
-        changed=document.text != normalized_text,
+        changed=changed,
         frontmatter_present_before=document.frontmatter_present,
         pre_sha256=pre_sha256,
         post_sha256=post_sha256,
@@ -536,15 +788,16 @@ def normalize_raw_markdown_file(vault: Path, path: Path) -> RawMarkdownNormaliza
         removed_noise_classes=removed_noise_classes,
         manual_review_required=bool(manual_review_reasons),
         manual_review_reasons=manual_review_reasons,
-        quality=raw_markdown_quality_report(vault, path),
+        quality=quality,
         text=normalized_text,
+        source_identity=source_identity,
+        recovery_root=vault.resolve() / RAW_NORMALIZATION_RECOVERY_PATH,
     )
 
 
 def apply_raw_markdown_normalization(vault: Path, path: Path) -> RawMarkdownNormalizationResult:
     result = normalize_raw_markdown_file(vault, path)
-    if result.changed:
-        path.write_text(result.text, encoding="utf-8")
+    result.write_if_changed(path)
     return result
 
 

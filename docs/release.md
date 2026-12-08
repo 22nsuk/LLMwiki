@@ -621,6 +621,19 @@ fingerprints, accepted risk, gate attention, or learning blockers.
   `release-check` does not rerun the unit subset after this full-suite evidence
   is current. Post-commit finalization is stricter: it only accepts exact-current
   or same-tree revision-rebind evidence and never falls back to test execution.
+  Both canonical test summaries must also pass the recorded toolchain eligibility
+  check at source closeout, including the operator conditional lane. An
+  unsupported version contract, missing, unavailable, legacy, or mismatched
+  toolchain fingerprint blocks approval even when the saved test status is pass.
+  A historical or otherwise diagnostic report can still be read; regenerate it
+  before using it as release evidence. Full-suite coverage and nodeid/outcome
+  consistency remain separate requirements. This persisted check does not start
+  pytest or prove the currently installed dependencies match the recorded
+  environment. Run the existing current-check/refresh paths in the managed
+  locked environment described in [Development Workflow](development.md).
+  The inexpensive `release-run-ready-plan` is a metadata preflight hint, not
+  proof of actual reuse or release authority; the runnable stage verifies
+  current evidence before it can grant that authority.
 - Release workflow Phase 2 also runs `test-execution-summary-full` once in a
   dedicated unprivileged job, materializes
   `test-execution-summary-full-evidence.zip`, and passes only that ZIP to a

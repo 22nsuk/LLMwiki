@@ -1501,10 +1501,8 @@ class PublicCheckSummaryTests(unittest.TestCase):
         self.assertEqual(captured_env["PYTHON"], "/workspace/.venv/bin/python")
         self.assertEqual(captured_env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"], "1")
 
-    @patch("ops.scripts.public.public_check_summary.public_toolchain_fingerprint", return_value="a" * 64)
-    def test_build_report_default_runner_exports_resolved_public_python_to_all_commands(
-        self, _probe,
-    ) -> None:
+    def test_build_report_default_runner_exports_resolved_public_python_to_all_commands(self) -> None:
+        self.enterContext(patch("ops.scripts.public.public_check_summary.public_toolchain_fingerprint", return_value="a" * 64))
         captured_envs: list[dict[str, str]] = []
 
         def fake_run_with_timeout(
@@ -2652,10 +2650,8 @@ class PublicCheckSummaryTests(unittest.TestCase):
                 ],
             )
 
-    @patch("ops.scripts.public.public_check_summary.public_toolchain_fingerprint", return_value="a" * 64)
-    def test_reusable_summary_requires_matching_public_check_config_fingerprint(
-        self, _probe,
-    ) -> None:
+    def test_reusable_summary_requires_matching_public_check_config_fingerprint(self) -> None:
+        self.enterContext(patch("ops.scripts.public.public_check_summary.public_toolchain_fingerprint", return_value="a" * 64))
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir) / "vault"
             vault.mkdir()
@@ -2997,8 +2993,8 @@ class PublicCheckSummaryTests(unittest.TestCase):
                 self.assertIn("source_command", diagnostics["reason"])
                 self.assertIn("public_check_config", diagnostics["reason"])
 
-    @patch("ops.scripts.public.public_check_summary.public_toolchain_fingerprint", return_value="a" * 64)
-    def test_relative_public_python_resolves_against_source_vault(self, _probe) -> None:
+    def test_relative_public_python_resolves_against_source_vault(self) -> None:
+        self.enterContext(patch("ops.scripts.public.public_check_summary.public_toolchain_fingerprint", return_value="a" * 64))
         captured_argv: list[list[str]] = []
         captured_cwd: list[Path] = []
 

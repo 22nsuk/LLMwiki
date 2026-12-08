@@ -158,11 +158,14 @@ def junit_artifact_identity(
     path_value: str | Path,
     *,
     counts: dict[str, int],
+    writer_prefix: str | None = None,
 ) -> dict[str, Any]:
     path = Path(path_value)
     if not path.is_absolute():
         path = vault / path
     artifact = artifact_identity(vault, path, kind="junit_xml", source="pytest_junit_xml")
+    if writer_prefix is not None:
+        artifact["junit_prefix"] = writer_prefix
     if not artifact["exists"]:
         artifact.update(
             {
