@@ -9,17 +9,22 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import BinaryIO
+from unittest.mock import patch
 
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_constants_runtime import (
     RAW_MARKDOWN_NORMALIZATION_REPORT_SCHEMA_PATH,
 )
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
+from ops.scripts.registry import raw_markdown_runtime
 from ops.scripts.registry.raw_markdown_normalize import build_report, main
 from ops.scripts.registry.raw_markdown_runtime import (
     apply_raw_markdown_normalization,
     normalize_raw_markdown_file,
+    raw_normalization_recovery_root,
     split_frontmatter,
+    write_raw_markdown_updates,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +35,11 @@ def fixed_context() -> RuntimeContext:
         display_timezone=dt.UTC,
         clock=lambda: dt.datetime(2026, 4, 15, 3, 45, tzinfo=dt.UTC),
     )
+
+
+def _recovery_backup(vault: Path, path: Path) -> Path:
+    info = path.stat()
+    return raw_normalization_recovery_root(vault) / f"{info.st_dev:x}-{info.st_ino:x}" / "original.bak"
 
 
 class RawMarkdownNormalizeTest(unittest.TestCase):
@@ -391,6 +401,45 @@ Body text.
                             self.assertEqual(destination.read_bytes(), b"# Source\n")
                             self.assertTrue(source.samefile(destination))
 
+    def test_report_destination_cannot_overwrite_unselected_raw_or_add_raw_artifacts(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            raw = vault / "raw"
+            raw.mkdir(exist_ok=True)
+            source, other, binary = raw / "source.md", raw / "other.md", raw / "capture.bin"
+            source.write_bytes(b"# Source\r\n")
+            other.write_bytes(b"# Other\r\n")
+            binary.write_bytes(b"\x00\xff")
+            alias = vault / "alias.json"
+            alias.hardlink_to(binary)
+            missing = raw / "new-report.json"
+            for destination in (other, binary, missing, alias):
+                for flags in ([], ["--write"]):
+                    with self.subTest(destination=destination.name, write=bool(flags)):
+                        error = "overwrite a raw file" if destination == alias else "raw directory"
+                        with self.assertRaisesRegex(ValueError, error):
+                            main([
+                                "--vault", str(vault), "--path", "raw/source.md",
+                                "--report-out", str(destination), *flags,
+                            ])
+                        self.assertEqual(source.read_bytes(), b"# Source\r\n")
+                        self.assertEqual(other.read_bytes(), b"# Other\r\n")
+                        self.assertEqual(binary.read_bytes(), b"\x00\xff")
+                        self.assertEqual(alias.read_bytes(), b"\x00\xff")
+                        self.assertTrue(alias.samefile(binary))
+                        self.assertFalse(missing.exists())
+                        self.assertFalse(raw_normalization_recovery_root(vault).exists())
+
+            report = vault / "report.json"
+            main(["--vault", str(vault), "--path", "raw/source.md", "--report-out", str(report)])
+            main(["--vault", str(vault), "--path", "raw/source.md", "--report-out", str(report), "--write"])
+            self.assertEqual(json.loads(report.read_bytes())["stats"]["changed_count"], 1)
+            self.assertEqual(other.read_bytes(), b"# Other\r\n")
+            self.assertEqual(binary.read_bytes(), b"\x00\xff")
+
     def test_banner_closes_before_article_within_paragraph(self) -> None:
         opening = "This website uses cookies"
         closing = "Allow all Customize Allow selection Deny"
@@ -522,6 +571,260 @@ Body text.
             self.assertEqual(written["pre_sha256"], hashlib.sha256(edited).hexdigest())
             self.assertEqual(written["post_sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
             self.assertNotIn(b"\r", path.read_bytes())
+
+    def test_partial_write_failure_restores_original_bytes_and_inode(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path, alias = vault / "source.md", vault / "alias.md"
+            original = b"# Original\r\n"
+            path.write_bytes(original)
+            alias.hardlink_to(path)
+            path.chmod(0o640)
+            before = path.stat()
+            plan = normalize_raw_markdown_file(vault, path)
+            writer = raw_markdown_runtime._write_source_bytes
+
+            def fail_normalized_write(handle: BinaryIO, content: bytes) -> None:
+                if content == plan.text.encode("utf-8"):
+                    handle.seek(0)
+                    handle.write(b"partial")
+                    handle.truncate()
+                    raise OSError("injected partial write")
+                writer(handle, content)
+
+            backup_dir = raw_normalization_recovery_root(vault)
+            with (
+                patch.object(raw_markdown_runtime, "_write_source_bytes", side_effect=fail_normalized_write),
+                self.assertRaisesRegex(OSError, "injected partial write"),
+            ):
+                plan.write_if_changed(path)
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(alias.read_bytes(), original)
+            self.assertEqual(path.stat().st_ino, before.st_ino)
+            self.assertEqual(path.stat().st_mode, before.st_mode)
+            self.assertTrue(path.samefile(alias))
+            self.assertFalse(backup_dir.exists())
+
+            plan.write_if_changed(path)
+            self.assertEqual(alias.read_bytes(), plan.text.encode("utf-8"))
+            self.assertEqual(path.stat().st_ino, before.st_ino)
+            self.assertEqual(path.stat().st_mode, before.st_mode)
+            self.assertFalse(backup_dir.exists())
+
+    def test_failed_restore_retains_original_and_blocks_retry(self) -> None:
+        from ops.scripts.registry.raw_registry_runtime import build_raw_sha256_index
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            raw = vault / "raw"
+            raw.mkdir()
+            path, alias = raw / "source.md", raw / "alias.md"
+            original = b"# Original\r\n"
+            path.write_bytes(original)
+            alias.hardlink_to(path)
+            plan = normalize_raw_markdown_file(vault, path)
+
+            def fail_write(handle: BinaryIO, content: bytes) -> None:
+                handle.seek(0)
+                handle.write(b"# Damaged\n")
+                handle.truncate()
+                raise OSError("injected write failure")
+
+            with (
+                patch.object(raw_markdown_runtime, "_write_source_bytes", side_effect=fail_write),
+                self.assertRaisesRegex(OSError, "recovery backup retained"),
+            ):
+                plan.write_if_changed(path)
+            backup = _recovery_backup(vault, path)
+            self.assertEqual(backup.read_bytes(), original)
+            recovery_info = json.loads((backup.parent / "source.json").read_bytes())
+            self.assertEqual(recovery_info["source"], str(path.resolve()))
+            self.assertEqual(recovery_info["pre_sha256"], hashlib.sha256(original).hexdigest())
+            # The saved raw bytes must not become an additional raw artifact.
+            self.assertNotIn(hashlib.sha256(original).hexdigest(), build_raw_sha256_index(vault))
+            damaged = path.read_bytes()
+            retry = normalize_raw_markdown_file(vault, alias)
+            self.assertTrue(retry.changed)
+            with self.assertRaises(FileExistsError):
+                retry.write_if_changed(alias)
+            self.assertEqual(backup.read_bytes(), original)
+            self.assertEqual(path.read_bytes(), damaged)
+            self.assertEqual(alias.read_bytes(), damaged)
+
+    def test_failed_backup_sync_does_not_modify_source(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "source.md"
+            original = b"# Original\r\n"
+            path.write_bytes(original)
+            plan = normalize_raw_markdown_file(vault, path)
+            with (
+                patch.object(raw_markdown_runtime, "_sync_directory", side_effect=OSError("backup sync failed")),
+                self.assertRaisesRegex(OSError, "backup sync failed"),
+            ):
+                plan.write_if_changed(path)
+            self.assertEqual(path.read_bytes(), original)
+            self.assertFalse(raw_normalization_recovery_root(vault).exists())
+
+    def test_interrupt_after_write_restores_original(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "source.md"
+            original = b"# Original\r\n"
+            path.write_bytes(original)
+            plan = normalize_raw_markdown_file(vault, path)
+            writer = raw_markdown_runtime._write_source_bytes
+
+            def interrupt_after_write(handle: BinaryIO, content: bytes) -> None:
+                writer(handle, content)
+                if content == plan.text.encode("utf-8"):
+                    raise KeyboardInterrupt("injected interrupt")
+
+            with (
+                patch.object(raw_markdown_runtime, "_write_source_bytes", side_effect=interrupt_after_write),
+                self.assertRaisesRegex(KeyboardInterrupt, "injected interrupt"),
+            ):
+                plan.write_if_changed(path)
+            self.assertEqual(path.read_bytes(), original)
+            self.assertFalse(raw_normalization_recovery_root(vault).exists())
+
+    def test_post_write_verification_failure_retains_recovery_and_rolls_back_earlier_write(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            first, second = vault / "a.md", vault / "b.md"
+            first.write_bytes(b"# First\r\n")
+            second.write_bytes(b"# Second\r\n")
+            plans = [(path, normalize_raw_markdown_file(vault, path)) for path in (first, second)]
+            writer = raw_markdown_runtime._write_source_bytes
+            second_content = plans[1][1].text.encode("utf-8")
+            first_backup = _recovery_backup(vault, first)
+            second_backup = _recovery_backup(vault, second)
+
+            def corrupt_second_write(handle: BinaryIO, content: bytes) -> None:
+                writer(handle, b"# Unexpected bytes\n" if content == second_content else content)
+
+            with (
+                patch.object(raw_markdown_runtime, "_write_source_bytes", side_effect=corrupt_second_write),
+                self.assertRaisesRegex(OSError, "recovery backup retained"),
+            ):
+                write_raw_markdown_updates(plans)
+            self.assertEqual(first.read_bytes(), b"# First\r\n")
+            self.assertFalse(first_backup.parent.exists())
+            # Verification cannot distinguish unexpected storage bytes from an
+            # intervening edit; preserve both the current bytes and the original.
+            self.assertEqual(second.read_bytes(), b"# Unexpected bytes\n")
+            self.assertEqual(second_backup.read_bytes(), b"# Second\r\n")
+            with self.assertRaises(FileExistsError):
+                normalize_raw_markdown_file(vault, second).write_if_changed(second)
+
+    def test_batch_preflight_rejects_replaced_source_even_with_same_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            first, second = vault / "a.md", vault / "b.md"
+            first.write_bytes(b"# First\n")
+            second.write_bytes(b"# Second\n")
+            plans = [(path, normalize_raw_markdown_file(vault, path)) for path in (first, second)]
+            replacement = vault / "replacement.tmp"
+            replacement.write_bytes(second.read_bytes())
+            replacement.replace(second)
+            with self.assertRaisesRegex(ValueError, "source changed since normalization"):
+                write_raw_markdown_updates(plans)
+            self.assertEqual(first.read_bytes(), b"# First\n")
+            self.assertEqual(second.read_bytes(), b"# Second\n")
+            self.assertFalse(raw_normalization_recovery_root(vault).exists())
+
+    def test_batch_write_failure_rolls_back_and_retains_conflicting_source_backup(self) -> None:
+        for conflict in (False, True):
+            with self.subTest(conflict=conflict):
+                self._assert_batch_write_failure(conflict=conflict)
+
+    def _assert_batch_write_failure(self, *, conflict: bool) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            raw = vault / "raw"
+            raw.mkdir(exist_ok=True)
+            first, second = raw / "a.md", raw / "b.md"
+            first.write_bytes(b"# First\r\n")
+            second.write_bytes(b"# Second\r\n")
+            report = vault / "report.json"
+            report.write_bytes(b"{}")
+            second_plan = normalize_raw_markdown_file(vault, second)
+            writer = raw_markdown_runtime._write_source_bytes
+            first_backup = _recovery_backup(vault, first)
+            second_backup = _recovery_backup(vault, second)
+
+            def fail_second_write(handle: BinaryIO, content: bytes) -> None:
+                self.assertEqual(first_backup.read_bytes(), b"# First\r\n")
+                self.assertEqual(second_backup.read_bytes(), b"# Second\r\n")
+                if content == second_plan.text.encode("utf-8"):
+                    if conflict:
+                        first.write_bytes(b"# Newer edit\n")
+                    handle.seek(0)
+                    handle.write(b"partial")
+                    handle.truncate()
+                    raise OSError("injected second write failure")
+                writer(handle, content)
+
+            with (
+                patch.object(raw_markdown_runtime, "_write_source_bytes", side_effect=fail_second_write),
+                self.assertRaisesRegex(OSError, "rollback/cleanup issues" if conflict else "injected second write failure"),
+            ):
+                main(["--vault", str(vault), "--write", "--report-out", "report.json"])
+            self.assertEqual(second.read_bytes(), b"# Second\r\n")
+            self.assertFalse(second_backup.parent.exists())
+            self.assertEqual(report.read_bytes(), b"{}")
+            if conflict:
+                self.assertEqual(first.read_bytes(), b"# Newer edit\n")
+                self.assertEqual(first_backup.read_bytes(), b"# First\r\n")
+            else:
+                self.assertEqual(first.read_bytes(), b"# First\r\n")
+                self.assertFalse(first_backup.parent.exists())
+
+    def test_batch_with_existing_recovery_dir_rejects_even_unchanged_source(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            raw = vault / "raw"
+            raw.mkdir(exist_ok=True)
+            first, second = raw / "a.md", raw / "b.md"
+            first.write_bytes(b"# First\n")
+            second.write_bytes(b"# Second\n")
+            apply_raw_markdown_normalization(vault, second)
+            unchanged = second.read_bytes()
+            backup = _recovery_backup(vault, second)
+            backup.parent.mkdir(parents=True)
+            backup.write_bytes(b"# Saved original\n")
+            with self.assertRaisesRegex(FileExistsError, "recovery directory already exists"):
+                main(["--vault", str(vault), "--write", "--report-out", "report.json"])
+            self.assertEqual(first.read_bytes(), b"# First\n")
+            self.assertEqual(second.read_bytes(), unchanged)
+            self.assertEqual(backup.read_bytes(), b"# Saved original\n")
+            self.assertFalse((vault / "report.json").exists())
+
+    def test_report_cannot_overwrite_recovery_data(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            path = vault / "source.md"
+            path.write_bytes(b"# Source\n")
+            backup = _recovery_backup(vault, path)
+            backup.parent.mkdir(parents=True)
+            backup.write_bytes(b"# Saved original\n")
+            for flags in ([], ["--write"]):
+                with self.assertRaisesRegex(ValueError, "reserved recovery directory"):
+                    main([
+                        "--vault", str(vault), "--path", path.name,
+                        "--report-out", backup.relative_to(vault).as_posix(), *flags,
+                    ])
+                self.assertEqual(path.read_bytes(), b"# Source\n")
+                self.assertEqual(backup.read_bytes(), b"# Saved original\n")
 
     def test_normalizer_flags_replacement_char_for_manual_review(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

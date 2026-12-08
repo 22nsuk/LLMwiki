@@ -21,6 +21,9 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         RawMarkdownNormalizationResult,
         iter_raw_markdown_paths,
         normalize_raw_markdown_file,
+        raw_normalization_recovery_root,
+        require_raw_recovery_clear,
+        write_raw_markdown_updates,
     )
 else:
     from ops.scripts.core.output_runtime import resolve_output_path, write_output_text
@@ -34,6 +37,9 @@ else:
         RawMarkdownNormalizationResult,
         iter_raw_markdown_paths,
         normalize_raw_markdown_file,
+        raw_normalization_recovery_root,
+        require_raw_recovery_clear,
+        write_raw_markdown_updates,
     )
 
 
@@ -61,6 +67,48 @@ def _report_value(value: Any) -> Any:
     return value
 
 
+def _require_safe_report_destination(
+    vault: Path,
+    destination: Path,
+    file_plans: dict[tuple[int, int], tuple[Path, tuple[str, str]]],
+) -> None:
+    # Keep the selected-input guard even for explicit targets outside raw.
+    try:
+        destination_stat = destination.stat()
+    except FileNotFoundError:
+        destination_identity = None
+    else:
+        destination_identity = (destination_stat.st_dev, destination_stat.st_ino)
+        if destination_identity in file_plans:
+            source_path, _ = file_plans[destination_identity]
+            raise ValueError(
+                f"normalization report would overwrite a source file: {report_path(vault, source_path)}"
+            )
+
+    # Raw inventory includes non-Markdown files and files outside the selection.
+    raw_root = vault / "raw"
+    resolved_raw = raw_root.resolve()
+    if (
+        destination.resolve().is_relative_to(resolved_raw)
+        or destination.parent.resolve().is_relative_to(resolved_raw)
+    ):
+        raise ValueError("normalization report cannot use the raw directory")
+
+    if destination_identity is None:
+        return
+    # An existing report destination outside raw may still alias a raw file.
+    # Inspect identities only; hashing the entire inventory is unnecessary.
+    for raw_path in raw_root.rglob("*"):
+        try:
+            info = raw_path.stat()
+        except FileNotFoundError:
+            continue
+        if (info.st_dev, info.st_ino) == destination_identity:
+            raise ValueError(
+                f"normalization report would overwrite a raw file: {report_path(vault, raw_path)}"
+            )
+
+
 def _normalize_with_report(
     vault: Path,
     target_path: Path,
@@ -72,6 +120,11 @@ def _normalize_with_report(
 ) -> tuple[dict, str]:
     policy, resolved_policy_path = load_policy(vault, policy_path)
     runtime_context = context or RuntimeContext.from_policy(policy)
+    recovery_root = raw_normalization_recovery_root(vault)
+    if report_destination is not None and report_destination.resolve().is_relative_to(recovery_root):
+        raise ValueError("normalization report cannot use a reserved recovery directory")
+    if write:
+        require_raw_recovery_clear(recovery_root)
     results = []
     pending_writes: list[tuple[Path, RawMarkdownNormalizationResult]] = []
     # Several directory entries can name the same writable file. Keep the
@@ -82,8 +135,7 @@ def _normalize_with_report(
 
     for path in iter_raw_markdown_paths(target_path):
         result = normalize_raw_markdown_file(vault, path)
-        stat = path.stat()
-        identity = (stat.st_dev, stat.st_ino)
+        identity = result.source_identity
         hashes = (result.pre_sha256, result.post_sha256)
         if identity in file_plans:
             first_path, first_hashes = file_plans[identity]
@@ -115,17 +167,7 @@ def _normalize_with_report(
     # Check inode identity as well as ordinary paths, including aliases,
     # before any of the planned source writes or the report write.
     if report_destination is not None:
-        try:
-            destination_stat = report_destination.stat()
-        except FileNotFoundError:
-            pass
-        else:
-            destination_identity = (destination_stat.st_dev, destination_stat.st_ino)
-            if destination_identity in file_plans:
-                source_path, _ = file_plans[destination_identity]
-                raise ValueError(
-                    f"normalization report would overwrite a source file: {report_path(vault, source_path)}"
-                )
+        _require_safe_report_destination(vault, report_destination, file_plans)
 
     mode = "write" if write else "report-only"
     report = {
@@ -149,8 +191,7 @@ def _normalize_with_report(
     # The atomic text writer encodes as UTF-8. Reject lone surrogates before
     # committing any source in the batch.
     text.encode("utf-8")
-    for path, result in pending_writes:
-        result.write_if_changed(path)
+    write_raw_markdown_updates(pending_writes)
     return report, text
 
 

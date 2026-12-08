@@ -6,7 +6,9 @@ from pathlib import Path
 from typing import Any
 
 from ops.scripts.core.source_revision_runtime import resolve_source_revision
-from ops.scripts.core.source_tree_fingerprint_runtime import release_source_tree_fingerprint
+from ops.scripts.core.source_tree_fingerprint_runtime import (
+    release_source_tree_fingerprint,
+)
 from ops.scripts.test.test_execution_command_runtime import (
     recorded_collection_fingerprints,
     recorded_toolchain_fingerprint,

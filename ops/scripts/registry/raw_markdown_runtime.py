@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
+import os
 import re
+import stat
+from collections.abc import Sequence
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from ops.scripts.core.artifact_binding_runtime import sha256_bytes
 from ops.scripts.core.policy_runtime import report_path
@@ -19,6 +23,8 @@ from ops.scripts.registry.raw_capture_review_runtime import (
     independent_paragraph_rows,
     markdown_row_blocks,
 )
+
+RAW_NORMALIZATION_RECOVERY_PATH = Path("ops/operator/raw-normalization-recovery")
 
 FRONTMATTER_END = re.compile(r"^---(?:\n|\Z)", re.MULTILINE)
 FRONTMATTER_FIELD_ORDER = [
@@ -116,12 +122,227 @@ class RawMarkdownNormalizationResult:
     manual_review_reasons: list[str]
     quality: RawMarkdownQualityReport
     text: str
+    source_identity: tuple[int, int]
+    recovery_root: Path
 
     def write_if_changed(self, path: Path) -> None:
-        if self.changed:
-            if sha256_bytes(path.read_bytes()) != self.pre_sha256:
-                raise ValueError(f"source changed since normalization: {self.path}")
-            path.write_bytes(self.text.encode("utf-8"))
+        write_raw_markdown_updates([(path, self)])
+
+
+def _source_stamp(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _read_source_snapshot(handle: BinaryIO, path: Path) -> tuple[bytes, tuple[int, int]]:
+    before = os.fstat(handle.fileno())
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError(f"normalization source is not a regular file: {path.name}")
+    handle.seek(0)
+    source = handle.read()
+    after = os.fstat(handle.fileno())
+    named = path.stat()
+    if (
+        _source_stamp(before) != _source_stamp(after)
+        or (after.st_dev, after.st_ino) != (named.st_dev, named.st_ino)
+        or len(source) != after.st_size
+    ):
+        raise ValueError(f"source changed since normalization: {path.name}")
+    return source, (after.st_dev, after.st_ino)
+
+
+def _verified_source_bytes(
+    handle: BinaryIO, path: Path, result: RawMarkdownNormalizationResult, expected_hash: str,
+) -> bytes:
+    source, identity = _read_source_snapshot(handle, path)
+    if identity != result.source_identity or sha256_bytes(source) != expected_hash:
+        raise ValueError(f"source changed since normalization: {result.path}")
+    return source
+
+
+def _sync_directory(path: Path) -> None:
+    # Windows does not offer a portable directory fsync through os.open.
+    if os.name == "posix":
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _write_source_bytes(handle: BinaryIO, content: bytes) -> None:
+    handle.seek(0)
+    if handle.write(content) != len(content):
+        raise OSError("short raw normalization write")
+    handle.truncate()
+    os.fsync(handle.fileno())
+
+
+@dataclass
+class _PreparedRawWrite:
+    path: Path
+    result: RawMarkdownNormalizationResult
+    backup: Path
+    write_started: bool = False
+    retain_backup: bool = False
+
+
+def raw_normalization_recovery_root(vault: Path) -> Path:
+    # The operator subtree is excluded from raw inventory, public exports and
+    # generated-artifact retention cleanup. Do not redirect private backups.
+    root = vault.resolve() / RAW_NORMALIZATION_RECOVERY_PATH
+    if root.resolve() != root:
+        raise ValueError("raw normalization recovery path must not traverse a symlink")
+    return root
+
+
+def require_raw_recovery_clear(root: Path) -> None:
+    if root.exists() or root.is_symlink():
+        raise FileExistsError(f"raw normalization recovery directory already exists: {root}")
+
+
+def _prepare_raw_write(path: Path, result: RawMarkdownNormalizationResult) -> _PreparedRawWrite:
+    # Opening read/write without truncation also checks source write access.
+    with path.open("r+b", buffering=0) as handle:
+        original = _verified_source_bytes(handle, path, result, result.pre_sha256)
+    device, inode = result.source_identity
+    directory = result.recovery_root / f"{device:x}-{inode:x}"
+    directory.mkdir(mode=0o700)
+    pending, backup = directory / "original.pending", directory / "original.bak"
+    metadata = directory / "source.json"
+    try:
+        recovery_info = json.dumps({
+            "version": 1,
+            "source": str(path.resolve(strict=True)),
+            "device": device,
+            "inode": inode,
+            "pre_sha256": result.pre_sha256,
+            "post_sha256": result.post_sha256,
+        }, indent=2).encode("utf-8")
+        for destination, content in ((metadata, recovery_info), (pending, original)):
+            with destination.open("xb", buffering=0) as handle:
+                if handle.write(content) != len(content):
+                    raise OSError("short raw normalization backup write")
+                os.fsync(handle.fileno())
+        pending.rename(backup)
+        _sync_directory(directory)
+        _sync_directory(directory.parent)
+    except (OSError, ValueError, KeyboardInterrupt):
+        pending.unlink(missing_ok=True)
+        backup.unlink(missing_ok=True)
+        metadata.unlink(missing_ok=True)
+        directory.rmdir()
+        raise
+    return _PreparedRawWrite(path, result, backup)
+
+
+def _backup_bytes(update: _PreparedRawWrite) -> bytes:
+    original = update.backup.read_bytes()
+    if sha256_bytes(original) != update.result.pre_sha256:
+        update.retain_backup = True
+        raise OSError(f"raw normalization backup changed: {update.backup}")
+    return original
+
+
+def _apply_raw_write(update: _PreparedRawWrite) -> None:
+    path, result = update.path, update.result
+    content = result.text.encode("utf-8")
+    with path.open("r+b", buffering=0) as handle:
+        _verified_source_bytes(handle, path, result, result.pre_sha256)
+        original = _backup_bytes(update)
+        # Record possible mutation before entering the write. An interrupt
+        # between the write and its verification must not discard recovery.
+        update.write_started = True
+        try:
+            _write_source_bytes(handle, content)
+        except (OSError, ValueError, KeyboardInterrupt) as exc:
+            # The current source may already be partially overwritten. Restore
+            # through the same open inode rather than resolving the path again.
+            try:
+                _write_source_bytes(handle, original)
+                _verified_source_bytes(handle, path, result, result.pre_sha256)
+            except (OSError, ValueError, KeyboardInterrupt) as restore_exc:
+                update.retain_backup = True
+                raise OSError(
+                    f"raw normalization write failed: {exc}; restore failed: {restore_exc}; "
+                    f"recovery backup retained: {update.backup}"
+                ) from exc
+            update.write_started = False
+            raise
+        _verified_source_bytes(handle, path, result, result.post_sha256)
+
+
+def _restore_raw_write(update: _PreparedRawWrite) -> None:
+    original = _backup_bytes(update)
+    with update.path.open("r+b", buffering=0) as handle:
+        # Never roll back a completed write over a subsequently changed source.
+        _verified_source_bytes(handle, update.path, update.result, update.result.post_sha256)
+        _write_source_bytes(handle, original)
+        _verified_source_bytes(handle, update.path, update.result, update.result.pre_sha256)
+
+
+def _cleanup_raw_backups(prepared: Sequence[_PreparedRawWrite]) -> list[str]:
+    errors = []
+    for update in prepared:
+        if not update.retain_backup:
+            try:
+                update.backup.unlink()
+                (update.backup.parent / "source.json").unlink()
+                update.backup.parent.rmdir()
+            except OSError as exc:
+                errors.append(f"{update.backup}: {exc}")
+    return errors
+
+
+def write_raw_markdown_updates(updates: Sequence[tuple[Path, RawMarkdownNormalizationResult]]) -> None:
+    """Recoverable same-inode writes; callers must exclude concurrent editors."""
+    if not updates:
+        return
+    root = updates[0][1].recovery_root
+    if root.resolve() != root:
+        raise ValueError("raw normalization recovery path must not traverse a symlink")
+    if any(result.recovery_root != root for _, result in updates):
+        raise ValueError("raw normalization write batch must belong to one vault")
+    require_raw_recovery_clear(root)
+    if not any(result.changed for _, result in updates):
+        return
+    # Exclusive creation protects unresolved recovery data and excludes another
+    # normalizer using this vault. External editors still require coordination.
+    root.mkdir(mode=0o700, parents=True)
+    prepared: list[_PreparedRawWrite] = []
+    try:
+        # The operator directory may have just been created with its parents.
+        for parent in (root.parent, root.parent.parent, root.parent.parent.parent):
+            _sync_directory(parent)
+        for path, result in updates:
+            if result.changed:
+                prepared.append(_prepare_raw_write(path, result))
+        for update in prepared:
+            _apply_raw_write(update)
+    except (OSError, ValueError, KeyboardInterrupt) as exc:
+        errors = []
+        for update in reversed(prepared):
+            if update.write_started and not update.retain_backup:
+                try:
+                    _restore_raw_write(update)
+                except (OSError, ValueError, KeyboardInterrupt) as restore_exc:
+                    update.retain_backup = True
+                    errors.append(f"{restore_exc}; recovery backup retained: {update.backup}")
+        errors.extend(_cleanup_raw_backups(prepared))
+        if not any(update.retain_backup for update in prepared):
+            try:
+                root.rmdir()
+            except OSError as cleanup_exc:
+                errors.append(f"{root}: {cleanup_exc}")
+        if errors:
+            raise OSError(f"raw normalization failed: {exc}; rollback/cleanup issues: {'; '.join(errors)}") from exc
+        raise
+    errors = _cleanup_raw_backups(prepared)
+    try:
+        root.rmdir()
+    except OSError as cleanup_exc:
+        errors.append(f"{root}: {cleanup_exc}")
+    if errors:
+        raise OSError(f"raw normalization sources committed; backup cleanup failed: {'; '.join(errors)}")
 
 
 def _normalized_newlines(text: str) -> str:
@@ -533,7 +754,8 @@ def _quality_report(
 
 
 def normalize_raw_markdown_file(vault: Path, path: Path) -> RawMarkdownNormalizationResult:
-    source = path.read_bytes()
+    with path.open("rb") as handle:
+        source, source_identity = _read_source_snapshot(handle, path)
     document = _parse_document(path, source.decode("utf-8"), for_rewrite=True)
     metadata = _build_normalized_metadata(document)
     cleaned_body, removed_noise_classes = _cleanup_body(document, metadata)
@@ -568,6 +790,8 @@ def normalize_raw_markdown_file(vault: Path, path: Path) -> RawMarkdownNormaliza
         manual_review_reasons=manual_review_reasons,
         quality=quality,
         text=normalized_text,
+        source_identity=source_identity,
+        recovery_root=vault.resolve() / RAW_NORMALIZATION_RECOVERY_PATH,
     )
 
 
