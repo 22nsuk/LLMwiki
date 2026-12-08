@@ -9,6 +9,9 @@ from unittest.mock import patch
 
 import pytest
 
+from ops.scripts.test.pytest_evidence_observer import (
+    _observe_collection_selection,
+)
 from ops.scripts.test.test_execution_command_runtime import probe_collected_inputs
 from ops.scripts.test.test_execution_summary import (
     build_aggregate_report,
@@ -22,6 +25,25 @@ from tests.execution_summary_test_support import (
 from tests.minimal_vault_runtime import seed_minimal_vault
 
 pytestmark = [pytest.mark.report_contract, pytest.mark.report_contract_core]
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["normal", "exception"])
+def test_collection_selection_restores_dispatch(fail: bool) -> None:
+    manager = pytest.PytestPluginManager()
+    config = pytest.Config(manager)
+    original = manager._inner_hookexec
+    changes: dict[str, str] = {}
+    try:
+        with _observe_collection_selection(config, changes):
+            assert manager._inner_hookexec is not original
+            if fail:
+                raise RuntimeError("collection failed")
+    except RuntimeError as exc:
+        assert fail and str(exc) == "collection failed"
+    else:
+        assert not fail
+    assert manager._inner_hookexec == original
+    assert not changes
 
 
 @pytest.mark.parametrize("selection", [
