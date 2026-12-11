@@ -11,7 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from ops.scripts.core.policy_runtime import load_policy, write_local_corpus_policy
+from ops.scripts.core.policy_runtime import (
+    DEFAULT_POLICY_PATH,
+    LOCAL_CORPUS_POLICY_PATH,
+    load_policy,
+    write_local_corpus_policy,
+)
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
 from ops.scripts.registry.raw_registry_export import (
@@ -255,6 +260,105 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
             self.assertEqual(resolved["raw/example-child.pdf"], ["raw/example-child.pdf"])
             self.assertEqual(public_path.read_bytes(), public_bytes)
             self.assertEqual(custom.read_bytes(), public_bytes)
+
+    def test_export_retains_known_shard_when_overlay_and_role_are_lost(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            relative = "system/system-raw-registry/wiki/example-retirement.md"
+            shard = vault / relative
+            entry = (
+                "#### R-101\n"
+                "- storage_path: `raw/example-retirement.pdf`\n"
+                "- display_path: `raw/example-retirement.pdf`\n"
+                "- title: *Synthetic entry*\n"
+                "- type: news-snapshot\n- corpus: wiki\n"
+                "- target_page: `source--example-retirement`\n- status: registered-not-ingested"
+            )
+            original = _new_shard_page(relative).replace(
+                "## Registered raw sources\n- none", f"## Registered raw sources\n{entry}",
+            )
+            shard.parent.mkdir(parents=True, exist_ok=True)
+            shard.write_text(original, encoding="utf-8")
+            (vault / "raw/example-retirement.pdf").write_bytes(b"synthetic entry")
+            overlay = write_policy(vault, DEFAULT_POLICY_PATH)
+            overlay_bytes = overlay.read_bytes()
+
+            destinations = [
+                ([], vault / "ops/raw-registry.json"),
+                (["--out", "generated/registry/export.json"], vault / "generated/registry/export.json"),
+            ]
+            args = ["--vault", str(vault)]
+            for flags, _ in destinations:
+                export_main([*args, *flags])
+            stored = {path: path.read_bytes() for _, path in destinations}
+            for content in stored.values():
+                exported = json.loads(content)
+                self.assertEqual(exported["entry_count"], 2)
+                self.assertIn(relative, exported["entry_pages"])
+
+            overlay.unlink()
+            without_role = original.replace('special_role: "raw-registry-shard"\n', "")
+            without_markers = without_role.replace('page_type: "registry-shard"\n', "")
+            for label, content in (("role", without_role), ("both markers", without_markers)):
+                shard.write_text(content, encoding="utf-8")
+                for flags, path in destinations:
+                    with self.subTest(missing=label, destination=path.name):
+                        with self.assertRaisesRegex(ValueError, "previously exported shard"):
+                            export_main([*args, *flags])
+                        self.assertEqual(path.read_bytes(), stored[path])
+                        checked = invoke_cli_main(export_main, [*args, *flags, "--check"])
+                        self.assertEqual(checked.exit_code, 1)
+                        report = json.loads(checked.stdout)
+                        self.assertEqual(report["check_status"], "candidate_unavailable")
+                        self.assertIn(relative, report["reason"])
+                        self.assertEqual(path.read_bytes(), stored[path])
+
+            # Even without a prior export, the remaining page type identifies
+            # a malformed shard. Sync must not silently discard its policy.
+            shard.write_text(without_role, encoding="utf-8")
+            fresh = vault / "generated/registry/fresh.json"
+            with self.assertRaisesRegex(ValueError, "invalid special_role"):
+                export_main([*args, "--out", str(fresh)])
+            self.assertFalse(fresh.exists())
+            with self.assertRaisesRegex(ValueError, "invalid special_role"):
+                write_policy(vault, DEFAULT_POLICY_PATH)
+            self.assertFalse((vault / LOCAL_CORPUS_POLICY_PATH).exists())
+
+            # Restoring the original metadata and effective policy restores
+            # the match without having to regenerate the retained export.
+            shard.write_text(original, encoding="utf-8")
+            overlay.write_bytes(overlay_bytes)
+            for flags, path in destinations:
+                checked = invoke_cli_main(export_main, [*args, *flags, "--check"])
+                self.assertEqual(checked.exit_code, 0)
+                self.assertEqual(json.loads(checked.stdout)["check_status"], "match")
+                self.assertEqual(path.read_bytes(), stored[path])
+
+            # Model an intentional retirement by moving the registration into
+            # an active shard, removing the old page and synchronizing policy.
+            root_shard = vault / "system/system-raw-registry/wiki.md"
+            root_text = root_shard.read_text(encoding="utf-8")
+            root_shard.write_text(
+                root_text.replace("\n## Related pages\n", f"\n{entry}\n\n## Related pages\n"),
+                encoding="utf-8",
+            )
+            shard.unlink()
+            write_policy(vault, DEFAULT_POLICY_PATH)
+            for flags, path in destinations:
+                checked = invoke_cli_main(export_main, [*args, *flags, "--check"])
+                self.assertEqual(checked.exit_code, 1)
+                self.assertEqual(json.loads(checked.stdout)["check_status"], "mismatch")
+                self.assertEqual(path.read_bytes(), stored[path])
+                export_main([*args, *flags])
+                exported = json.loads(path.read_bytes())
+                self.assertEqual(exported["entry_count"], 2)
+                self.assertNotIn(relative, exported["entry_pages"])
+                self.assertEqual(
+                    {item["registry_id"] for item in exported["entries"]}, {"R-100", "R-101"},
+                )
+                checked = invoke_cli_main(export_main, [*args, *flags, "--check"])
+                self.assertEqual(checked.exit_code, 0)
 
     def test_cli_writes_relative_out_under_vault(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

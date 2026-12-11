@@ -80,6 +80,42 @@ def _load_stored_export(path: Path) -> tuple[dict[str, Any], str]:
     return payload, "ok"
 
 
+def _require_previously_exported_shards(
+    vault: Path, destination: Path, entry_pages: list[Path],
+) -> None:
+    previous, status = _load_stored_export(destination)
+    recorded_pages = previous.get("entry_pages")
+    if status != "ok" or not isinstance(recorded_pages, list):
+        return
+
+    selected = {page.relative_to(vault) for page in entry_pages}
+    vault_root = vault.resolve()
+    omitted: set[Path] = set()
+    for recorded in recorded_pages:
+        if not isinstance(recorded, str):
+            continue
+        relative = Path(recorded)
+        # Stored exports are derived data, not authority to inspect arbitrary
+        # paths. Only consider vault-relative paths in the exported format.
+        if not relative.parts or relative.anchor or ".." in relative.parts or relative in selected:
+            continue
+        candidate = vault / relative
+        if not candidate.parent.resolve().is_relative_to(vault_root):
+            raise ValueError(f"previous export shard parent escapes vault: {relative.as_posix()}")
+        try:
+            candidate.lstat()
+        except FileNotFoundError:
+            continue
+        omitted.add(relative)
+
+    if omitted:
+        pages = ", ".join(sorted(path.as_posix() for path in omitted))
+        raise ValueError(
+            f"raw registry policy omits previously exported shard page(s) still present: {pages}; "
+            "restore the effective policy or complete the reviewed shard retirement before exporting"
+        )
+
+
 def build_current_raw_registry_export(
     vault: Path,
     policy_path: str | None = None,
@@ -90,6 +126,14 @@ def build_current_raw_registry_export(
     registry_contract = policy["registry_contract"]
     summary_page = registry_summary_page_path(vault, registry_contract)
     entry_pages = registry_entry_page_paths(vault, registry_contract)
+    destination = resolve_schema_backed_report_output_path(
+        vault,
+        out_path,
+        default_relative_path=registry_contract["raw_registry_export"],
+    )
+    # Prior export membership is independent of mutable shard frontmatter.
+    _require_previously_exported_shards(vault, destination, entry_pages)
+
     # A valid but incomplete effective policy must not certify or overwrite a
     # registry export. Use the same discovery rules as the shard sync command.
     discovered_paths = {shard["path"] for shard in discover_raw_registry_shards(vault)}
@@ -99,11 +143,6 @@ def build_current_raw_registry_export(
             f"raw registry policy omits {len(missing)} discovered shard page(s); "
             "run raw-registry-shard-policy-sync-check and restore the effective policy before exporting"
         )
-    destination = resolve_schema_backed_report_output_path(
-        vault,
-        out_path,
-        default_relative_path=registry_contract["raw_registry_export"],
-    )
 
     entries = enrich_registry_entries_with_inventory(
         vault,

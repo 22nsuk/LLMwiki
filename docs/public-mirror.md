@@ -188,11 +188,25 @@ recovery workflow. Retain the backup until validation succeeds.
 
 Registry export generation and its check-only comparison reject discovered
 shards missing from the selected effective policy, including a stale or
-missing default overlay and an incomplete explicit custom policy. This check
-does not rewrite policy or inventory, and the public mirror without corpus
-surfaces retains its not-applicable check. It uses the sync command's discovery
-rules; it is not a replacement for full-vault drift, frontmatter, inventory or
-freshness checks.
+missing default overlay and an incomplete explicit custom policy. They also
+check the selected destination's previous export: a recorded, vault-relative
+`entry_pages` path that remains on disk but is omitted by the policy prevents
+replacement or certification, even if the page no longer has identifying
+frontmatter. Restore the effective policy and metadata rather than editing
+the stored export to bypass the guard. A reviewed shard retirement must move
+or otherwise account for its registrations, remove the retired page from
+the active tree, synchronize policy, and verify the resulting inventory before
+regenerating the export. The stale export check remains a mismatch until the
+complete new export is generated.
+
+Discovery rejects a page marked `page_type: registry-shard` with an absent or
+incorrect `special_role` rather than silently omitting it, including during
+policy synchronization. The prior-export check requires a readable export
+with a usable entry-page list at the selected destination; a first export
+cannot infer completely unmarked shards from nonexistent historical evidence.
+The guards do not rewrite policy or inventory, and the public mirror without
+corpus surfaces retains its not-applicable check. They are not a replacement
+for full-vault drift, frontmatter, inventory or freshness checks.
 
 Canonical report input fingerprints include `local_corpus_policy` whenever the
 default policy has a local overlay. The `policy` fingerprint binds both files,
