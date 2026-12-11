@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import hashlib
 import io
 import json
 import shutil
@@ -314,6 +315,21 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
                         self.assertIn(relative, report["reason"])
                         self.assertEqual(path.read_bytes(), stored[path])
 
+            # Losing the shard file as well must not erase its registrations.
+            shard.unlink()
+            for flags, path in destinations:
+                with self.subTest(missing="shard file", destination=path.name):
+                    with self.assertRaisesRegex(ValueError, "omits previously exported registry IDs: R-101"):
+                        export_main([*args, *flags])
+                    self.assertEqual(path.read_bytes(), stored[path])
+                    checked = invoke_cli_main(export_main, [*args, *flags, "--check"])
+                    self.assertEqual(checked.exit_code, 1)
+                    report = json.loads(checked.stdout)
+                    self.assertEqual(report["check_status"], "candidate_unavailable")
+                    self.assertIn("R-101", report["reason"])
+                    self.assertEqual(path.read_bytes(), stored[path])
+                    self.assertEqual((vault / "raw/example-retirement.pdf").read_bytes(), b"synthetic entry")
+
             # Even without a prior export, the remaining page type identifies
             # a malformed shard. Sync must not silently discard its policy.
             shard.write_text(without_role, encoding="utf-8")
@@ -359,6 +375,88 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
                 )
                 checked = invoke_cli_main(export_main, [*args, *flags, "--check"])
                 self.assertEqual(checked.exit_code, 0)
+
+    def test_export_retirement_requires_exact_ids_and_prior_digest(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            args = ["--vault", str(vault)]
+            _, destination = build_current_raw_registry_export(vault)
+            export_main(args)
+            stored = destination.read_bytes()
+            digest = hashlib.sha256(stored).hexdigest()
+
+            # Same entry count is not evidence that a registration survived.
+            root_shard = vault / "system/system-raw-registry/wiki.md"
+            original = root_shard.read_text(encoding="utf-8")
+            root_shard.write_text(original.replace("#### R-100", "#### R-102"), encoding="utf-8")
+            attempts = (
+                ([], "omits previously exported registry IDs: R-100"),
+                (["--retire-registry-id", "R-100"], "matching previous export SHA-256"),
+                (["--previous-export-sha256", digest], "requires exact IDs"),
+                (["--retire-registry-id", "R-100", "--previous-export-sha256", "0" * 64], "matching previous"),
+                (["--retire-registry-id", "R-102", "--previous-export-sha256", digest], "exactly match"),
+                (["--retire-registry-id", "R-100", "--retire-registry-id", "R-102",
+                  "--previous-export-sha256", digest], "exactly match"),
+                (["--retire-registry-id", "R-100", "--retire-registry-id", "R-100",
+                  "--previous-export-sha256", digest], "exactly match"),
+            )
+            for flags, message in attempts:
+                with self.subTest(flags=flags):
+                    with self.assertRaisesRegex(ValueError, message):
+                        export_main([*args, *flags])
+                    self.assertEqual(destination.read_bytes(), stored)
+
+            checked = invoke_cli_main(export_main, [*args, "--check"])
+            self.assertEqual(checked.exit_code, 1)
+            self.assertEqual(json.loads(checked.stdout)["check_status"], "candidate_unavailable")
+            approval = ["--retire-registry-id", "R-100", "--previous-export-sha256", digest]
+            checked = invoke_cli_main(export_main, [*args, *approval, "--check"])
+            self.assertEqual(checked.exit_code, 2)
+            self.assertEqual(destination.read_bytes(), stored)
+
+            fresh = vault / "generated/fresh.json"
+            with self.assertRaisesRegex(ValueError, "requires an existing valid export"):
+                export_main([*args, *approval, "--out", str(fresh)])
+            self.assertFalse(fresh.exists())
+            export_main([*args, *approval])
+            exported = json.loads(destination.read_bytes())
+            self.assertEqual(exported["entry_count"], 1)
+            self.assertEqual({entry["registry_id"] for entry in exported["entries"]}, {"R-102"})
+            self.assertEqual(raw_registry_export_check(vault)["check_status"], "match")
+            self.assertTrue((vault / "raw/fake.pdf").is_file())
+            new_bytes = destination.read_bytes()
+            with self.assertRaisesRegex(ValueError, "matching previous export SHA-256"):
+                export_main([*args, *approval])
+            self.assertEqual(destination.read_bytes(), new_bytes)
+
+    def test_export_preserves_unusable_previous_history(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            args = ["--vault", str(vault)]
+            initial, destination = build_current_raw_registry_export(vault)
+            export_main(args)
+            invalid_exports = (
+                b"{",
+                json.dumps({**initial, "entry_pages": None}).encode("utf-8"),
+                json.dumps({**initial, "entries": []}).encode("utf-8"),
+                json.dumps({**initial, "entries": [{}]}).encode("utf-8"),
+                json.dumps({**initial, "entry_count": True}).encode("utf-8"),
+                json.dumps({
+                    **initial, "entry_count": 2, "entries": initial["entries"] * 2,
+                }).encode("utf-8"),
+            )
+            for stored in invalid_exports:
+                with self.subTest(stored=stored):
+                    destination.write_bytes(stored)
+                    with self.assertRaises(ValueError):
+                        export_main(args)
+                    self.assertEqual(destination.read_bytes(), stored)
+                    self.assertEqual(
+                        raw_registry_export_check(vault)["check_status"], "candidate_unavailable",
+                    )
+                    self.assertEqual(destination.read_bytes(), stored)
 
     def test_cli_writes_relative_out_under_vault(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
