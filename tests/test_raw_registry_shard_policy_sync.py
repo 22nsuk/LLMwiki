@@ -11,8 +11,18 @@ from pathlib import Path
 
 import pytest
 
+from ops.scripts.core.policy_runtime import load_policy, write_local_corpus_policy
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
+from ops.scripts.registry.raw_registry_export import (
+    build_current_raw_registry_export,
+    main as export_main,
+    raw_registry_export_check,
+)
+from ops.scripts.registry.raw_registry_preflight import preflight
+from ops.scripts.registry.raw_registry_runtime import (
+    load_registry_source_trace_resolution_map,
+)
 from ops.scripts.registry.raw_registry_shard_policy_sync import (
     SCHEMA_PATH,
     build_report,
@@ -32,23 +42,28 @@ def fixed_context() -> RuntimeContext:
     )
 
 
-def _new_shard_page() -> str:
-    return """---
-title: "Wiki Raw Registry Shard - New Test Shard"
+def _new_shard_page(
+    relative_path: str = "system/system-raw-registry/wiki/new-test-shard.md",
+) -> str:
+    stem = Path(relative_path).stem
+    link = relative_path.removeprefix("system/").removesuffix(".md")
+    entry_corpus = "system" if stem.startswith("system-") else "wiki"
+    return f"""---
+title: "Synthetic Raw Registry Shard - {stem}"
 page_type: "registry-shard"
 corpus: "system"
 special_role: "raw-registry-shard"
 aliases:
-  - "new-test-shard"
+  - "{stem}"
 tags:
   - "corpus/system"
   - "type/registry-shard"
 ---
 
-# system-raw-registry/wiki/new-test-shard
+# {link}
 
 ## Summary
-- corpus shard: `wiki`
+- corpus shard: `{entry_corpus}`
 
 ## Registered raw sources
 - none
@@ -57,7 +72,7 @@ tags:
 - [[system-raw-registry]]
 
 ## Source trace
-- `system/system-raw-registry/wiki/new-test-shard.md`
+- `{relative_path}`
 """
 
 
@@ -138,6 +153,108 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
         self.assertEqual(report["status"], "pass")
         self.assertEqual(report["summary"]["drift_count"], 0)
         self.assertEqual(validate_with_schema(report, load_schema(SCHEMA_PATH)), [])
+
+    def test_export_rejects_omitted_nested_shards_until_policy_is_restored(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            public_path = vault / "ops/policies/wiki-maintainer-policy.yaml"
+            public_bytes = public_path.read_bytes()
+            initial_policy, _ = load_policy(vault)
+            initial_export, destination = build_current_raw_registry_export(vault)
+            export_main(["--vault", str(vault)])
+            stored_bytes = destination.read_bytes()
+            self.assertEqual(raw_registry_export_check(vault)["status"], "pass")
+
+            parent = "system/system-raw-registry/wiki/example-family.md"
+            child = "system/system-raw-registry/wiki/example-family-child.md"
+            system = "system/system-raw-registry/system-example.md"
+            pages = {
+                parent: _new_shard_page(parent).replace(
+                    "## Registered raw sources\n- none",
+                    "## Child registry shards\n- [[system-raw-registry/wiki/example-family-child]]"
+                    "\n\n## Compaction notes\n- none",
+                ),
+                child: _new_shard_page(child).replace(
+                    "## Registered raw sources\n- none",
+                    "## Registered raw sources\n#### R-101\n"
+                    "- storage_path: `raw/example-child.pdf`\n"
+                    "- display_path: `raw/example-child.pdf`\n"
+                    "- title: *Synthetic child entry*\n"
+                    "- type: news-snapshot\n- corpus: wiki\n"
+                    "- target_page: `source--example-child`\n- status: registered-not-ingested",
+                ),
+                system: _new_shard_page(system),
+            }
+            for relative_path, content in pages.items():
+                path = vault / relative_path
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            (vault / "raw/example-child.pdf").write_bytes(b"synthetic entry")
+            summary = vault / "system/system-raw-registry.md"
+            summary_text = summary.read_text(encoding="utf-8")
+            summary.write_text(
+                summary_text.replace("total registered paths: `1`", "total registered paths: `2`")
+                .replace("wiki corpus entries: `1`", "wiki corpus entries: `2`")
+                .replace("registered-not-ingested: `0`", "registered-not-ingested: `1`"),
+                encoding="utf-8",
+            )
+
+            custom = vault / "custom-policy.yaml"
+            custom.write_bytes(public_bytes)
+            # Missing overlay, then a valid but stale overlay, then an explicit
+            # self-contained policy. None may certify the truncated export.
+            for selector, stale_overlay in ((None, False), (None, True), (str(custom), True)):
+                with self.subTest(selector=selector, stale_overlay=stale_overlay):
+                    if stale_overlay:
+                        write_local_corpus_policy(vault, initial_policy)
+                    report = raw_registry_export_check(vault, selector)
+                    self.assertEqual(report["status"], "fail")
+                    self.assertEqual(report["check_status"], "candidate_unavailable")
+                    self.assertIn("omits 3 discovered shard page(s)", report["reason"])
+                    args = ["--vault", str(vault)]
+                    if selector is not None:
+                        args.extend(["--policy", selector])
+                    checked = invoke_cli_main(export_main, [*args, "--check"])
+                    self.assertEqual(checked.exit_code, 1)
+                    self.assertEqual(json.loads(checked.stdout)["check_status"], "candidate_unavailable")
+                    with self.assertRaisesRegex(ValueError, "omits 3 discovered shard"):
+                        export_main(args)
+                    self.assertEqual(destination.read_bytes(), stored_bytes)
+                    self.assertEqual(public_path.read_bytes(), public_bytes)
+
+            # Explicit policy sync is for this newly constructed fixture, not
+            # a migration from an old policy that must retain existing rules.
+            write_policy(vault, "ops/policies/wiki-maintainer-policy.yaml")
+            self.assertEqual(build_report(vault, context=fixed_context())["status"], "pass")
+            effective, _ = load_policy(vault)
+            registry = effective["registry_contract"]
+            self.assertEqual(registry["raw_registry_entry_page_corpus"][parent], "wiki")
+            self.assertEqual(registry["raw_registry_entry_page_corpus"][child], "wiki")
+            self.assertEqual(registry["raw_registry_entry_page_corpus"][system], "system")
+            self.assertEqual(
+                effective["page_shape"]["special_page_required_sections"][parent],
+                ["Summary", "Child registry shards", "Compaction notes", "Related pages", "Source trace"],
+            )
+            export_main(["--vault", str(vault)])
+            exported = json.loads(destination.read_bytes())
+            self.assertEqual(
+                set(exported["entry_pages"]),
+                set(initial_export["entry_pages"]) | set(pages),
+            )
+            self.assertEqual(exported["entry_count"], initial_export["entry_count"] + 1)
+            self.assertEqual(
+                {entry["registry_id"] for entry in exported["entries"]},
+                {entry["registry_id"] for entry in initial_export["entries"]} | {"R-101"},
+            )
+            self.assertEqual(raw_registry_export_check(vault)["status"], "pass")
+            inventory = preflight(vault, context=fixed_context())
+            self.assertEqual(inventory["status"], "pass")
+            self.assertEqual(inventory["stats"]["entry_count"], exported["entry_count"])
+            resolved = load_registry_source_trace_resolution_map(vault, registry)
+            self.assertEqual(resolved["raw/example-child.pdf"], ["raw/example-child.pdf"])
+            self.assertEqual(public_path.read_bytes(), public_bytes)
+            self.assertEqual(custom.read_bytes(), public_bytes)
 
     def test_cli_writes_relative_out_under_vault(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

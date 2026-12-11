@@ -79,6 +79,121 @@ the public base, and use `write_local_corpus_policy(vault, effective_policy)`
 to produce the local overlay; it rejects changes outside the four corpus
 surfaces. Verify `load_policy(vault)` equals the retained effective policy.
 
+### Migrating an existing full vault to the public base without private shard names
+
+Treat the removal of previously tracked shard names as a policy migration, not
+as permission to change the requirements to match today's Markdown. The sync
+writer discovers current shard frontmatter and headings; a subsequent passing
+sync check does not prove that the previous required sections were preserved.
+Pause vault writers and registry export/release operations until the migration
+and its checks finish. Back up the effective policy, tracked base and any local
+overlay privately before updating the public base. Do not commit or publish
+these backups or their contents.
+
+From the old full-vault revision, run
+`make raw-registry-shard-policy-sync-check`. Resolve existing drift separately
+before migration; do not use the sync writer to erase unexplained drift.
+Confirm `make raw-registry-export-check` passes against the complete existing
+export before changing the base. If an export must first be regenerated, do
+that only with the verified old policy. Save the validated effective policy
+and rollback inputs in a private temporary directory (Bash example, from the
+vault root):
+
+```bash
+MIGRATION_DIR="$(mktemp -d)" || exit 1
+export MIGRATION_DIR
+.venv/bin/python - <<'PY'
+import os
+from pathlib import Path
+
+import yaml
+
+from ops.scripts.core.policy_runtime import (
+    DEFAULT_POLICY_PATH,
+    load_policy,
+    read_local_corpus_policy_bytes,
+)
+
+vault = Path.cwd()
+backup = Path(os.environ["MIGRATION_DIR"])
+effective, _ = load_policy(vault)
+(backup / "effective.yaml").write_text(
+    yaml.safe_dump(effective, allow_unicode=True, sort_keys=False), encoding="utf-8"
+)
+(backup / "base.yaml").write_bytes((vault / DEFAULT_POLICY_PATH).read_bytes())
+local_bytes = read_local_corpus_policy_bytes(vault)
+if local_bytes is not None:
+    (backup / "overlay.yaml").write_bytes(local_bytes)
+PY
+```
+
+Update to the new public revision using the normal repository workflow, keeping
+the backup directory and any existing overlay. With writers still paused,
+restore the saved effective policy onto the new base. This migration permits
+only the removal of redundant generic-review exemptions; their effective set
+must remain identical. The existing writer rejects other non-corpus changes,
+so unexpected concurrent public or local policy changes require separate
+review rather than being silently discarded. Run from the updated vault root,
+in the same shell:
+
+```bash
+.venv/bin/python - <<'PY' &&
+import copy
+import os
+from pathlib import Path
+
+from ops.scripts.core.policy_runtime import (
+    DEFAULT_POLICY_PATH,
+    load_policy,
+    read_local_corpus_policy_bytes,
+    write_local_corpus_policy,
+)
+from ops.scripts.core.registry_pass_support_runtime import registry_review_exempt_paths
+from ops.scripts.core.yaml_runtime import parse_simple_yaml
+
+vault = Path.cwd()
+backup = Path(os.environ["MIGRATION_DIR"])
+old = parse_simple_yaml((backup / "effective.yaml").read_text(encoding="utf-8"))
+overlay_backup = backup / "overlay.yaml"
+original_overlay = overlay_backup.read_bytes() if overlay_backup.exists() else None
+if read_local_corpus_policy_bytes(vault) != original_overlay:
+    raise SystemExit("Local overlay changed since backup; stop and review.")
+base = parse_simple_yaml((vault / DEFAULT_POLICY_PATH).read_text(encoding="utf-8"))
+expected = copy.deepcopy(old)
+key = "exempt_from_generic_review_candidates"
+expected["system_refactor_policy"][key] = base["system_refactor_policy"][key]
+
+def exemptions(policy):
+    return set(policy["system_refactor_policy"][key]) | registry_review_exempt_paths(
+        policy["registry_contract"]
+    )
+
+if exemptions(old) != exemptions(expected):
+    raise SystemExit("Effective review exemptions changed; stop and review.")
+write_local_corpus_policy(vault, expected)
+if load_policy(vault)[0] != expected:
+    raise SystemExit("Effective policy mismatch; stop and restore the private backup.")
+PY
+make raw-registry-shard-policy-sync-check && make raw-registry-export-check
+```
+
+Run the checks in order, stopping on any nonzero exit. The export check should
+compare against the pre-migration complete export; do not replace it merely to
+make the check pass. Investigate any differences in the effective policy or
+registry entries first. Only then resume ordinary export and policy-bound
+report regeneration, and run the applicable full-vault validation. If migration
+fails, keep writers paused and restore the old revision and original overlay
+bytes (or original absence) from the private backup using the normal local
+recovery workflow. Retain the backup until validation succeeds.
+
+Registry export generation and its check-only comparison reject discovered
+shards missing from the selected effective policy, including a stale or
+missing default overlay and an incomplete explicit custom policy. This check
+does not rewrite policy or inventory, and the public mirror without corpus
+surfaces retains its not-applicable check. It uses the sync command's discovery
+rules; it is not a replacement for full-vault drift, frontmatter, inventory or
+freshness checks.
+
 Canonical report input fingerprints include `local_corpus_policy` whenever the
 default policy has a local overlay. The `policy` fingerprint binds both files,
 and cached test summaries and collection manifests are invalidated when the

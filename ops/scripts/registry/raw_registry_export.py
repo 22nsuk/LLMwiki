@@ -29,6 +29,9 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         registry_entry_page_paths,
         registry_summary_page_path,
     )
+    from ops.scripts.registry.raw_registry_shard_policy_sync import (
+        discover_raw_registry_shards,
+    )
 else:
     from ops.scripts.core.artifact_io_runtime import (
         SchemaBackedReportWriteRequest,
@@ -50,6 +53,7 @@ else:
         registry_entry_page_paths,
         registry_summary_page_path,
     )
+    from .raw_registry_shard_policy_sync import discover_raw_registry_shards
 
 DEFAULT_POLICY = "ops/policies/wiki-maintainer-policy.yaml"
 
@@ -86,6 +90,15 @@ def build_current_raw_registry_export(
     registry_contract = policy["registry_contract"]
     summary_page = registry_summary_page_path(vault, registry_contract)
     entry_pages = registry_entry_page_paths(vault, registry_contract)
+    # A valid but incomplete effective policy must not certify or overwrite a
+    # registry export. Use the same discovery rules as the shard sync command.
+    discovered_paths = {shard["path"] for shard in discover_raw_registry_shards(vault)}
+    missing = discovered_paths - set(registry_contract["raw_registry_shard_pages"])
+    if missing:
+        raise ValueError(
+            f"raw registry policy omits {len(missing)} discovered shard page(s); "
+            "run raw-registry-shard-policy-sync-check and restore the effective policy before exporting"
+        )
     destination = resolve_schema_backed_report_output_path(
         vault,
         out_path,
