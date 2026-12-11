@@ -345,7 +345,7 @@ class WikiLintRegistryRuntimeTests(unittest.TestCase):
     def test_registry_review_candidates_request_topic_subfamily_when_family_labels_exist(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = build_vault(temp_dir)
-            add_topic_family_to_wiki_shard(vault, "coffee-science-and-brewing")
+            add_topic_family_to_wiki_shard(vault, "example-family-alpha")
             override_system_refactor_policy(
                 vault,
                 raw_registry_shard_max_entries_before_review=0,
@@ -361,16 +361,16 @@ class WikiLintRegistryRuntimeTests(unittest.TestCase):
                 if candidate["type"] == "raw_registry_topic_family_needs_subfamily"
             )
 
-            self.assertEqual(family_candidate["topic_family"], "coffee-science-and-brewing")
+            self.assertEqual(family_candidate["topic_family"], "example-family-alpha")
             self.assertEqual(family_candidate["value"]["missing_topic_subfamily_count"], 1)
 
     def test_registry_review_candidates_request_subfamily_router_when_labels_exist(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = build_vault(temp_dir)
-            add_topic_family_to_wiki_shard(vault, "coffee-science-and-brewing")
+            add_topic_family_to_wiki_shard(vault, "example-family-alpha")
             add_topic_subfamily_to_wiki_shard(
                 vault,
-                "coffee-extraction-models-and-brew-control",
+                "example-subfamily-alpha-one",
             )
             override_system_refactor_policy(
                 vault,
@@ -388,16 +388,16 @@ class WikiLintRegistryRuntimeTests(unittest.TestCase):
                 if candidate["type"] == "raw_registry_topic_subfamily_over_threshold"
             )
 
-            self.assertEqual(subfamily_candidate["topic_family"], "coffee-science-and-brewing")
+            self.assertEqual(subfamily_candidate["topic_family"], "example-family-alpha")
             self.assertEqual(
                 subfamily_candidate["topic_subfamily"],
-                "coffee-extraction-models-and-brew-control",
+                "example-subfamily-alpha-one",
             )
 
     def test_registry_review_candidates_use_shard_line_signal(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = build_vault(temp_dir)
-            add_topic_family_to_wiki_shard(vault, "ai-capability-and-agent-strategy")
+            add_topic_family_to_wiki_shard(vault, "example-family-beta")
             override_system_refactor_policy(
                 vault,
                 raw_registry_shard_max_lines_before_review=1,
@@ -413,7 +413,7 @@ class WikiLintRegistryRuntimeTests(unittest.TestCase):
             self.assertEqual(shard_candidate["page"], "system/system-raw-registry/wiki.md")
             self.assertEqual(
                 shard_candidate["top_contributing_families"][0]["topic_family"],
-                "ai-capability-and-agent-strategy",
+                "example-family-beta",
             )
 
     def test_review_candidates_for_skips_generic_page_line_review_for_registry_pages(self) -> None:

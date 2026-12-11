@@ -12,12 +12,12 @@ from ops.scripts.core.sanitize_run_artifacts import (
 
 class SanitizeRunArtifactsTests(unittest.TestCase):
     def test_sanitize_run_text_rewrites_repo_and_temp_workspace_paths(self) -> None:
-        repo_root = Path("/mnt/c/Users/Administrator/Desktop/작업/LLM Wiki vNext")
+        repo_root = Path("/mnt/c/Users/alice/Desktop/예시/Sample Wiki Vault")
         text = """
-repo=/mnt/c/Users/Administrator/Desktop/작업/LLM Wiki vNext
-python="/mnt/c/Users/Administrator/Desktop/작업/LLM Wiki vNext/.venv/bin/python"
-page=/mnt/c/Users/ADMINI~1/AppData/Local/Temp/run-123-workspace-abcd/vault/wiki/page.md
-workspace=/mnt/c/Users/ADMINI~1/AppData/Local/Temp/run-123-workspace-abcd/vault
+repo=/mnt/c/Users/alice/Desktop/예시/Sample Wiki Vault
+python="/mnt/c/Users/alice/Desktop/예시/Sample Wiki Vault/.venv/bin/python"
+page=/mnt/c/Users/ALICE~1/AppData/Local/Temp/run-123-workspace-abcd/vault/wiki/page.md
+workspace=/mnt/c/Users/ALICE~1/AppData/Local/Temp/run-123-workspace-abcd/vault
 """
         sanitized = sanitize_run_text(text, repo_root=repo_root)
 
@@ -25,7 +25,7 @@ workspace=/mnt/c/Users/ADMINI~1/AppData/Local/Temp/run-123-workspace-abcd/vault
         self.assertIn('python=".venv/bin/python"', sanitized)
         self.assertIn("page=wiki/page.md", sanitized)
         self.assertIn("workspace=.", sanitized)
-        self.assertNotIn("/mnt/c/Users/Administrator/Desktop/작업/LLM Wiki vNext", sanitized)
+        self.assertNotIn("/mnt/c/Users/alice/Desktop/예시/Sample Wiki Vault", sanitized)
         self.assertNotIn("/AppData/Local/Temp/", sanitized)
 
     def test_sanitize_run_artifacts_updates_text_artifacts_only(self) -> None:
@@ -38,7 +38,7 @@ workspace=/mnt/c/Users/ADMINI~1/AppData/Local/Temp/run-123-workspace-abcd/vault
                 '{"vault": "'
                 + repo_root.as_posix()
                 + '",'
-                ' "page": "/mnt/c/Users/ADMINI~1/AppData/Local/Temp/run-1-workspace-a/vault/wiki/page.md"}',
+                ' "page": "/mnt/c/Users/ALICE~1/AppData/Local/Temp/run-1-workspace-a/vault/wiki/page.md"}',
                 encoding="utf-8",
             )
             binary_path = run_dir / "image.bin"

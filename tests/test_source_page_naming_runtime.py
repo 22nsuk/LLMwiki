@@ -11,17 +11,17 @@ from ops.scripts.core.source_page_naming_runtime import (
 class SourcePageNamingRuntimeTest(unittest.TestCase):
     def test_source_stem_slug_and_date_splits_date_suffix(self) -> None:
         self.assertEqual(
-            source_stem_slug_and_date("source--white-house-anthropic-mythos-response-2026-04-21"),
-            ("white-house-anthropic-mythos-response", "2026-04-21"),
+            source_stem_slug_and_date("source--example-agency-vendor-briefing-response-2026-04-21"),
+            ("example-agency-vendor-briefing-response", "2026-04-21"),
         )
         self.assertEqual(
-            source_stem_slug_and_date("source--meta-harness"),
-            ("meta-harness", None),
+            source_stem_slug_and_date("source--example-harness"),
+            ("example-harness", None),
         )
 
     def test_source_slug_validation_accepts_ascii_summary_slug(self) -> None:
         detail = source_slug_validation_detail(
-            "source--white-house-anthropic-mythos-response-2026-04-21",
+            "source--example-agency-vendor-briefing-response-2026-04-21",
             {
                 "ascii_summary_slug_pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
                 "disallowed_slug_substrings": ["intake-w-"],
@@ -31,7 +31,7 @@ class SourcePageNamingRuntimeTest(unittest.TestCase):
 
     def test_source_slug_validation_rejects_registry_first_slug(self) -> None:
         detail = source_slug_validation_detail(
-            "source--middle-east-energy-intake-w-225-2026-04-21",
+            "source--example-region-energy-intake-w-225-2026-04-21",
             {
                 "ascii_summary_slug_pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
                 "disallowed_slug_substrings": ["intake-w-"],

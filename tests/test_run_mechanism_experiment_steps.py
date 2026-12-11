@@ -87,7 +87,7 @@ class RunMechanismExperimentStepTests(unittest.TestCase):
     ) -> None:
         with mock.patch(
             "ops.scripts.mechanism.run_mechanism_experiment_runtime.tempfile.gettempdir",
-            return_value="/mnt/c/Users/ADMINI~1/AppData/Local/Temp",
+            return_value="/mnt/c/Users/ALICE~1/AppData/Local/Temp",
         ):
             self.assertEqual(_mechanism_temp_dir_parent(), "/tmp")
 

@@ -523,7 +523,7 @@ class AutoImproveReadinessRuntimeTests(
         # The fixed payload includes the full policy, including the router summary metrics.
         self.assertEqual(
             hashlib.sha256(first_bytes).hexdigest(),
-            "e3a830cf7dd3448fef889174ff4918394d5aeeb18c6a1ac64b508d5fc1ad319e",
+            "1d3603b1f45b417ccd2fe5d5273e7b89faaa4276d1a4612d6514c63ea4e649e2",
         )
 
     def test_open_remediation_backlog_blocks_promotion_not_trial(self) -> None:

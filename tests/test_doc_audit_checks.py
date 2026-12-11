@@ -27,12 +27,12 @@ class DocAuditChecksTest(SeededMinimalVaultTestCase):
             current_count = summary_count(registry_summary, "total registered paths")
             set_summary_count(registry_summary, "total registered paths", current_count + 1)
             (vault / "external-reports").mkdir(parents=True, exist_ok=True)
-            (vault / "external-reports" / "llm_wiki_review_report.md").write_text(
+            (vault / "external-reports" / "example_review_report.md").write_text(
                 "fake",
                 encoding="utf-8",
             )
             (vault / "README.md").write_text(
-                "See `llm_wiki_review_report.md` for details.\n",
+                "See `example_review_report.md` for details.\n",
                 encoding="utf-8",
             )
 
@@ -50,7 +50,7 @@ class DocAuditChecksTest(SeededMinimalVaultTestCase):
                 and issue["page"] == "README.md"
             )
             self.assertEqual(router_warning["detail"]["label"], "total registered paths")
-            self.assertEqual(external_warning["detail"]["basename"], "llm_wiki_review_report.md")
+            self.assertEqual(external_warning["detail"]["basename"], "example_review_report.md")
 
 
 if __name__ == "__main__":

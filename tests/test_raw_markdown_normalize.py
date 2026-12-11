@@ -140,14 +140,14 @@ Body text.
             vault = Path(temp_dir)
             raw_dir = vault / "raw"
             raw_dir.mkdir()
-            path = raw_dir / "iren.md"
+            path = raw_dir / "example-press-release.md"
             path.write_text(
-                """Title: IREN Signs $9.7 Billion Agreement with Microsoft to Deploy AI Cloud Infrastructure
+                """Title: Example Compute Signs Multi-Year Agreement with Sample Cloud to Add Hosting Capacity
 
-URL Source: https://iren.com/resources/blog/iren-signs97-billion-agreement-with-microsoft-to-deploy-ai-cloud-infrastructure
+URL Source: https://example.com/resources/blog/example-compute-signs-multi-year-agreement-with-sample-cloud
 
 Markdown Content:
-# IREN Signs $9.7 Billion Agreement with Microsoft to Deploy AI Cloud Infrastructure
+# Example Compute Signs Multi-Year Agreement with Sample Cloud to Add Hosting Capacity
 
 [](https://www.cookiebot.com/en/what-is-behind-powered-by-cookiebot/)
 
@@ -157,13 +157,13 @@ This website uses cookies
 
 Allow all Customize Allow selection Deny
 
-1.   [Resources](https://iren.com/resources)
+1.   [Resources](https://example.com/resources)
 
-5.   IREN Signs $9.7 Billion Agreement with Microsoft to Deploy AI Cloud Infrastructure
+5.   Example Compute Signs Multi-Year Agreement with Sample Cloud to Add Hosting Capacity
 
-# IREN Signs $9.7 Billion Agreement with Microsoft to Deploy AI Cloud Infrastructure
+# Example Compute Signs Multi-Year Agreement with Sample Cloud to Add Hosting Capacity
 
-IREN - 11/3/2025
+Example Compute - 11/3/2025
 
 ![Image](blob:http://localhost/123)
 
@@ -834,13 +834,13 @@ Body text.
             path = raw_dir / "replacement.md"
             path.write_text(
                 """---
-title: "World Oil Transit Chokepoints"
-source: "https://www.eia.gov/international/content/analysis/special_topics/World_Oil_Transit_Chokepoints/"
+title: "Example Transit Corridor Overview"
+source: "https://example.org/analysis/special_topics/Example_Transit_Corridor_Overview/"
 published:
 created: "2026-04-13"
 ---
 
-**Last Updated:** March 3, 2026 | [Notes](#endnotes) |
+**Last Updated:** January 5, 2026 | [Notes](#endnotes) |
 
 bad � text
 """,
@@ -852,7 +852,7 @@ bad � text
             self.assertTrue(result.manual_review_required)
             self.assertEqual(result.manual_review_reasons, ["replacement_char"])
             self.assertIn("�", result.text)
-            self.assertEqual(result.metadata["published"], "2026-03-03")
+            self.assertEqual(result.metadata["published"], "2026-01-05")
 
     def test_build_report_in_write_mode_writes_changes(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -69,7 +69,7 @@ class RegistryReviewCandidatesTest(SeededMinimalVaultTestCase):
 
     def test_lint_wires_registry_topic_family_review_candidate(self) -> None:
         with self.fresh_vault() as vault:
-            add_topic_family_to_wiki_shard(vault, "coffee-science-and-brewing")
+            add_topic_family_to_wiki_shard(vault, "example-family-alpha")
             override_system_refactor_policy(
                 vault,
                 raw_registry_shard_max_entries_before_review=0,
@@ -86,7 +86,7 @@ class RegistryReviewCandidatesTest(SeededMinimalVaultTestCase):
             )
 
             self.assertEqual(family_candidate["page"], "system/system-raw-registry/wiki.md")
-            self.assertEqual(family_candidate["topic_family"], "coffee-science-and-brewing")
+            self.assertEqual(family_candidate["topic_family"], "example-family-alpha")
             self.assertEqual(family_candidate["suggested_action"], "review_add_topic_subfamily_labels")
 
     def test_lint_preserves_backlog_threshold_candidate_payload_shape(self) -> None:

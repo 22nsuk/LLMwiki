@@ -38,11 +38,11 @@ class ExternalReportReferenceManifestTests(unittest.TestCase):
         self.external = self.vault / "external-reports"
         self.external.mkdir()
         (self.external / "archive").mkdir()
-        (self.external / "llmwiki_review_test_structure_improvement_report_20260504.md").write_text(
+        (self.external / "example_review_test_structure_improvement_report_20260504.md").write_text(
             "# Review\n\nbody\n",
             encoding="utf-8",
         )
-        (self.external / "llmwiki_consolidated_improvement_execution_report_20260503.md").write_text(
+        (self.external / "example_consolidated_execution_report_20260503.md").write_text(
             "# Consolidated\n",
             encoding="utf-8",
         )
@@ -98,13 +98,13 @@ class ExternalReportReferenceManifestTests(unittest.TestCase):
         self.assertEqual(report["summary"]["excluded_file_count"], 1)
         self.assertIn("archive is excluded", report["archive_exclusion_policy"])
         paths = {item["path"]: item for item in report["references"]}
-        review_path = "external-reports/llmwiki_review_test_structure_improvement_report_20260504.md"
+        review_path = "external-reports/example_review_test_structure_improvement_report_20260504.md"
         self.assertEqual(paths[review_path]["line_count"], 3)
         self.assertEqual(paths[review_path]["evidence_role"], "test_structure_review")
         self.assertEqual(paths[review_path]["storage_path"], review_path)
         self.assertEqual(
             paths[review_path]["display_name"],
-            "llmwiki_review_test_structure_improvement_report_20260504.md",
+            "example_review_test_structure_improvement_report_20260504.md",
         )
         self.assertIn(review_path, paths[review_path]["path_aliases"])
         self.assertEqual(paths[review_path]["content_sha256"], paths[review_path]["sha256"])
@@ -188,7 +188,7 @@ class ExternalReportReferenceManifestTests(unittest.TestCase):
                         {
                             "path": (
                                 "external-reports/"
-                                "llmwiki_review_test_structure_improvement_report_20260504.md"
+                                "example_review_test_structure_improvement_report_20260504.md"
                             )
                         }
                     ]
@@ -215,7 +215,7 @@ class ExternalReportReferenceManifestTests(unittest.TestCase):
         self.assertEqual(report["active_reference_set"]["current_report_count"], 2)
         self.assertEqual(
             report["active_reference_set"]["added_paths"],
-            ["external-reports/llmwiki_consolidated_improvement_execution_report_20260503.md"],
+            ["external-reports/example_consolidated_execution_report_20260503.md"],
         )
         self.assertEqual(report["active_reference_set"]["removed_paths"], [])
         self.assertEqual(report["summary"]["active_reference_set_status"], "current")
