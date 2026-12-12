@@ -15,7 +15,11 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         resolve_schema_backed_report_output_path,
         write_schema_backed_report,
     )
-    from ops.scripts.core.output_runtime import display_path, write_output_text
+    from ops.scripts.core.output_runtime import (
+        display_path,
+        resolve_repo_output_path,
+        write_output_text,
+    )
     from ops.scripts.core.policy_runtime import load_policy
     from ops.scripts.core.registry_exceptions_runtime import RawRegistryRuntimeError
     from ops.scripts.core.schema_constants_runtime import (
@@ -38,7 +42,11 @@ else:
         resolve_schema_backed_report_output_path,
         write_schema_backed_report,
     )
-    from ops.scripts.core.output_runtime import display_path, write_output_text
+    from ops.scripts.core.output_runtime import (
+        display_path,
+        resolve_repo_output_path,
+        write_output_text,
+    )
     from ops.scripts.core.policy_runtime import load_policy
     from ops.scripts.core.registry_exceptions_runtime import RawRegistryRuntimeError
     from ops.scripts.core.schema_constants_runtime import (
@@ -290,6 +298,15 @@ def raw_registry_export_check(
     }
 
 
+def _check_report_aliases_export(export_path: Path, report_path: Path) -> bool:
+    if report_path.resolve() == export_path:
+        return True
+    try:
+        return report_path.samefile(export_path)
+    except FileNotFoundError:
+        return False
+
+
 def write_raw_registry_export_check_report(
     vault: Path,
     report: dict[str, Any],
@@ -305,7 +322,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--policy", default=DEFAULT_POLICY)
     ap.add_argument("--out")
     ap.add_argument("--check", action="store_true")
-    ap.add_argument("--check-out")
+    ap.add_argument(
+        "--check-out",
+        help="Write the check report to a path distinct from the checked raw registry export.",
+    )
     ap.add_argument(
         "--retire-registry-id", action="append", default=[],
         help="Explicitly reviewed omitted registry ID; repeat for each approved retirement (write only).",
@@ -320,7 +340,20 @@ def main(argv: list[str] | None = None) -> None:
 
     vault = Path(args.vault)
     if args.check:
-        report = raw_registry_export_check(vault, args.policy, out_path=args.out)
+        out_path: str | Path | None = args.out
+        if args.check_out:
+            try:
+                if not out_path:
+                    policy, _ = load_policy(vault, args.policy or DEFAULT_POLICY)
+                    out_path = policy["registry_contract"]["raw_registry_export"]
+                # Resolve the selected export even for failed or not-applicable
+                # checks, and use that same destination for the check itself.
+                out_path = resolve_repo_output_path(vault, out_path)
+                if _check_report_aliases_export(out_path, vault / args.check_out):
+                    ap.error("--check-out must not refer to the checked raw registry export")
+            except (KeyError, OSError, RuntimeError, ValueError) as exc:
+                ap.error(f"cannot validate --check-out against the checked export: {exc}")
+        report = raw_registry_export_check(vault, args.policy, out_path=out_path)
         if args.check_out:
             destination = write_raw_registry_export_check_report(vault, report, args.check_out)
             print(display_path(vault, destination))

@@ -95,6 +95,10 @@ From the old full-vault revision, run
 before migration; do not use the sync writer to erase unexplained drift.
 Confirm `.venv/bin/python -m ops.scripts.registry.raw_registry_export --vault . --check`
 passes against the complete existing default export before changing the base.
+For automation that uses `--check-out`, choose a report path separate from the
+checked export (the policy default or `--out`). The check rejects aliases of
+that export before writing a report. If the export path cannot be established,
+omit `--check-out` to get check diagnostics on stdout.
 If an export must first be regenerated, do that only with the verified old
 policy. Save the validated effective policy and rollback inputs in a private
 temporary directory (Bash example, from the vault root). Stop if the backup command fails; do not update the base
