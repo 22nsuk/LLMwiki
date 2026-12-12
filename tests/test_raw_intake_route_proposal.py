@@ -453,8 +453,8 @@ source: "https://example.test/source"
                         title="Neutral source title",
                         current_domain="neutral-source-domain",
                         target=(
-                            "synthesis--ai-infrastructure-rerating-power-bottlenecks-"
-                            "and-transition-risk-2026-04-14"
+                            "synthesis--example-compute-capacity-power-bottlenecks-"
+                            "and-price-access-risk-2026-04-14"
                         ),
                         rationale=(
                             "Material, power, cooling, access, and price route vocabulary "

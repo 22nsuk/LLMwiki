@@ -57,8 +57,7 @@
       "reason": "Closed by the active external-report review: the 2026-05-22 self-improvement report is archived and its matrix actions are all implemented, so this review-blocked repeat shape is no longer actionable.",
       "evidence_paths": [
         "ops/reports/external-report-action-matrix.json",
-        "external-reports/report-reference-manifest.json",
-        "external-reports/archive/llmwiki_self_improvement_review_report_20260522.md"
+        "external-reports/report-reference-manifest.json"
       ]
     },
     {

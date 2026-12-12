@@ -22,6 +22,7 @@ from ops.scripts.core.policy_runtime import (
     load_policy,
     write_local_corpus_policy,
 )
+from ops.scripts.core.registry_pass_support_runtime import registry_review_exempt_paths
 from ops.scripts.core.source_tree_fingerprint_runtime import (
     release_source_tree_fingerprint,
 )
@@ -179,6 +180,44 @@ class LocalCorpusPolicyTests(unittest.TestCase):
         write_local_corpus_policy(self.vault, effective)
         self.assertEqual(load_policy(self.vault)[0], effective)
         self.assertEqual(self.base_path.read_bytes(), self.base_bytes)
+
+    def test_migration_preserves_prior_effective_corpus_rules_and_exemptions(self) -> None:
+        # Stand in for the old tracked policy with a corpus-specific shard.
+        old_base = self._effective_policy()
+        exemption_key = "exempt_from_generic_review_candidates"
+        old_base["system_refactor_policy"][exemption_key].append(SYNTHETIC_SHARD)
+        self.base_path.write_text(yaml.safe_dump(old_base, sort_keys=False), encoding="utf-8")
+
+        # An existing local overlay adds a required section and frontmatter rule
+        # that must survive even if the current Markdown does not contain them.
+        old_effective = copy.deepcopy(old_base)
+        old_effective["page_shape"]["special_page_required_sections"][SYNTHETIC_SHARD].append(
+            "Review notes"
+        )
+        old_effective["frontmatter_contract"]["special_pages"][SYNTHETIC_SHARD]["required"].append(
+            "title"
+        )
+        write_local_corpus_policy(self.vault, old_effective)
+        snapshot, _ = load_policy(self.vault)
+
+        # The new public base no longer carries the shard or its redundant
+        # generic-review exemption. Restore the snapshot, not live discovery.
+        self.base_path.write_bytes(self.base_bytes)
+        expected = copy.deepcopy(snapshot)
+        expected["system_refactor_policy"][exemption_key] = self.base["system_refactor_policy"][exemption_key]
+        self.assertEqual(
+            set(snapshot["system_refactor_policy"][exemption_key])
+            | registry_review_exempt_paths(snapshot["registry_contract"]),
+            set(expected["system_refactor_policy"][exemption_key])
+            | registry_review_exempt_paths(expected["registry_contract"]),
+        )
+        write_local_corpus_policy(self.vault, expected)
+        self.assertEqual(load_policy(self.vault)[0], expected)
+        self.assertEqual(self.base_path.read_bytes(), self.base_bytes)
+        # A second application produces the same bytes.
+        local_bytes = self.local_path.read_bytes()
+        write_local_corpus_policy(self.vault, expected)
+        self.assertEqual(self.local_path.read_bytes(), local_bytes)
 
     def test_invalid_local_overrides_fail_without_changing_public_file(self) -> None:
         for overrides in (

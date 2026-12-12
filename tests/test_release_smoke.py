@@ -1326,7 +1326,7 @@ class ReleaseSmokeTest(unittest.TestCase):
             archive_path = vault / "release.zip"
             archive_path.write_text("zip-bytes", encoding="utf-8")
             extracted_vault = Path(temp_dir) / "unpacked" / "vault"
-            offender = "속보트럼프 “미 대표단, 20일 협상 위해 파키스탄 간다···합의 안하면 모든 발전소와 다리 파괴”.md"
+            offender = "예시가나다 “새 시험단, 20일 점검 위해 가상도시 간다···결과 안나면 모든 예시문과 다시 확인”.md"
             context = RuntimeContext(
                 display_timezone=dt.UTC,
                 clock=lambda: dt.datetime(2026, 4, 15, 3, 45, tzinfo=dt.UTC),

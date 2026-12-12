@@ -192,7 +192,7 @@ class FrontmatterRuntimeTest(unittest.TestCase):
                 "domain": "ai-adoption",
                 "aliases": ["source--route"],
                 "tags": ["corpus/wiki", "type/source"],
-                "primary_concept": "concept--ai-adoption-labor-and-public-sector-deployment",
+                "primary_concept": "concept--example-workflow-redesign-before-adoption",
                 "primary_lens": "workflow redesign before adoption headline",
                 "authority_class": "supporting_evidence",
                 "route_decision": "absorb_existing_concept",

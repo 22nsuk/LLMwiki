@@ -31,52 +31,52 @@ def sample_synthesis_analysis_blocks() -> list[dict[str, str]]:
     return [
         {
             "heading": "Core model",
-            "body": "브라우저 확장 같은 저수준 surface가 대규모 계정 탈취의 입구가 된다.",
+            "body": "밸브 하나 같은 작은 설비 결함이 넓은 구획의 침수로 이어지는 입구가 된다.",
             "purpose": "core-model",
         },
         {
             "heading": "Common misread",
-            "body": "이 묶음은 AI security claim의 크기를 판정하는 문서가 아니다.",
+            "body": "이 묶음은 센서 정확도 주장의 크기를 판정하는 문서가 아니다.",
             "purpose": "common-misread",
         },
         {
             "heading": "Key variables",
-            "body": "incident surface, actor signal, verification status, policy salience를 분리한다.",
+            "body": "fault surface, alert signal, verification status, operating priority를 분리한다.",
             "purpose": "key-variables",
         },
         {
             "heading": "Mechanism",
-            "body": "침해는 기술문제이자 외교 압박 메시지가 된다.",
+            "body": "설비 결함은 정비 문제이자 구역 간 물 배분 신호가 된다.",
             "purpose": "mechanism",
         },
         {
             "heading": "How the evidence changes the answer",
-            "body": "incident surface, state actor signal, capability rhetoric를 분리해서 읽는다.",
+            "body": "fault surface, district alert signal, accuracy claim을 분리해서 읽는다.",
             "purpose": "evidence-changes-answer",
         },
         {
             "heading": "Evidence ladder",
-            "body": "실제 breach는 직접 evidence이고, AI security rhetoric는 bridge context다.",
+            "body": "실제 침수 기록은 직접 evidence이고, 센서 정확도 주장은 bridge context다.",
             "purpose": "evidence-ladder",
         },
         {
             "heading": "Concrete examples",
-            "body": "독립 검증 전에도 capability rhetoric가 지정학적 언어로 증폭된다.",
+            "body": "독립 검증 전에도 정확도 주장이 운영 계획의 언어로 증폭된다.",
             "purpose": "concrete-examples",
         },
         {
             "heading": "Tensions / counterevidence",
-            "body": "계정 탈취와 국가 강압 신호가 같은 security route에서 policy salience를 키운다.",
+            "body": "밸브 결함과 서리 경보 신호가 같은 운영 route에서 우선순위를 키운다.",
             "purpose": "tensions-counterevidence",
         },
         {
             "heading": "What would change the answer",
-            "body": "실제 breach는 강한 evidence이고, AI security rhetoric는 bridge context로만 둔다.",
+            "body": "실제 침수 기록은 강한 evidence이고, 센서 정확도 주장은 bridge context로만 둔다.",
             "purpose": "answer-change-conditions",
         },
         {
             "heading": "Boundary",
-            "body": "순수 benchmark debate와 vendor capability marketing은 이 synthesis의 중심이 아니다.",
+            "body": "순수 장비 사양 비교와 판매사 홍보 문구는 이 synthesis의 중심이 아니다.",
             "purpose": "boundary",
         },
     ]
@@ -87,138 +87,138 @@ def sample_concept_body_blocks() -> list[dict[str, str]]:
         {
             "heading": "Core model",
             "body": (
-                "브라우저·계정 surface가 침해의 입구가 되고, state pressure surface를 "
-                "함께 묶으면서 capability claim이 국가경쟁 서사로 번지는 경로를 본다."
+                "밸브·배관 surface가 침수의 입구가 되고, frost alert surface를 "
+                "함께 묶으면서 정확도 주장이 운영 판단으로 번지는 경로를 본다."
             ),
         },
         {
             "heading": "Common misread",
-            "body": "이 concept는 AI security claim의 크기를 판정하는 문서가 아니다.",
+            "body": "이 concept는 센서 정확도 주장의 크기를 판정하는 문서가 아니다.",
         },
         {
             "heading": "Key variables",
-            "body": "incident surface, actor signal, verification status, policy salience를 분리한다.",
+            "body": "fault surface, alert signal, verification status, operating priority를 분리한다.",
         },
         {
             "heading": "Mechanism",
-            "body": "침해는 기술문제이자 외교 압박 메시지가 된다.",
+            "body": "설비 결함은 정비 문제이자 구역 간 물 배분 신호가 된다.",
         },
         {
             "heading": "Evidence ladder",
-            "body": "강한 evidence는 확인된 breach이고, 약한 evidence는 AI security rhetoric다.",
+            "body": "강한 evidence는 확인된 침수 기록이고, 약한 evidence는 센서 정확도 주장이다.",
         },
         {
             "heading": "Concrete examples",
-            "body": "browser breach와 state-backed coercion 조합을 대표 사례로 둔다.",
+            "body": "valve fault와 district frost alert 조합을 대표 사례로 둔다.",
         },
         {
             "heading": "Boundary",
-            "body": "순수 benchmark debate와 vendor marketing은 이 concept의 중심이 아니다.",
+            "body": "순수 장비 사양 비교와 판매사 홍보는 이 concept의 중심이 아니다.",
         },
     ]
 
 
 def sample_family() -> dict:
     return {
-        "family_slug": "cyber-statecraft-and-ai-security",
+        "family_slug": "orchard-irrigation-and-frost-alerts",
         "registry_ids": ["W-224", "W-270"],
         "synthesis": {
-            "stem": "synthesis--cyber-statecraft-and-ai-security-2026-04-22",
-            "title": "Cyber Statecraft and AI Security 2026-04-22",
+            "stem": "synthesis--orchard-irrigation-and-frost-alerts-2026-04-22",
+            "title": "Orchard Irrigation and Frost Alerts 2026-04-22",
             "created": "2026-04-22",
-            "question": "이 축의 관련 source들을 함께 읽으면 어떤 공통 구조가 드러나는가?",
-            "short_answer": "Cyber news는 실제 incident와 state signaling을 함께 본다.",
+            "question": "이 묶음의 source들을 나란히 놓으면 어떤 구조가 보이는가?",
+            "short_answer": "관개 설비 기록은 실제 결함과 구역 경보 신호를 함께 본다.",
             "source_stems": [
-                "source--chrome-extension-breach-hits-telegram-and-google-accounts-2026-04-21",
-                "source--cyber-coercion-against-korea-by-china-russia-and-north-korea-2026-04-21",
+                "source--example-valve-fault-floods-two-orchard-blocks-2026-04-21",
+                "source--example-frost-alerts-across-three-valley-districts-2026-04-21",
             ],
             "bridge_source_stems": [
-                "source--anthropic-mythos-security-claims-critique-2026-04-12",
+                "source--example-sensor-vendor-accuracy-claims-critique-2026-04-12",
             ],
             "integration_note": (
-                "기존 corpus의 Mythos critique와 이번 intake incident/statecraft source를 함께 읽으면 "
-                "보안 claim과 실제 coercion surface를 같은 route에서 분리해 볼 수 있다."
+                "기존 corpus의 sensor critique와 이번 intake fault/alert source를 함께 읽으면 "
+                "정확도 주장과 실제 결함 surface를 같은 route에서 분리해 볼 수 있다."
             ),
             "bridge_integration": {
                 "kind": "bridge_context_integrated",
             },
             "evidence_map": [
                 {
-                    "channel": "incident evidence",
+                    "channel": "fault evidence",
                     "sources": [
-                        "source--chrome-extension-breach-hits-telegram-and-google-accounts-2026-04-21"
+                        "source--example-valve-fault-floods-two-orchard-blocks-2026-04-21"
                     ],
-                    "what_they_show": "브라우저 확장 같은 저수준 surface가 실제 피해를 만든다.",
-                    "caveat": "단일 incident는 국가 강압 구조를 직접 증명하지 않는다.",
-                    "implication": "incident evidence와 statecraft evidence를 분리해서 읽는다.",
+                    "what_they_show": "밸브 하나 같은 작은 설비 결함이 실제 침수 피해를 만든다.",
+                    "caveat": "단일 결함 기록은 구역 전체의 경보 구조를 직접 증명하지 않는다.",
+                    "implication": "fault evidence와 alert evidence를 분리해서 읽는다.",
                 },
                 {
-                    "channel": "statecraft evidence",
+                    "channel": "alert evidence",
                     "sources": [
-                        "source--cyber-coercion-against-korea-by-china-russia-and-north-korea-2026-04-21"
+                        "source--example-frost-alerts-across-three-valley-districts-2026-04-21"
                     ],
-                    "what_they_show": "국가 행위자는 cyber 침해를 강압 신호로 쓴다.",
-                    "caveat": "행위자 attribution과 정책 반응은 별도 evidence가 필요하다.",
-                    "implication": "침해를 기술문제와 외교 압박 메시지로 동시에 본다.",
+                    "what_they_show": "구역 관리자는 서리 경보를 물 배분 신호로 쓴다.",
+                    "caveat": "경보 발령 주체와 운영 반응은 별도 evidence가 필요하다.",
+                    "implication": "결함을 정비 문제와 물 배분 신호로 동시에 본다.",
                 },
                 {
                     "channel": "bridge context",
-                    "sources": ["source--anthropic-mythos-security-claims-critique-2026-04-12"],
-                    "what_they_show": "AI security rhetoric는 독립 검증 전에도 지정학 언어로 증폭된다.",
-                    "caveat": "claim critique는 incident proof가 아니라 해석 맥락이다.",
-                    "implication": "capability rhetoric는 core evidence가 아니라 bridge evidence로 둔다.",
+                    "sources": ["source--example-sensor-vendor-accuracy-claims-critique-2026-04-12"],
+                    "what_they_show": "센서 정확도 주장은 독립 검증 전에도 운영 계획의 언어로 증폭된다.",
+                    "caveat": "claim critique는 결함 증명이 아니라 해석 맥락이다.",
+                    "implication": "정확도 주장은 core evidence가 아니라 bridge evidence로 둔다.",
                 },
             ],
             "analysis_blocks": sample_synthesis_analysis_blocks(),
             "what_this_synthesis_excludes": [
-                "이 문서는 순수 benchmark debate만을 직접 다루지 않는다."
+                "이 문서는 순수 장비 사양 비교만을 직접 다루지 않는다."
             ],
             "tensions_and_contradictions": [
-                "저수준 breach reality와 과장된 cyber super-weapon 서사는 다른 속도로 움직인다."
+                "작은 설비 결함의 현실과 과장된 완전 자동화 서사는 다른 속도로 움직인다."
             ],
             "implications_for_future_ingest": [
-                "후속 source는 incident, coercion, AI security rhetoric를 먼저 분리 태깅한다."
+                "후속 source는 fault, alert, accuracy claim을 먼저 분리 태깅한다."
             ],
-            "decision_or_takeaway": "Cyber route는 incident와 statecraft를 같이 읽게 만든다.",
+            "decision_or_takeaway": "관개 route는 결함 기록과 구역 경보를 같이 읽게 만든다.",
             "follow_up_questions": [
-                "AI security rhetoric는 언제 실증 evidence를 앞질러 정책을 움직이는가?"
+                "센서 정확도 주장은 언제 실증 evidence를 앞질러 운영 계획을 움직이는가?"
             ],
             "wiki_placement_note": [
-                "Bridge review는 source placement만 설명하고, 본문 분석은 incident/statecraft/security rhetoric의 관계를 직접 서술한다."
+                "Bridge 검토는 source 배치만 설명하고, 본문 분석은 fault/alert/accuracy claim의 관계를 직접 서술한다."
             ],
-            "related_pages": ["query--raw-intake-absorption-decisions-2026-04-22"],
+            "related_pages": ["query--example-intake-absorption-decisions-2026-04-22"],
             "source_trace": [
-                "wiki/query--raw-intake-absorption-decisions-2026-04-22.md",
+                "wiki/query--example-intake-absorption-decisions-2026-04-22.md",
                 "raw/web-snapshots/demo.md",
             ],
         },
         "concept": {
-            "stem": "concept--cyber-statecraft-and-ai-security",
-            "title": "Cyber Statecraft and AI Security",
+            "stem": "concept--orchard-irrigation-and-frost-alerts",
+            "title": "Orchard Irrigation and Frost Alerts",
             "created": "2026-04-22",
-            "summary": "Cyber incident와 국가 강압, AI security rhetoric를 함께 읽는 개념이다.",
-            "why_it_matters_here": "보안 뉴스는 실제 침해와 geopolitics를 함께 본다.",
+            "summary": "설비 결함과 구역 경보, 센서 정확도 주장을 함께 읽는 개념이다.",
+            "why_it_matters_here": "관개 기록은 실제 결함과 구역 운영을 함께 본다.",
             "main_body_blocks": sample_concept_body_blocks(),
-            "scope_boundaries": ["이 concept는 incident와 statecraft가 함께 보일 때 적합하다."],
-            "examples_and_non_examples": ["example은 browser breach와 state-backed coercion 조합이다."],
-            "how_to_reuse_this_concept": ["incident, coercion, rhetoric 세 층을 분리 표시한다."],
-            "route_map_for_future_ingest": ["확인된 breach는 incident layer로, model access는 access-control layer로 보낸다."],
-            "signals_for_future_ingest": ["model access control, foreign influence, supply-chain attack을 분리한다."],
+            "scope_boundaries": ["이 concept는 결함 기록과 구역 경보가 함께 보일 때 적합하다."],
+            "examples_and_non_examples": ["example은 valve fault와 district frost alert 조합이다."],
+            "how_to_reuse_this_concept": ["fault, alert, claim 세 층을 분리 표시한다."],
+            "route_map_for_future_ingest": ["확인된 결함은 fault layer로, 급수 권한은 allocation layer로 보낸다."],
+            "signals_for_future_ingest": ["water allocation, district alert, pump failure를 분리한다."],
             "focus_source_stems": [
-                "source--chrome-extension-breach-hits-telegram-and-google-accounts-2026-04-21"
+                "source--example-valve-fault-floods-two-orchard-blocks-2026-04-21"
             ],
             "bridge_source_stems": [
-                "source--anthropic-mythos-security-claims-critique-2026-04-12",
-                "source--ai-security-and-mythos-policy-response-2026-04-17",
+                "source--example-sensor-vendor-accuracy-claims-critique-2026-04-12",
+                "source--example-frost-sensor-and-grower-policy-response-2026-04-17",
             ],
             "continuity_resolution": {
                 "status": "integrated_in_main_body",
             },
-            "carryover_decision": "Mythos security follow-up과 기존 policy-response source를 bridge로 유지한다.",
-            "related_pages": ["query--raw-intake-absorption-decisions-2026-04-22"],
-            "open_questions": ["consumer breach surface와 state coercion은 언제 같은 route로 연결되는가?"],
+            "carryover_decision": "sensor accuracy follow-up과 기존 policy-response source를 bridge로 유지한다.",
+            "related_pages": ["query--example-intake-absorption-decisions-2026-04-22"],
+            "open_questions": ["소규모 설비 결함과 구역 경보는 언제 같은 route로 연결되는가?"],
             "source_trace": [
-                "wiki/synthesis--cyber-statecraft-and-ai-security-2026-04-22.md",
+                "wiki/synthesis--orchard-irrigation-and-frost-alerts-2026-04-22.md",
                 "raw/web-snapshots/demo.md",
             ],
         },
@@ -227,121 +227,121 @@ def sample_family() -> dict:
 
 def sample_refresh() -> dict:
     return {
-        "target_stem": "synthesis--korea-fx-liquidity-and-spot-dollar-pressure-2026-04-14",
+        "target_stem": "synthesis--reservoir-levels-and-pump-demand-pressure-2026-04-14",
         "registry_ids": ["W-301", "W-302"],
         "synthesis": {
-            "stem": "synthesis--korea-fx-liquidity-and-spot-dollar-pressure-2026-04-14",
-            "title": "Korea FX Liquidity and Spot-Dollar Pressure 2026-04-14",
+            "stem": "synthesis--reservoir-levels-and-pump-demand-pressure-2026-04-14",
+            "title": "Reservoir Levels and Pump Demand Pressure 2026-04-14",
             "created": "2026-04-14",
             "question": "question",
             "short_answer": "answer",
             "source_stems": [
-                "source--wgbi-inflows-boost-korean-bond-demand-2026-04-21",
-                "source--korean-corporate-dollar-hoarding-on-fx-fears-2026-04-21",
+                "source--example-spring-inflows-raise-reservoir-levels-2026-04-21",
+                "source--example-growers-stockpile-water-on-drought-fears-2026-04-21",
             ],
             "bridge_source_stems": [
-                "source--wgbi-inclusion-and-korea-bond-inflows-fx-stability-2026-04-14",
-                "source--cgfs-foreign-currency-funding-risk-and-cross-border-liquidity-2026-04-14",
+                "source--example-canal-upgrade-and-reservoir-inflow-stability-2026-04-14",
+                "source--example-district-allocation-risk-and-cross-basin-supply-2026-04-14",
             ],
             "integration_note": (
-                "기존 corpus의 buffer/funding frame에 이번 intake의 corporate hoarding과 larger WGBI inflow를 "
-                "겹치면, buffer와 spot pressure가 동시에 커질 수 있는 구조가 더 선명해진다."
+                "기존 corpus의 buffer/supply frame에 이번 intake의 grower stockpiling과 larger spring inflow를 "
+                "겹치면, buffer와 pump pressure가 동시에 커질 수 있는 구조가 더 선명해진다."
             ),
             "bridge_integration": {
                 "kind": "bridge_context_integrated",
             },
             "evidence_map": [
                 {
-                    "channel": "new spot-pressure evidence",
-                    "sources": ["source--korean-corporate-dollar-hoarding-on-fx-fears-2026-04-21"],
-                    "what_they_show": "precautionary dollar demand can push spot pressure.",
-                    "caveat": "corporate demand alone does not prove funding impairment.",
-                    "implication": "spot pressure and funding stress stay separate until spreads confirm linkage.",
+                    "channel": "new demand-pressure evidence",
+                    "sources": ["source--example-growers-stockpile-water-on-drought-fears-2026-04-21"],
+                    "what_they_show": "precautionary water demand can push pump pressure.",
+                    "caveat": "grower demand alone does not prove supply impairment.",
+                    "implication": "pump pressure and supply stress stay separate until flow readings confirm linkage.",
                 },
                 {
                     "channel": "new buffer evidence",
-                    "sources": ["source--wgbi-inflows-boost-korean-bond-demand-2026-04-21"],
-                    "what_they_show": "larger bond inflow can offset part of the FX pressure.",
-                    "caveat": "bond inflow is not automatic spot-market stability.",
+                    "sources": ["source--example-spring-inflows-raise-reservoir-levels-2026-04-21"],
+                    "what_they_show": "larger spring inflow can offset part of the demand pressure.",
+                    "caveat": "spring inflow is not automatic pump-station stability.",
                     "implication": "buffer and pressure can rise together.",
                 },
                 {
                     "channel": "legacy frame",
                     "sources": [
-                        "source--cgfs-foreign-currency-funding-risk-and-cross-border-liquidity-2026-04-14"
+                        "source--example-district-allocation-risk-and-cross-basin-supply-2026-04-14"
                     ],
-                    "what_they_show": "funding resilience and spot pressure are separate layers.",
-                    "caveat": "legacy context must not override fresh spot-flow evidence.",
+                    "what_they_show": "supply resilience and pump pressure are separate layers.",
+                    "caveat": "legacy context must not override fresh demand evidence.",
                     "implication": "refresh the synthesis as buffered-but-stressed, not solved.",
                 },
             ],
             "analysis_blocks": [
                 {
                     "heading": "Core model",
-                    "body": "기존 source는 funding 안정이 남아 있어도 환율 압력이 커질 수 있음을 보여 준다.",
+                    "body": "기존 source는 공급 여유가 남아 있어도 pump 수요 압력이 커질 수 있음을 보여 준다.",
                     "purpose": "core-model",
                 },
                 {
                     "heading": "Common misread",
-                    "body": "bond inflow headline만으로 spot-dollar pressure가 해소됐다고 볼 수 없다.",
+                    "body": "inflow headline만으로 pump demand pressure가 해소됐다고 볼 수 없다.",
                     "purpose": "common-misread",
                 },
                 {
                     "heading": "Key variables",
-                    "body": "spot demand, WGBI inflow, reserve buffer, corporate hedging을 분리한다.",
+                    "body": "pump demand, spring inflow, reservoir buffer, grower storage를 분리한다.",
                     "purpose": "key-variables",
                 },
                 {
                     "heading": "Mechanism",
-                    "body": "새 intake는 precautionary demand가 정책 buffer와 별개로 가격을 밀 수 있음을 보강한다.",
+                    "body": "새 intake는 precautionary demand가 운영 buffer와 별개로 수위를 밀 수 있음을 보강한다.",
                     "purpose": "mechanism",
                 },
                 {
                     "heading": "How the evidence changes the answer",
-                    "body": "spot demand, WGBI inflow, reserve buffer, corporate hedging을 분리한다.",
+                    "body": "pump demand, spring inflow, reservoir buffer, grower storage를 분리한다.",
                     "purpose": "evidence-changes-answer",
                 },
                 {
                     "heading": "Evidence ladder",
-                    "body": "corporate hoarding은 direct pressure evidence이고 WGBI는 offsetting flow evidence다.",
+                    "body": "grower stockpiling은 direct pressure evidence이고 spring inflow는 offsetting flow evidence다.",
                     "purpose": "evidence-ladder",
                 },
                 {
                     "heading": "Concrete examples",
-                    "body": "WGBI inflow가 커져도 현물환시장 안정으로 곧장 번역되지 않는다는 점이 반복된다.",
+                    "body": "spring inflow가 커져도 pump station 안정으로 곧장 번역되지 않는다는 점이 반복된다.",
                     "purpose": "concrete-examples",
                 },
                 {
                     "heading": "Tensions / counterevidence",
-                    "body": "예방적 달러 수요가 현물 압력을 만들고 bond inflow는 그 압력을 지연시키거나 완화한다.",
+                    "body": "예방적 물 수요가 pump 압력을 만들고 spring inflow는 그 압력을 지연시키거나 완화한다.",
                     "purpose": "tensions-counterevidence",
                 },
                 {
                     "heading": "What would change the answer",
-                    "body": "corporate hoarding은 direct pressure evidence이고 WGBI는 offsetting flow evidence다.",
+                    "body": "grower stockpiling은 direct pressure evidence이고 spring inflow는 offsetting flow evidence다.",
                     "purpose": "answer-change-conditions",
                 },
                 {
                     "heading": "Boundary",
-                    "body": "이 synthesis는 macro 전체보다 FX liquidity와 spot-dollar pressure에 한정한다.",
+                    "body": "이 synthesis는 유역 전체보다 reservoir level과 pump demand pressure에 한정한다.",
                     "purpose": "boundary",
                 },
             ],
-            "what_this_synthesis_excludes": ["macro 전체가 아니라 FX layer를 본다."],
+            "what_this_synthesis_excludes": ["유역 전체가 아니라 reservoir layer를 본다."],
             "tensions_and_contradictions": ["buffer와 pressure가 동시에 강화된다."],
-            "implications_for_future_ingest": ["spot, funding, reserve, policy를 분리 태깅한다."],
+            "implications_for_future_ingest": ["pump, supply, reservoir, operation을 분리 태깅한다."],
             "decision_or_takeaway": "buffered-but-stressed frame이 핵심이다.",
-            "follow_up_questions": ["spot pressure가 funding impairment로 번지는 선행지표는 무엇인가?"],
+            "follow_up_questions": ["pump pressure가 supply impairment로 번지는 선행지표는 무엇인가?"],
             "wiki_placement_note": [
                 "Refresh 판단은 route note에만 남기고, 본문은 buffer와 pressure의 동시 작동 모델로 통합한다."
             ],
             "related_pages": [
-                "concept--korea-fx-liquidity-and-spot-dollar-pressure",
-                "query--raw-intake-absorption-decisions-2026-04-22",
+                "concept--reservoir-levels-and-pump-demand-pressure",
+                "query--example-intake-absorption-decisions-2026-04-22",
             ],
             "source_trace": [
                 "raw/web-snapshots/demo.md",
-                "wiki/query--raw-intake-absorption-decisions-2026-04-22.md",
+                "wiki/query--example-intake-absorption-decisions-2026-04-22.md",
             ],
         },
     }
@@ -368,21 +368,21 @@ def write_sample_absorption_matrix(matrix_path: Path) -> None:
                         "registry_id": "W-224",
                         "source_page": "wiki/source--demo-a-2026-04-21.md",
                         "proposed_action": "create_new_synthesis_family",
-                        "target": "cyber-statecraft-and-ai-security",
+                        "target": "orchard-irrigation-and-frost-alerts",
                         "review_status": "reviewed",
                     },
                     {
                         "registry_id": "W-225",
                         "source_page": "wiki/source--demo-b-2026-04-21.md",
                         "proposed_action": "create_new_synthesis_family",
-                        "target": "cyber-statecraft-and-ai-security",
+                        "target": "orchard-irrigation-and-frost-alerts",
                         "review_status": "approved",
                     },
                     {
                         "registry_id": "W-999",
                         "source_page": "wiki/source--demo-pending-2026-04-21.md",
                         "proposed_action": "create_new_synthesis_family",
-                        "target": "cyber-statecraft-and-ai-security",
+                        "target": "orchard-irrigation-and-frost-alerts",
                         "review_status": "pending",
                     },
                     {
@@ -407,31 +407,31 @@ class RawIntakePromotionRuntimeTest(unittest.TestCase):
             temp_path = Path(temp_dir)
             matrix_path = temp_path / "raw-intake-absorption-matrix-2026-04-22.json"
             (temp_path / "wiki").mkdir()
-            (temp_path / "wiki" / "source--anthropic-mythos-security-claims-critique-2026-04-12.md").write_text(
+            (temp_path / "wiki" / "source--example-sensor-vendor-accuracy-claims-critique-2026-04-12.md").write_text(
                 """---
-title: "Anthropic Mythos Security Claims Critique"
+title: "Example Sensor Vendor Accuracy Claims Critique"
 page_type: "source"
 corpus: "wiki"
 aliases:
-  - "source--anthropic-mythos-security-claims-critique-2026-04-12"
+  - "source--example-sensor-vendor-accuracy-claims-critique-2026-04-12"
 tags:
   - "corpus/wiki"
   - "type/source"
 ---
 
-# source--anthropic-mythos-security-claims-critique-2026-04-12
+# source--example-sensor-vendor-accuracy-claims-critique-2026-04-12
 
 ## Title
-Anthropic Mythos Security Claims Critique
+Example Sensor Vendor Accuracy Claims Critique
 
 ## Summary
-AI security rhetoric and cyber capability claims need independent validation.
+Frost sensor accuracy claims need independent validation before orchard use.
 
 ## Why it matters
-The source is useful bridge context for cyber statecraft and security analysis.
+The source is useful bridge context for orchard irrigation and frost alerts analysis.
 
 ## Related pages
-- [[concept--ai-capability-claims-verification]]
+- [[concept--example-sensor-accuracy-claims-verification]]
 """,
                 encoding="utf-8",
             )
@@ -511,18 +511,18 @@ takeaway
             self.assertEqual(validate_with_schema(manifest, schema), [])
             family = manifest["families"][0]
             refresh = manifest["refreshes"][0]
-            self.assertEqual(family["family_slug"], "cyber-statecraft-and-ai-security")
+            self.assertEqual(family["family_slug"], "orchard-irrigation-and-frost-alerts")
             self.assertEqual(
                 family["synthesis"]["source_stems"],
                 ["source--demo-a-2026-04-21", "source--demo-b-2026-04-21"],
             )
             self.assertEqual(
                 family["bridge_source_candidates"][0]["source_stem"],
-                "source--anthropic-mythos-security-claims-critique-2026-04-12",
+                "source--example-sensor-vendor-accuracy-claims-critique-2026-04-12",
             )
             self.assertEqual(
                 family["concept"]["bridge_source_stems"],
-                ["source--anthropic-mythos-security-claims-critique-2026-04-12"],
+                ["source--example-sensor-vendor-accuracy-claims-critique-2026-04-12"],
             )
             self.assertEqual(refresh["target_stem"], "synthesis--old")
             self.assertEqual(refresh["synthesis"]["bridge_source_stems"], ["source--legacy-a-2026-04-10"])
@@ -611,9 +611,9 @@ takeaway
     def test_render_family_pages_builds_bridge_links_and_refresh_pages(self) -> None:
         rendered = render_family_pages({"families": [sample_family()], "refreshes": [sample_refresh()]})
 
-        synthesis_text = rendered["wiki/synthesis--cyber-statecraft-and-ai-security-2026-04-22.md"]
-        concept_text = rendered["wiki/concept--cyber-statecraft-and-ai-security.md"]
-        refresh_text = rendered["wiki/synthesis--korea-fx-liquidity-and-spot-dollar-pressure-2026-04-14.md"]
+        synthesis_text = rendered["wiki/synthesis--orchard-irrigation-and-frost-alerts-2026-04-22.md"]
+        concept_text = rendered["wiki/concept--orchard-irrigation-and-frost-alerts.md"]
+        refresh_text = rendered["wiki/synthesis--reservoir-levels-and-pump-demand-pressure-2026-04-14.md"]
 
         self.assertIn("## Analysis", synthesis_text)
         self.assertIn("## Evidence map", synthesis_text)
@@ -622,20 +622,20 @@ takeaway
         self.assertNotIn("\n## What would change the answer\n", synthesis_text)
         self.assertIn("## Wiki placement note", synthesis_text)
         self.assertIn(
-            "[[source--anthropic-mythos-security-claims-critique-2026-04-12]]",
+            "[[source--example-sensor-vendor-accuracy-claims-critique-2026-04-12]]",
             synthesis_text,
         )
-        self.assertIn("기존 corpus의 Mythos critique", synthesis_text)
-        self.assertNotIn("기존 corpus의 Mythos critique", section_body(synthesis_text, "Analysis") or "")
+        self.assertIn("기존 corpus의 sensor critique", synthesis_text)
+        self.assertNotIn("기존 corpus의 sensor critique", section_body(synthesis_text, "Analysis") or "")
 
         self.assertIn("## Related pages", concept_text)
-        self.assertIn("[[synthesis--cyber-statecraft-and-ai-security-2026-04-22]]", concept_text)
-        self.assertIn("[[source--anthropic-mythos-security-claims-critique-2026-04-12]]", concept_text)
-        self.assertIn("state pressure surface를 함께 묶으면서", concept_text)
+        self.assertIn("[[synthesis--orchard-irrigation-and-frost-alerts-2026-04-22]]", concept_text)
+        self.assertIn("[[source--example-sensor-vendor-accuracy-claims-critique-2026-04-12]]", concept_text)
+        self.assertIn("frost alert surface를 함께 묶으면서", concept_text)
         self.assertNotIn("기존 corpus와 이번 intake를 함께 읽으면 연속성이 분명해진다", concept_text)
 
-        self.assertIn("[[concept--korea-fx-liquidity-and-spot-dollar-pressure]]", refresh_text)
-        self.assertIn("[[source--wgbi-inclusion-and-korea-bond-inflows-fx-stability-2026-04-14]]", refresh_text)
+        self.assertIn("[[concept--reservoir-levels-and-pump-demand-pressure]]", refresh_text)
+        self.assertIn("[[source--example-canal-upgrade-and-reservoir-inflow-stability-2026-04-14]]", refresh_text)
         self.assertNotIn("### 2026-04-21 후속 근거", refresh_text)
 
     def test_validate_profile_bundle_blocks_cohort_fingerprint_source_substance(self) -> None:

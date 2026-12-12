@@ -268,8 +268,8 @@ class WikiDocAuditRuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir) / "vault"
             vault.mkdir()
-            _write(vault / "external-reports" / "llm_wiki_review_report.pdf", "fake")
-            _write(vault / "README.md", "See `llm_wiki_review_report.pdf` for details.\n")
+            _write(vault / "external-reports" / "example_review_report.pdf", "fake")
+            _write(vault / "README.md", "See `example_review_report.pdf` for details.\n")
 
             issues = external_report_reference_issues(vault, pages={})
             warning = next(issue for issue in issues if issue["page"] == "README.md")
@@ -279,18 +279,18 @@ class WikiDocAuditRuntimeTests(unittest.TestCase):
                 warning["detail"]["context"],
                 "documentation_surface_requires_external_reports_path",
             )
-            self.assertEqual(warning["detail"]["basename"], "llm_wiki_review_report.pdf")
+            self.assertEqual(warning["detail"]["basename"], "example_review_report.pdf")
             self.assertEqual(
                 warning["detail"]["expected"],
-                "external-reports/llm_wiki_review_report.pdf",
+                "external-reports/example_review_report.pdf",
             )
 
     def test_external_report_reference_issues_uses_policy_extensions_for_markdown(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir) / "vault"
             vault.mkdir()
-            _write(vault / "external-reports" / "llm_wiki_review_report.md", "fake")
-            _write(vault / "README.md", "See `llm_wiki_review_report.md` for details.\n")
+            _write(vault / "external-reports" / "example_review_report.md", "fake")
+            _write(vault / "README.md", "See `example_review_report.md` for details.\n")
 
             issues = external_report_reference_issues(
                 vault,
@@ -300,27 +300,27 @@ class WikiDocAuditRuntimeTests(unittest.TestCase):
             warning = next(issue for issue in issues if issue["page"] == "README.md")
 
             self.assertEqual(warning["type"], "external_report_reference_mismatch")
-            self.assertEqual(warning["detail"]["basename"], "llm_wiki_review_report.md")
+            self.assertEqual(warning["detail"]["basename"], "example_review_report.md")
             self.assertEqual(
                 warning["detail"]["expected"],
-                "external-reports/llm_wiki_review_report.md",
+                "external-reports/example_review_report.md",
             )
 
     def test_external_report_reference_issues_accepts_precomputed_surfaces_and_relative_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir) / "vault"
             vault.mkdir()
-            _write(vault / "external-reports" / "llm_wiki_review_report.pdf", "fake")
-            readme = _write(vault / "README.md", "See `llm_wiki_review_report.pdf` for details.\n")
+            _write(vault / "external-reports" / "example_review_report.pdf", "fake")
+            readme = _write(vault / "README.md", "See `example_review_report.pdf` for details.\n")
             page = _write(
                 vault / "wiki" / "concept--fake.md",
                 """# Concept
 
 ## Source trace
-- `external-reports/llm_wiki_review_report.pdf`
+- `external-reports/example_review_report.pdf`
 """,
             )
-            _write(vault / "raw" / "llm_wiki_review_report.pdf", "fake")
+            _write(vault / "raw" / "example_review_report.pdf", "fake")
 
             issues = external_report_reference_issues(
                 vault,
@@ -332,17 +332,17 @@ class WikiDocAuditRuntimeTests(unittest.TestCase):
             documentation_issue = next(issue for issue in issues if issue["page"] == "docs/custom-readme.md")
             corpus_issue = next(issue for issue in issues if issue["page"] == "wiki/custom-concept.md")
             self.assertEqual(documentation_issue["type"], "external_report_reference_mismatch")
-            self.assertEqual(corpus_issue["detail"]["expected"], "raw/llm_wiki_review_report.pdf")
+            self.assertEqual(corpus_issue["detail"]["expected"], "raw/example_review_report.pdf")
 
     def test_external_report_reference_issues_for_ops_doc_using_raw_path(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir) / "vault"
             vault.mkdir()
-            _write(vault / "external-reports" / "llm_wiki_review_report.pdf", "fake")
-            _write(vault / "raw" / "llm_wiki_review_report.pdf", "fake")
+            _write(vault / "external-reports" / "example_review_report.pdf", "fake")
+            _write(vault / "raw" / "example_review_report.pdf", "fake")
             _write(
                 vault / "ops" / "evals" / "wiki-quality-evals.md",
-                "- `raw/llm_wiki_review_report.pdf`\n",
+                "- `raw/example_review_report.pdf`\n",
             )
 
             issues = external_report_reference_issues(vault, pages={})
@@ -355,18 +355,18 @@ class WikiDocAuditRuntimeTests(unittest.TestCase):
                 warning["detail"]["context"],
                 "documentation_surface_requires_external_reports_path",
             )
-            self.assertEqual(warning["detail"]["found"], "raw/llm_wiki_review_report.pdf")
+            self.assertEqual(warning["detail"]["found"], "raw/example_review_report.pdf")
             self.assertEqual(
                 warning["detail"]["expected"],
-                "external-reports/llm_wiki_review_report.pdf",
+                "external-reports/example_review_report.pdf",
             )
 
     def test_external_report_reference_issues_respects_explicit_empty_documentation_surfaces(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir) / "vault"
             vault.mkdir()
-            _write(vault / "external-reports" / "llm_wiki_review_report.pdf", "fake")
-            _write(vault / "README.md", "See `llm_wiki_review_report.pdf` for details.\n")
+            _write(vault / "external-reports" / "example_review_report.pdf", "fake")
+            _write(vault / "README.md", "See `example_review_report.pdf` for details.\n")
 
             issues = external_report_reference_issues(
                 vault,
@@ -380,14 +380,14 @@ class WikiDocAuditRuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir) / "vault"
             vault.mkdir()
-            _write(vault / "external-reports" / "llm_wiki_review_report.pdf", "fake")
-            _write(vault / "raw" / "llm_wiki_review_report.pdf", "fake")
+            _write(vault / "external-reports" / "example_review_report.pdf", "fake")
+            _write(vault / "raw" / "example_review_report.pdf", "fake")
             page = _write(
                 vault / "wiki" / "concept--fake.md",
                 """# Concept
 
 ## Source trace
-- `external-reports/llm_wiki_review_report.pdf`
+- `external-reports/example_review_report.pdf`
 """,
             )
 
@@ -396,10 +396,10 @@ class WikiDocAuditRuntimeTests(unittest.TestCase):
 
             self.assertEqual(warning["type"], "external_report_reference_mismatch")
             self.assertEqual(warning["detail"]["section"], "Source trace")
-            self.assertEqual(warning["detail"]["expected"], "raw/llm_wiki_review_report.pdf")
+            self.assertEqual(warning["detail"]["expected"], "raw/example_review_report.pdf")
             self.assertEqual(
                 warning["detail"]["found"],
-                "external-reports/llm_wiki_review_report.pdf",
+                "external-reports/example_review_report.pdf",
             )
 
     def test_documentation_markdown_surfaces_discovers_root_ops_and_runs_markdown(self) -> None:

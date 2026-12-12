@@ -279,7 +279,7 @@ PUBLIC_INTENTIONAL_LOCAL_PATH_LITERALS: dict[
     ),
     "tests/test_run_mechanism_experiment_steps.py": (
         PublicLocalPathLiteralExemption(
-            _posix_local_path("mnt", "c/Users/ADMINI~1/AppData/Local/Temp")
+            _posix_local_path("mnt", "c/Users/ALICE~1/AppData/Local/Temp")
         ),
     ),
     "tests/test_release_run_manifest.py": (
@@ -304,31 +304,31 @@ PUBLIC_INTENTIONAL_LOCAL_PATH_LITERALS: dict[
         PublicLocalPathLiteralExemption(
             _posix_local_path(
                 "mnt",
-                "c/Users/Administrator/Desktop/작업/LLM Wiki vNext/.venv/bin/python",
+                "c/Users/alice/Desktop/예시/Sample Wiki Vault/.venv/bin/python",
             )
         ),
         PublicLocalPathLiteralExemption(
             _posix_local_path(
-                "mnt", "c/Users/Administrator/Desktop/작업/LLM Wiki vNext"
+                "mnt", "c/Users/alice/Desktop/예시/Sample Wiki Vault"
             )
         ),
         PublicLocalPathLiteralExemption(
             _posix_local_path(
                 "mnt",
-                "c/Users/ADMINI~1/AppData/Local/Temp/"
+                "c/Users/ALICE~1/AppData/Local/Temp/"
                 "run-123-workspace-abcd/vault/wiki/page.md",
             )
         ),
         PublicLocalPathLiteralExemption(
             _posix_local_path(
                 "mnt",
-                "c/Users/ADMINI~1/AppData/Local/Temp/run-123-workspace-abcd/vault",
+                "c/Users/ALICE~1/AppData/Local/Temp/run-123-workspace-abcd/vault",
             )
         ),
         PublicLocalPathLiteralExemption(
             _posix_local_path(
                 "mnt",
-                "c/Users/ADMINI~1/AppData/Local/Temp/"
+                "c/Users/ALICE~1/AppData/Local/Temp/"
                 "run-1-workspace-a/vault/wiki/page.md",
             )
         ),

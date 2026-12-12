@@ -123,8 +123,8 @@ class RawRegistryRuntimeTest(unittest.TestCase):
                     "display_path": "raw/a.pdf",
                     "path_aliases": ["raw/A.pdf"],
                 "content_sha256": "abc123",
-                "topic_family": "coffee-science-and-brewing",
-                "topic_subfamily": "coffee-extraction-models-and-brew-control",
+                "topic_family": "example-family-alpha",
+                "topic_subfamily": "example-subfamily-alpha-one",
                 "registered_on": "2026-04-14",
                 "type": "news-snapshot",
                 "corpus": "wiki",
@@ -138,10 +138,10 @@ class RawRegistryRuntimeTest(unittest.TestCase):
         self.assertEqual(export["summary_page"], "system/system-raw-registry.md")
         self.assertEqual(export["entry_pages"], expected_entry_pages)
         self.assertEqual(export["entry_count"], 1)
-        self.assertEqual(export["entries"][0]["topic_family"], "coffee-science-and-brewing")
+        self.assertEqual(export["entries"][0]["topic_family"], "example-family-alpha")
         self.assertEqual(
             export["entries"][0]["topic_subfamily"],
-            "coffee-extraction-models-and-brew-control",
+            "example-subfamily-alpha-one",
         )
         self.assertEqual(export["entries"][0]["registered_on"], "2026-04-14")
         self.assertEqual(export["entries"][0]["path_aliases"], ["raw/A.pdf"])

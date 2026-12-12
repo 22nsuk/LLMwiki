@@ -97,6 +97,11 @@ def discover_raw_registry_shards(vault: Path) -> list[dict[str, Any]]:
         if not isinstance(frontmatter, dict):
             continue
         if frontmatter.get("special_role") != "raw-registry-shard":
+            if frontmatter.get("page_type") == "registry-shard":
+                raise ValueError(
+                    "raw registry shard has invalid special_role: "
+                    f"{path.relative_to(vault).as_posix()}; restore the shard frontmatter"
+                )
             continue
         relative_path = report_path(vault, path)
         discovered.append(

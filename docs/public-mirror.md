@@ -79,6 +79,182 @@ the public base, and use `write_local_corpus_policy(vault, effective_policy)`
 to produce the local overlay; it rejects changes outside the four corpus
 surfaces. Verify `load_policy(vault)` equals the retained effective policy.
 
+### Migrating an existing full vault to the public base without private shard names
+
+Treat the removal of previously tracked shard names as a policy migration, not
+as permission to change the requirements to match today's Markdown. The sync
+writer discovers current shard frontmatter and headings; a subsequent passing
+sync check does not prove that the previous required sections were preserved.
+Pause vault writers and registry export/release operations until the migration
+and its checks finish. Back up the effective policy, tracked base, any local
+overlay, and the complete verified registry export privately before updating
+the public base. Do not commit or publish these backups or their contents.
+
+From the old full-vault revision, run
+`make raw-registry-shard-policy-sync-check`. Resolve existing drift separately
+before migration; do not use the sync writer to erase unexplained drift.
+Confirm `.venv/bin/python -m ops.scripts.registry.raw_registry_export --vault . --check`
+passes against the complete existing default export before changing the base.
+If an export must first be regenerated, do that only with the verified old
+policy. Save the validated effective policy and rollback inputs in a private
+temporary directory (Bash example, from the vault root). Stop if the backup command fails; do not update the base
+until all backup files have been saved:
+
+```bash
+MIGRATION_DIR="$(mktemp -d)" || exit 1
+export MIGRATION_DIR
+.venv/bin/python - <<'PY'
+import hashlib
+import os
+from pathlib import Path
+
+import yaml
+
+from ops.scripts.core.artifact_io_runtime import resolve_schema_backed_report_output_path
+from ops.scripts.core.policy_runtime import (
+    DEFAULT_POLICY_PATH,
+    load_policy,
+    read_local_corpus_policy_bytes,
+)
+
+vault = Path.cwd()
+backup = Path(os.environ["MIGRATION_DIR"])
+effective, _ = load_policy(vault)
+(backup / "effective.yaml").write_text(
+    yaml.safe_dump(effective, allow_unicode=True, sort_keys=False), encoding="utf-8"
+)
+(backup / "base.yaml").write_bytes((vault / DEFAULT_POLICY_PATH).read_bytes())
+local_bytes = read_local_corpus_policy_bytes(vault)
+if local_bytes is not None:
+    (backup / "overlay.yaml").write_bytes(local_bytes)
+export_path = resolve_schema_backed_report_output_path(
+    vault, None, default_relative_path=effective["registry_contract"]["raw_registry_export"]
+)
+export_bytes = export_path.read_bytes()
+(backup / "raw-registry.json").write_bytes(export_bytes)
+(backup / "raw-registry.sha256").write_text(
+    hashlib.sha256(export_bytes).hexdigest() + "\n", encoding="ascii"
+)
+PY
+```
+
+Update to the new public revision using the normal repository workflow, keeping
+the backup directory and any existing overlay. With writers still paused,
+restore the saved effective policy onto the new base. This migration permits
+only the removal of redundant generic-review exemptions; their effective set
+must remain identical. The existing writer rejects other non-corpus changes,
+so unexpected concurrent public or local policy changes require separate
+review rather than being silently discarded. Run from the updated vault root,
+in the same shell:
+
+```bash
+.venv/bin/python - <<'PY' &&
+import copy
+import hashlib
+import os
+from pathlib import Path
+
+from ops.scripts.core.artifact_io_runtime import resolve_schema_backed_report_output_path
+from ops.scripts.core.policy_runtime import (
+    DEFAULT_POLICY_PATH,
+    load_policy,
+    read_local_corpus_policy_bytes,
+    write_local_corpus_policy,
+)
+from ops.scripts.core.registry_pass_support_runtime import registry_review_exempt_paths
+from ops.scripts.core.yaml_runtime import parse_simple_yaml
+
+vault = Path.cwd()
+backup = Path(os.environ["MIGRATION_DIR"])
+old = parse_simple_yaml((backup / "effective.yaml").read_text(encoding="utf-8"))
+saved_export = (backup / "raw-registry.json").read_bytes()
+saved_digest = (backup / "raw-registry.sha256").read_text(encoding="ascii").strip()
+if hashlib.sha256(saved_export).hexdigest() != saved_digest:
+    raise SystemExit("Registry export backup digest mismatch; stop and review.")
+export_path = resolve_schema_backed_report_output_path(
+    vault, None, default_relative_path=old["registry_contract"]["raw_registry_export"]
+)
+if export_path.read_bytes() != saved_export:
+    raise SystemExit("Registry export changed since backup; stop and review.")
+overlay_backup = backup / "overlay.yaml"
+original_overlay = overlay_backup.read_bytes() if overlay_backup.exists() else None
+if read_local_corpus_policy_bytes(vault) != original_overlay:
+    raise SystemExit("Local overlay changed since backup; stop and review.")
+base = parse_simple_yaml((vault / DEFAULT_POLICY_PATH).read_text(encoding="utf-8"))
+expected = copy.deepcopy(old)
+key = "exempt_from_generic_review_candidates"
+expected["system_refactor_policy"][key] = base["system_refactor_policy"][key]
+
+def exemptions(policy):
+    return set(policy["system_refactor_policy"][key]) | registry_review_exempt_paths(
+        policy["registry_contract"]
+    )
+
+if exemptions(old) != exemptions(expected):
+    raise SystemExit("Effective review exemptions changed; stop and review.")
+write_local_corpus_policy(vault, expected)
+if load_policy(vault)[0] != expected:
+    raise SystemExit("Effective policy mismatch; stop and restore the private backup.")
+PY
+make raw-registry-shard-policy-sync-check && \
+  .venv/bin/python -m ops.scripts.registry.raw_registry_export --vault . --check
+```
+
+Run the checks in order, stopping on any nonzero exit. The export check uses
+the byte-verified pre-migration complete export; do not replace it merely to
+make the check pass. Investigate any differences in the effective policy or
+registry entries first. Only then resume ordinary export and policy-bound
+report regeneration, and run the applicable full-vault validation. If migration
+fails, keep writers paused and use the normal local recovery workflow to
+restore the old revision, original overlay bytes (or original absence), and
+the original export from the private backup. Verify the saved SHA-256 before
+restoring the export and verify the restored bytes before resuming writers.
+Retain the backup until validation succeeds.
+
+Registry export generation and its check-only comparison reject discovered
+shards missing from the selected effective policy, including a stale or
+missing default overlay and an incomplete explicit custom policy. They also
+check the selected destination's previous export: a recorded, vault-relative
+`entry_pages` path that remains on disk but is omitted by the policy prevents
+replacement or certification, even if the page no longer has identifying
+frontmatter. Restore the effective policy and metadata rather than editing
+the stored export to bypass the guard. Removing the shard file does not
+authorize loss of its entries: both generation and check-only comparison
+reject any previously exported registry ID missing from the new candidate,
+even if the entry count is unchanged. Registry IDs are unique; moving a
+registration between shards or correcting its storage path without changing
+its ID does not require retirement approval. A reviewed shard retirement
+must move or otherwise account for its registrations, remove the retired
+page from the active tree, synchronize policy, and verify the inventory.
+
+For intentional registration removal, the operator must retain the previous
+export bytes privately, review the exact removed IDs against the underlying
+raw/source inventory, and record the decision and reason privately. With
+writers paused, use the direct export CLI's repeatable `--retire-registry-id`
+option and `--previous-export-sha256` (SHA-256 of the reviewed existing export
+at the selected destination). Both are required: the IDs must match the
+complete missing-ID set exactly and the digest must match the previous bytes.
+Neither a stale approval nor an extra or duplicate ID is accepted. Approval
+is write-only, not a check bypass; it does not delete raw files or change
+policy. The existing discovery and shard-membership guards still apply.
+After the write, run the ordinary export and full-vault inventory checks
+without approval flags. The approval arguments acknowledge a reviewed
+registration change; they do not independently prove source disposal or
+authorize deletion of source data.
+
+Discovery rejects a page marked `page_type: registry-shard` with an absent or
+incorrect `special_role` rather than silently omitting it, including during
+policy synchronization. An existing export with unreadable JSON, missing
+entry-page history or ambiguous/invalid registration IDs or counts is not a
+safe replacement baseline: preserve it and restore a verified backup, or
+perform a separately reviewed recovery from the complete canonical registry
+before reinitializing. A first export cannot infer completely unmarked shards
+from nonexistent historical evidence; the checks protect the selected
+destination, not all possible alternate outputs. The guards do not rewrite
+policy or inventory, and the public mirror without corpus surfaces retains
+its not-applicable check. They are not a replacement for full-vault drift,
+frontmatter, inventory or freshness checks.
+
 Canonical report input fingerprints include `local_corpus_policy` whenever the
 default policy has a local overlay. The `policy` fingerprint binds both files,
 and cached test summaries and collection manifests are invalidated when the
