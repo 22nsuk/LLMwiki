@@ -36,7 +36,7 @@ from ops.scripts.registry.raw_registry_shard_policy_sync import (
     write_policy,
 )
 from tests.cli_test_runtime import invoke_cli_main
-from tests.minimal_vault_runtime import seed_minimal_vault
+from tests.minimal_vault_runtime import seed_minimal_vault, set_policy_value
 
 pytestmark = [pytest.mark.public, pytest.mark.report_contract]
 
@@ -457,6 +457,136 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
                         raw_registry_export_check(vault)["check_status"], "candidate_unavailable",
                     )
                     self.assertEqual(destination.read_bytes(), stored)
+
+    def test_export_check_rejects_report_paths_aliasing_selected_export(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir).resolve()
+            seed_minimal_vault(vault)
+            base_policy = vault / DEFAULT_POLICY_PATH
+            original_policy = base_policy.read_bytes()
+            set_policy_value(vault, ("registry_contract", "raw_registry_export"), "generated/policy.json")
+            custom_policy = base_policy.with_name("custom-registry.yaml")
+            shutil.copyfile(base_policy, custom_policy)
+            base_policy.write_bytes(original_policy)
+
+            for flags in (
+                [],
+                ["--out", "generated\\custom.json"],
+                ["--policy", str(custom_policy)],
+            ):
+                with self.subTest(flags=flags):
+                    args = ["--vault", str(vault), *flags]
+                    export_main(args)
+                    policy_path = str(custom_policy) if "--policy" in flags else None
+                    explicit_out = flags[1] if "--out" in flags else None
+                    _, destination = build_current_raw_registry_export(
+                        vault, policy_path, out_path=explicit_out,
+                    )
+                    stored = destination.read_bytes()
+                    relative = destination.relative_to(vault)
+                    for alias in (
+                        relative.as_posix(),
+                        str(destination),
+                        (relative.parent / ".." / relative.parent.name / relative.name).as_posix(),
+                    ):
+                        with self.subTest(alias=alias):
+                            checked = invoke_cli_main(
+                                export_main, [*args, "--check", "--check-out", alias],
+                            )
+                            self.assertEqual(checked.exit_code, 2)
+                            self.assertIn("--check-out must not refer", checked.stderr)
+                            self.assertEqual(checked.stdout, "")
+                            self.assertEqual(destination.read_bytes(), stored)
+                    checked = invoke_cli_main(export_main, [*args, "--check"])
+                    self.assertEqual(checked.exit_code, 0)
+                    self.assertEqual(json.loads(checked.stdout)["check_status"], "match")
+
+    def test_export_check_rejects_report_file_and_directory_links(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir).resolve()
+            seed_minimal_vault(vault)
+            args = ["--vault", str(vault)]
+            export_main(args)
+            _, destination = build_current_raw_registry_export(vault)
+            stored = destination.read_bytes()
+
+            for kind in ("hardlink", "symlink", "directory symlink"):
+                with self.subTest(kind=kind):
+                    link = vault / kind.replace(" ", "-")
+                    try:
+                        if kind == "hardlink":
+                            link.hardlink_to(destination)
+                            alias = link
+                        elif kind == "symlink":
+                            link.symlink_to(destination)
+                            alias = link
+                        else:
+                            link.symlink_to(destination.parent, target_is_directory=True)
+                            alias = link / destination.name
+                    except (NotImplementedError, OSError):
+                        self.skipTest(f"{kind} creation is unavailable in this environment")
+                    checked = invoke_cli_main(
+                        export_main, [*args, "--check", "--check-out", str(alias)],
+                    )
+                    self.assertEqual(checked.exit_code, 2)
+                    self.assertIn("--check-out must not refer", checked.stderr)
+                    self.assertEqual(destination.read_bytes(), stored)
+                    self.assertTrue(alias.samefile(destination))
+
+    def test_export_check_preserves_failed_and_missing_exports_and_separate_reports(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir).resolve() / "vault"
+            vault.mkdir()
+            seed_minimal_vault(vault)
+            args = ["--vault", str(vault)]
+            export_main(args)
+            _, destination = build_current_raw_registry_export(vault)
+            stored = destination.read_bytes()
+            relative = destination.relative_to(vault).as_posix()
+            report_path = Path(temp_dir).resolve() / "check.json"
+
+            for content, expected_status, exit_code in (
+                (stored, "match", 0),
+                (stored + b"\n", "format_mismatch", 1),
+                (b"{", "candidate_unavailable", 1),
+                (None, "missing", 1),
+            ):
+                with self.subTest(status=expected_status):
+                    if content is None:
+                        destination.unlink()
+                    else:
+                        destination.write_bytes(content)
+                    checked = invoke_cli_main(
+                        export_main, [*args, "--check", "--check-out", relative],
+                    )
+                    self.assertEqual(checked.exit_code, 2)
+                    self.assertIn("--check-out must not refer", checked.stderr)
+                    checked = invoke_cli_main(
+                        export_main, [*args, "--check", "--check-out", str(report_path)],
+                    )
+                    self.assertEqual(checked.exit_code, exit_code)
+                    self.assertEqual(json.loads(report_path.read_bytes())["check_status"], expected_status)
+                    if content is None:
+                        self.assertFalse(destination.exists())
+                    else:
+                        self.assertEqual(destination.read_bytes(), content)
+
+    def test_export_check_rejects_collision_without_corpus_surfaces(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir).resolve()
+            destination = vault / "export.json"
+            destination.write_bytes(b"preserve existing bytes")
+            args = ["--vault", str(vault), "--out", "export.json", "--check"]
+            checked = invoke_cli_main(export_main, [*args, "--check-out", "export.json"])
+            self.assertEqual(checked.exit_code, 2)
+            self.assertIn("--check-out must not refer", checked.stderr)
+            self.assertEqual(destination.read_bytes(), b"preserve existing bytes")
+            checked = invoke_cli_main(export_main, [*args, "--check-out", "report.json"])
+            self.assertEqual(checked.exit_code, 0)
+            self.assertEqual(
+                json.loads((vault / "report.json").read_bytes())["check_status"], "not_applicable",
+            )
+            self.assertEqual(destination.read_bytes(), b"preserve existing bytes")
 
     def test_cli_writes_relative_out_under_vault(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
