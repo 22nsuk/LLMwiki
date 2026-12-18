@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Raw registry parsing rejects a `####` heading that is not exactly one registry
+  ID instead of skipping the entry under it, and shard discovery rejects a file
+  under the shard root that holds registry entries but is not a readable shard.
 - Raw Markdown normalization preserves article text around cookie notices, YAML
   value types and leading code indentation. Intake reports fingerprint the exact
   matrix bytes they evaluated.

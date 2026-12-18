@@ -5,16 +5,21 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
+from ops.scripts.core.frontmatter_runtime import parse_frontmatter
 from ops.scripts.core.path_portability_runtime import infozip_c_locale_escape_path
 from ops.scripts.core.policy_runtime import load_policy
 from ops.scripts.core.registry_exceptions_runtime import (
     RawRegistryInvalidContinuationLineError,
+    RawRegistryInvalidEntryHeadingError,
     RawRegistryLegacyCompactEntryError,
 )
 from ops.scripts.registry.raw_registry_runtime import (
     build_raw_registry_export,
     build_registry_source_trace_resolution_map,
     enrich_registry_entries_with_inventory,
+    frontmatter_line_count,
     load_registry_source_trace_resolution_state,
     parse_raw_registry_page,
     registry_entry_locators,
@@ -47,6 +52,160 @@ class RawRegistryRuntimeTest(unittest.TestCase):
                 parse_raw_registry_page(page)
 
             self.assertEqual(ctx.exception.registry_id, "R-200")
+
+    def test_entry_heading_with_extra_text_is_rejected_instead_of_dropped(self) -> None:
+        fields = (
+            "- storage_path: `raw/a.pdf`\n"
+            "- display_path: `raw/a.pdf`\n"
+            "- status: registered-not-ingested\n"
+        )
+        headings = {
+            "title suffix": "#### R-200: Synthetic title",
+            "lowercase id": "#### r-200",
+            "missing space": "####R-200",
+            "closing hashes": "#### R-200 ####",
+        }
+        for label, heading in headings.items():
+            with self.subTest(heading=label), tempfile.TemporaryDirectory() as temp_dir:
+                page = Path(temp_dir) / "registry.md"
+                page.write_text(
+                    f"# registry\n\n## Registered raw sources\n{heading}\n{fields}\n#### R-201\n{fields}",
+                    encoding="utf-8",
+                )
+
+                with self.assertRaises(RawRegistryInvalidEntryHeadingError) as ctx:
+                    parse_raw_registry_page(page)
+
+                self.assertEqual(ctx.exception.line_number, 4)
+                self.assertEqual(ctx.exception.line, heading)
+                detail = ctx.exception.diagnostic_detail()
+                self.assertEqual(detail["diagnostic_type"], "raw_registry_invalid_entry_heading")
+                self.assertEqual(detail["line_number"], 4)
+                self.assertEqual(detail["line"], heading)
+
+    def test_frontmatter_comment_lines_are_not_entry_headings(self) -> None:
+        frontmatter = (
+            "---\n"
+            'title: "Synthetic shard"\n'
+            "#### maintained by the registry sync; do not edit by hand\n"
+            'special_role: "raw-registry-shard"\n'
+            "---\n"
+        )
+        fields = "- storage_path: `raw/a.pdf`\n- status: registered-not-ingested\n"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            page = Path(temp_dir) / "registry.md"
+            page.write_text(
+                f"{frontmatter}\n# registry\n\n## Registered raw sources\n#### R-200\n{fields}",
+                encoding="utf-8",
+            )
+
+            entries = parse_raw_registry_page(page)
+
+            self.assertEqual([entry["registry_id"] for entry in entries], ["R-200"])
+            self.assertEqual(entries[0]["_entry_start_line"], 10)
+
+            # A malformed heading in the body keeps its own line number.
+            page.write_text(
+                f"{frontmatter}\n# registry\n\n## Registered raw sources\n#### R-200: Synthetic title\n{fields}",
+                encoding="utf-8",
+            )
+            with self.assertRaises(RawRegistryInvalidEntryHeadingError) as ctx:
+                parse_raw_registry_page(page)
+            self.assertEqual(ctx.exception.line_number, 10)
+            self.assertEqual(ctx.exception.line, "#### R-200: Synthetic title")
+
+    def test_frontmatter_with_an_indented_first_key_is_left_out_of_the_heading_check(self) -> None:
+        # The frontmatter parser strips the block before reading it, so this
+        # header is a mapping. A separate boundary check read it unstripped,
+        # found no mapping, and reported the comment as a damaged heading.
+        frontmatter = (
+            "---\n"
+            '  title: "Synthetic shard"\n'
+            "#### maintained by the registry sync; do not edit by hand\n"
+            'special_role: "raw-registry-shard"\n'
+            "---\n"
+        )
+        fields = "- storage_path: `raw/a.pdf`\n- status: registered-not-ingested\n"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            page = Path(temp_dir) / "registry.md"
+            page.write_text(
+                f"{frontmatter}\n# registry\n\n## Registered raw sources\n#### R-200\n{fields}",
+                encoding="utf-8",
+            )
+
+            self.assertEqual(sorted(parse_frontmatter(frontmatter) or {}), ["special_role", "title"])
+            entries = parse_raw_registry_page(page)
+
+        self.assertEqual([entry["registry_id"] for entry in entries], ["R-200"])
+
+    def test_frontmatter_boundary_is_the_one_the_frontmatter_parser_reads(self) -> None:
+        comment = "#### maintained by the registry sync; do not edit by hand"
+        headers = {
+            "plain": f'---\ntitle: "Synthetic shard"\n{comment}\n---\n',
+            "first key indented": f'---\n  title: "Synthetic shard"\n{comment}\nrole: "shard"\n---\n',
+            "blank lines before the close": f'---\ntitle: "Synthetic shard"\n{comment}\n\n  \n---\n',
+            "comment only": f"---\n{comment}\n---\n",
+            "empty": "---\n---\n",
+            "every key indented": f'---\n  title: "Synthetic shard"\n  {comment}\n  role: "shard"\n---\n',
+            "list root": f"---\n- item\n{comment}\n---\n",
+            "never closed": f'---\ntitle: "Synthetic shard"\n{comment}\n',
+            "no header": f"# registry\n{comment}\n",
+        }
+        readable_headers = []
+        for label, header in headers.items():
+            with self.subTest(header=label):
+                lines = header.splitlines()
+                try:
+                    readable = parse_frontmatter(header) is not None
+                except (ValueError, yaml.YAMLError):
+                    readable = False
+
+                self.assertEqual(frontmatter_line_count(lines), len(lines) if readable else 0)
+                if readable:
+                    readable_headers.append(label)
+
+        self.assertEqual(
+            readable_headers,
+            ["plain", "first key indented", "blank lines before the close", "comment only", "empty"],
+        )
+
+    def test_leading_block_that_is_not_readable_frontmatter_is_still_checked(self) -> None:
+        fields = "- storage_path: `raw/a.pdf`\n- status: registered-not-ingested\n"
+        pages = {
+            "entry between two rules": f"---\n#### R-200: Synthetic title\n{fields}---\n",
+            "header never closed": f'---\ntitle: "Synthetic shard"\n\n#### R-200: Synthetic title\n{fields}',
+            "byte order mark": '\ufeff---\ntitle: "Synthetic shard"\n#### R-200: Synthetic title\n---\n',
+        }
+        for label, content in pages.items():
+            with self.subTest(page=label), tempfile.TemporaryDirectory() as temp_dir:
+                page = Path(temp_dir) / "registry.md"
+                page.write_text(content, encoding="utf-8")
+
+                with self.assertRaises(RawRegistryInvalidEntryHeadingError) as ctx:
+                    parse_raw_registry_page(page)
+
+                self.assertEqual(ctx.exception.line, "#### R-200: Synthetic title")
+
+    def test_other_heading_levels_and_field_text_are_not_entry_headings(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            page = Path(temp_dir) / "registry.md"
+            page.write_text(
+                "# registry\n\n"
+                "## Registered raw sources\n"
+                "### Family group\n"
+                "##### Deeper note heading\n"
+                "#### R-200\n"
+                "- storage_path: `raw/a.pdf`\n"
+                "- title: |\n"
+                "  #### Quoted heading inside a field\n"
+                "- status: registered-not-ingested\n",
+                encoding="utf-8",
+            )
+
+            entries = parse_raw_registry_page(page)
+
+        self.assertEqual([entry["registry_id"] for entry in entries], ["R-200"])
+        self.assertEqual(entries[0]["title"], "#### Quoted heading inside a field\n")
 
     def test_path_aliases_and_content_sha256_are_normalized(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
