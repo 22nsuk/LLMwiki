@@ -137,7 +137,7 @@
         },
         "manual_review_reasons": {
           "type": "array",
-          "description": "Includes read-only lexical capture signals: raw_capture_body_missing, raw_capture_summary_only, raw_capture_multiple_articles, raw_capture_filename_title_mismatch, raw_capture_heading_title_mismatch, raw_capture_title_body_mismatch. These request source review, not automatic rewriting or factual verification. Older reports without these codes do not establish capture completeness.",
+          "description": "Includes read-only lexical capture signals: raw_capture_body_missing, raw_capture_summary_only, raw_capture_multiple_articles, raw_capture_filename_title_mismatch, raw_capture_heading_title_mismatch, raw_capture_title_body_mismatch. These request source review, not automatic rewriting or factual verification. Older reports without these codes do not establish capture completeness. unreadable_frontmatter marks a file left unchanged because it opens like frontmatter but no block could be read; ambiguous_date marks a numeric published or created value kept as recorded because day-first and month-first readings differ.",
           "items": {
             "type": "string"
           }

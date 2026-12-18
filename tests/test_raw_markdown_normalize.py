@@ -854,6 +854,157 @@ bad � text
             self.assertIn("�", result.text)
             self.assertEqual(result.metadata["published"], "2026-01-05")
 
+    def test_unreadable_frontmatter_is_reported_instead_of_doubled(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        block = (
+            "---\n"
+            'title: "Recorded Title"\n'
+            'source: "https://example.com/recorded"\n'
+            'published: "2024-05-01"\n'
+            'created: "2024-05-02"\n'
+            "---\n"
+        )
+        body = "\n# Recorded Title\n\nBody text.\n"
+        cases = {
+            "byte order mark": "\ufeff" + block + body,
+            "leading blank line": "\n" + block + body,
+            "whitespace-only line, then three spaces before the delimiter": " \t\n   " + block + body,
+            "space after opening delimiter": "--- \n" + block[4:] + body,
+            "space after closing delimiter": block[:-4] + "---  \n" + body,
+            "no closing delimiter": block[:-4] + body,
+            "unquoted colon in title": block.replace('"Recorded Title"', "Recorded: Title") + body,
+        }
+        schema = load_schema(REPO_ROOT / RAW_MARKDOWN_NORMALIZATION_REPORT_SCHEMA_PATH)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            path = vault / "recorded.md"
+            for name, text in cases.items():
+                with self.subTest(case=name):
+                    original = text.encode("utf-8")
+                    path.write_bytes(original)
+                    self.assertFalse(split_frontmatter(text)[0])
+
+                    report = build_report(vault, path, write=True, context=fixed_context())
+
+                    self.assertEqual(path.read_bytes(), original)
+                    self.assertEqual(validate_with_schema(report, schema), [])
+                    self.assertEqual(report["stats"]["changed_count"], 0)
+                    self.assertEqual(report["stats"]["manual_review_count"], 1)
+                    row = report["results"][0]
+                    self.assertFalse(row["changed"])
+                    self.assertEqual(row["post_sha256"], row["pre_sha256"])
+                    self.assertFalse(row["frontmatter_present_before"])
+                    self.assertEqual(row["metadata"], {})
+                    self.assertEqual(row["removed_noise_classes"], [])
+                    self.assertTrue(row["manual_review_required"])
+                    self.assertEqual(row["manual_review_reasons"][0], "unreadable_frontmatter")
+
+    def test_frontmatter_is_still_added_when_the_file_does_not_open_with_a_delimiter(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "sample.md"
+            path.write_text("# Sample\n\nFirst part.\n\n---\n\nSecond part.\n", encoding="utf-8")
+
+            result = apply_raw_markdown_normalization(vault, path)
+
+            self.assertTrue(result.changed)
+            self.assertNotIn("unreadable_frontmatter", result.manual_review_reasons)
+            present, metadata, written_body = split_frontmatter(path.read_text(encoding="utf-8"))
+            self.assertTrue(present)
+            self.assertEqual(metadata["title"], "Sample")
+            self.assertEqual(written_body, "\n# Sample\n\nFirst part.\n\n---\n\nSecond part.\n")
+
+    def test_indented_code_block_at_the_top_is_normalized_as_body(self) -> None:
+        code_block = "---\n{indent}title: shown as code\n{indent}---\n"
+        rest = "\n# Article about headers\n\nBody text.\n"
+        cases = {
+            "four spaces": "    " + code_block.format(indent="    ") + rest,
+            "tab": "\t" + code_block.format(indent="\t") + rest,
+            "blank line, then four spaces": "\n    " + code_block.format(indent="    ") + rest,
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temp_dir:
+                vault = Path(temp_dir)
+                path = vault / "sample.md"
+                path.write_text(text, encoding="utf-8")
+
+                result = apply_raw_markdown_normalization(vault, path)
+
+                self.assertTrue(result.changed)
+                self.assertNotIn("unreadable_frontmatter", result.manual_review_reasons)
+                present, metadata, written_body = split_frontmatter(path.read_text(encoding="utf-8"))
+                self.assertTrue(present)
+                self.assertEqual(metadata["title"], "Article about headers")
+                self.assertEqual(written_body.lstrip("\n"), text.lstrip("\n"))
+
+    def test_a_first_line_of_other_whitespace_is_text_not_a_blank_line(self) -> None:
+        # Only spaces and tabs make a blank line. Under a line that holds a
+        # no-break space, "---" is a heading underline, not a delimiter.
+        rest = "---\n\nBody text from https://example.com/article\n"
+        cases = {
+            "no-break space": "\u00a0\n" + rest,
+            "form feed": "\f\n" + rest,
+            "ideographic space after a blank line": "\n\u3000\n" + rest,
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temp_dir:
+                vault = Path(temp_dir)
+                path = vault / "sample.md"
+                path.write_text(text, encoding="utf-8")
+
+                result = apply_raw_markdown_normalization(vault, path)
+
+                self.assertTrue(result.changed)
+                self.assertNotIn("unreadable_frontmatter", result.manual_review_reasons)
+                present, metadata, written_body = split_frontmatter(path.read_text(encoding="utf-8"))
+                self.assertTrue(present)
+                self.assertEqual(metadata["source"], "https://example.com/article")
+                self.assertIn(rest, written_body)
+
+    def test_ambiguous_numeric_dates_are_kept_and_flagged(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        header = '---\ntitle: "Article"\nsource: "https://example.com/article"\n'
+        body = "---\n\n# Article\n\nBody.\n"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            path = vault / "article.md"
+            # The converter also reads a space before a one-digit day, so the
+            # last three spellings are day-or-month-first questions too.
+            for published, created in (
+                ("05/01/2024", "13/01/2024"),
+                ("2024-05-01", "5-1-2024"),
+                ("05/ 1/2024", "2024-05-02"),
+                ("2024-05-01", "5- 1-2024"),
+                ("05/\u00a01/2024", "2024-05-02"),
+            ):
+                with self.subTest(published=published, created=created):
+                    text = f"{header}published: {published}\ncreated: {created}\n{body}"
+                    path.write_text(text, encoding="utf-8")
+
+                    row = build_report(vault, path, write=True, context=fixed_context())["results"][0]
+
+                    self.assertEqual(path.read_text(encoding="utf-8"), text)
+                    self.assertFalse(row["changed"])
+                    self.assertEqual(row["metadata"]["published"], published)
+                    self.assertEqual(row["metadata"]["created"], created)
+                    self.assertTrue(row["manual_review_required"])
+                    self.assertIn("ambiguous_date", row["manual_review_reasons"])
+
+            for recorded, expected in (("05/13/2024", "2024-05-13"), ("05/05/2024", "2024-05-05")):
+                with self.subTest(recorded=recorded):
+                    path.write_text(f"{header}published: {recorded}\ncreated: unknown\n{body}", encoding="utf-8")
+
+                    row = build_report(vault, path, write=True, context=fixed_context())["results"][0]
+
+                    self.assertTrue(row["changed"])
+                    self.assertEqual(row["metadata"]["published"], expected)
+                    self.assertNotIn("ambiguous_date", row["manual_review_reasons"])
+                    self.assertEqual(split_frontmatter(path.read_text(encoding="utf-8"))[1]["published"], expected)
+
     def test_build_report_in_write_mode_writes_changes(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir)

@@ -27,6 +27,13 @@ from ops.scripts.registry.raw_capture_review_runtime import (
 RAW_NORMALIZATION_RECOVERY_PATH = Path("ops/operator/raw-normalization-recovery")
 
 FRONTMATTER_END = re.compile(r"^---(?:\n|\Z)", re.MULTILINE)
+# Blank lines may come first; a blank line holds only spaces and tabs, so a
+# line of other whitespace (a no-break space, say) is text and the "---" under
+# it is a heading underline. Four columns of indentation make the line an
+# indented code block, which is body text and not a frontmatter delimiter.
+FRONTMATTER_LIKE_START_RE = re.compile(r"\A\ufeff?(?:[ \t]*\n)* {0,3}---[ \t]*(?:\n|\Z)")
+# The numeric formats the date converter reads month-first.
+MONTH_FIRST_NUMERIC_DATE_FORMATS = ("%m/%d/%Y", "%m-%d-%Y")
 FRONTMATTER_FIELD_ORDER = [
     "title",
     "source",
@@ -421,6 +428,10 @@ def _humanize_filename(path: Path) -> str | None:
     return stem or None
 
 
+def _normalized_date_text(text: str) -> str:
+    return text.replace("\u00a0", " ").strip()
+
+
 def _parse_date_to_iso(value: str | None) -> str | None:
     text = _string_value(value)
     if text is None:
@@ -428,8 +439,8 @@ def _parse_date_to_iso(value: str | None) -> str | None:
     if text.lower() == "unknown":
         return "unknown"
 
-    normalized = text.replace("\u00a0", " ").strip()
-    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%m/%d/%Y", "%m-%d-%Y", "%B %d, %Y", "%b %d, %Y"):
+    normalized = _normalized_date_text(text)
+    for fmt in ("%Y-%m-%d", "%Y/%m/%d", *MONTH_FIRST_NUMERIC_DATE_FORMATS, "%B %d, %Y", "%b %d, %Y"):
         try:
             return dt.datetime.strptime(normalized, fmt).date().isoformat()
         except ValueError:
@@ -487,10 +498,32 @@ def _extract_source(document: RawMarkdownDocument) -> str | None:
     return None
 
 
+def _is_ambiguous_numeric_date(value: Any) -> bool:
+    """Whether the converter would read the value month-first while day-first gives another date.
+
+    The test uses the converter's own formats, so it covers every spelling the
+    converter accepts, such as a space before a one-digit day.
+    """
+    text = _string_value(value)
+    if text is None:
+        return False
+    normalized = _normalized_date_text(text)
+    for fmt in MONTH_FIRST_NUMERIC_DATE_FORMATS:
+        try:
+            parsed = dt.datetime.strptime(normalized, fmt)
+        except ValueError:
+            continue
+        return parsed.day <= 12 and parsed.day != parsed.month
+    return False
+
+
 def _existing_date(value: Any) -> dt.date | str | None:
     if isinstance(value, dt.date):
         return value
     text = _string_value(value)
+    if _is_ambiguous_numeric_date(text):
+        # Rewriting it as ISO would record one of the two readings as fact.
+        return text
     return _parse_date_to_iso(text) or text
 
 
@@ -760,8 +793,16 @@ def normalize_raw_markdown_file(vault: Path, path: Path) -> RawMarkdownNormaliza
     metadata = _build_normalized_metadata(document)
     cleaned_body, removed_noise_classes = _cleanup_body(document, metadata)
     quality = _quality_report(vault, document, cleaned_body, removed_noise_classes)
+    # The file opens like frontmatter, but no block could be read from it.
+    unreadable_frontmatter = not document.frontmatter_present and bool(
+        FRONTMATTER_LIKE_START_RE.match(_normalized_newlines(document.text))
+    )
 
     manual_review_reasons: list[str] = []
+    if unreadable_frontmatter:
+        manual_review_reasons.append("unreadable_frontmatter")
+    if any(_is_ambiguous_numeric_date(document.frontmatter.get(key)) for key in ("published", "created")):
+        manual_review_reasons.append("ambiguous_date")
     if REPLACEMENT_CHAR in cleaned_body:
         manual_review_reasons.append("replacement_char")
     if _string_value(metadata.get("source")) is None:
@@ -769,7 +810,11 @@ def normalize_raw_markdown_file(vault: Path, path: Path) -> RawMarkdownNormaliza
     manual_review_reasons.extend(quality.capture_review_reasons)
 
     normalized_text = document.text
-    if _metadata_changed(document, metadata):
+    if unreadable_frontmatter:
+        # A new header above a block that could not be read would leave two
+        # frontmatter blocks and push the recorded metadata into the body.
+        metadata, removed_noise_classes = {}, []
+    elif _metadata_changed(document, metadata):
         normalized_text = _compose_text(_render_frontmatter(metadata), cleaned_body)
     elif document.body.strip("\n") != cleaned_body.strip("\n"):
         original_header = _normalized_newlines(document.text).removesuffix(document.body).removesuffix("\n")
