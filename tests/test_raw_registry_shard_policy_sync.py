@@ -18,6 +18,7 @@ from ops.scripts.core.policy_runtime import (
     load_policy,
     write_local_corpus_policy,
 )
+from ops.scripts.core.registry_exceptions_runtime import RawRegistryInvalidEntryHeadingError
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
 from ops.scripts.registry.raw_registry_export import (
@@ -375,6 +376,109 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
                 )
                 checked = invoke_cli_main(export_main, [*args, *flags, "--check"])
                 self.assertEqual(checked.exit_code, 0)
+
+    def test_export_rejects_entry_heading_with_extra_text_instead_of_dropping_it(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            relative = "system/system-raw-registry/wiki/new-test-shard.md"
+            entry = (
+                "#### R-201: Synthetic title\n"
+                "- storage_path: `raw/new-test-entry.pdf`\n"
+                "- display_path: `raw/new-test-entry.pdf`\n"
+                "- title: *Synthetic entry*\n"
+                "- type: news-snapshot\n- corpus: wiki\n"
+                "- target_page: `source--new-test-entry`\n- status: registered-not-ingested"
+            )
+            shard = vault / relative
+            shard.parent.mkdir(parents=True, exist_ok=True)
+            shard.write_text(
+                _new_shard_page(relative).replace(
+                    "## Registered raw sources\n- none", f"## Registered raw sources\n{entry}",
+                ),
+                encoding="utf-8",
+            )
+            (vault / "raw/new-test-entry.pdf").write_bytes(b"synthetic entry")
+            write_policy(vault, DEFAULT_POLICY_PATH)
+
+            # Before this guard the export succeeded with R-100 only.
+            args = ["--vault", str(vault), "--out", "generated/registry/export.json"]
+            destination = vault / "generated/registry/export.json"
+            with self.assertRaises(RawRegistryInvalidEntryHeadingError) as ctx:
+                export_main(args)
+            self.assertEqual(ctx.exception.line, "#### R-201: Synthetic title")
+            self.assertFalse(destination.exists())
+            checked = invoke_cli_main(export_main, [*args, "--check"])
+            self.assertEqual(checked.exit_code, 1)
+            report = json.loads(checked.stdout)
+            self.assertEqual(report["check_status"], "candidate_unavailable")
+            self.assertIn("R-201: Synthetic title", report["reason"])
+
+    def test_unreadable_shard_with_entries_is_rejected_instead_of_skipped(self) -> None:
+        relative = "system/system-raw-registry/wiki/new-test-shard.md"
+        entry = (
+            "#### R-201\n"
+            "- storage_path: `raw/new-test-entry.pdf`\n"
+            "- display_path: `raw/new-test-entry.pdf`\n"
+            "- title: *Synthetic entry*\n"
+            "- type: news-snapshot\n- corpus: wiki\n"
+            "- target_page: `source--new-test-entry`\n- status: registered-not-ingested"
+        )
+        page = _new_shard_page(relative).replace(
+            "## Registered raw sources\n- none", f"## Registered raw sources\n{entry}",
+        )
+        without_markers = page.replace('special_role: "raw-registry-shard"\n', "").replace(
+            'page_type: "registry-shard"\n', "",
+        )
+        cases = {
+            "byte order mark": ("\ufeff" + page, "byte order mark"),
+            "leading blank line": ("\n" + page, "not a readable shard"),
+            "no shard markers": (without_markers, "not a readable shard"),
+        }
+        for label, (content, message) in cases.items():
+            with self.subTest(shard=label), tempfile.TemporaryDirectory() as temp_dir:
+                vault = Path(temp_dir)
+                seed_minimal_vault(vault)
+                overlay = write_policy(vault, DEFAULT_POLICY_PATH)
+                overlay_bytes = overlay.read_bytes()
+                shard = vault / relative
+                shard.parent.mkdir(parents=True, exist_ok=True)
+                shard.write_text(content, encoding="utf-8")
+                (vault / "raw/new-test-entry.pdf").write_bytes(b"synthetic entry")
+
+                # Before this guard the file was skipped: sync passed, export
+                # passed, and R-201 was missing from both without a diagnostic.
+                with self.assertRaisesRegex(ValueError, message) as ctx:
+                    build_report(vault, context=fixed_context())
+                self.assertIn(relative, str(ctx.exception))
+                with self.assertRaisesRegex(ValueError, message):
+                    write_policy(vault, DEFAULT_POLICY_PATH)
+                self.assertEqual(overlay.read_bytes(), overlay_bytes)
+
+                args = ["--vault", str(vault), "--out", "generated/registry/export.json"]
+                destination = vault / "generated/registry/export.json"
+                with self.assertRaisesRegex(ValueError, message):
+                    export_main(args)
+                self.assertFalse(destination.exists())
+                checked = invoke_cli_main(export_main, [*args, "--check"])
+                self.assertEqual(checked.exit_code, 1)
+                report = json.loads(checked.stdout)
+                self.assertEqual(report["check_status"], "candidate_unavailable")
+                self.assertIn(relative, report["reason"])
+
+    def test_notes_without_entries_under_the_shard_root_are_still_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            write_policy(vault, DEFAULT_POLICY_PATH)
+            note = vault / "system/system-raw-registry/wiki/working-note.md"
+            note.parent.mkdir(parents=True, exist_ok=True)
+            note.write_text("# working note\n\n#### Not a registry ID\n- plain text\n", encoding="utf-8")
+
+            report = build_report(vault, context=fixed_context())
+
+        self.assertEqual(report["status"], "pass")
+        self.assertEqual(report["summary"]["drift_count"], 0)
 
     def test_export_retirement_requires_exact_ids_and_prior_digest(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

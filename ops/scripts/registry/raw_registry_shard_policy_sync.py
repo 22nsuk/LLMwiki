@@ -28,6 +28,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         write_local_corpus_policy,
     )
     from ops.scripts.core.runtime_context import RuntimeContext
+    from ops.scripts.registry.raw_registry_runtime import ENTRY_ID_RE
 else:
     from ops.scripts.core.artifact_freshness_runtime import (
         build_canonical_report_envelope,
@@ -46,6 +47,7 @@ else:
         write_local_corpus_policy,
     )
     from ops.scripts.core.runtime_context import RuntimeContext
+    from ops.scripts.registry.raw_registry_runtime import ENTRY_ID_RE
 
 
 DEFAULT_POLICY = "ops/policies/wiki-maintainer-policy.yaml"
@@ -85,6 +87,18 @@ def _entry_corpus_for_shard(path: str) -> str:
     return ""
 
 
+def _require_no_registry_entries(vault: Path, path: Path, text: str) -> None:
+    # Skipping a file that holds entries would leave its registrations out of
+    # the policy and the export without any diagnostic.
+    if not any(ENTRY_ID_RE.match(line.strip()) for line in text.splitlines()):
+        return
+    hint = " (the file starts with a UTF-8 byte order mark)" if text.startswith("\ufeff") else ""
+    raise ValueError(
+        "file under the raw registry shard root holds registry entries but is not a readable shard: "
+        f"{path.relative_to(vault).as_posix()}{hint}; restore the shard frontmatter"
+    )
+
+
 def discover_raw_registry_shards(vault: Path) -> list[dict[str, Any]]:
     shard_root = vault / RAW_REGISTRY_SHARD_ROOT
     if not shard_root.exists():
@@ -95,6 +109,7 @@ def discover_raw_registry_shards(vault: Path) -> list[dict[str, Any]]:
         text = path.read_text(encoding="utf-8")
         frontmatter = parse_frontmatter(text)
         if not isinstance(frontmatter, dict):
+            _require_no_registry_entries(vault, path, text)
             continue
         if frontmatter.get("special_role") != "raw-registry-shard":
             if frontmatter.get("page_type") == "registry-shard":
@@ -102,6 +117,7 @@ def discover_raw_registry_shards(vault: Path) -> list[dict[str, Any]]:
                     "raw registry shard has invalid special_role: "
                     f"{path.relative_to(vault).as_posix()}; restore the shard frontmatter"
                 )
+            _require_no_registry_entries(vault, path, text)
             continue
         relative_path = report_path(vault, path)
         discovered.append(

@@ -32,6 +32,24 @@ class RawRegistryPageReadError(RawRegistryParseError):
         return detail
 
 
+class RawRegistryInvalidEntryHeadingError(RawRegistryParseError):
+    diagnostic_type = "raw_registry_invalid_entry_heading"
+
+    def __init__(self, path: Path, *, line_number: int, line: str) -> None:
+        self.path = path.as_posix()
+        self.line_number = line_number
+        self.line = line
+        super().__init__(
+            f"invalid raw registry entry heading at {self.path}:{line_number}: {line}; "
+            "a #### heading on a registry page must be exactly one registry ID"
+        )
+
+    def diagnostic_detail(self) -> dict:
+        detail = super().diagnostic_detail()
+        detail.update({"path": self.path, "line_number": self.line_number, "line": self.line})
+        return detail
+
+
 class RawRegistryEntryParseError(RawRegistryParseError):
     def __init__(self, registry_id: str, message: str) -> None:
         self.registry_id = registry_id

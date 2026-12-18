@@ -13,6 +13,7 @@ from ops.scripts.core.registry_exceptions_runtime import (
     RawRegistryExportReadError,
     RawRegistryExportShapeError,
     RawRegistryInvalidContinuationLineError,
+    RawRegistryInvalidEntryHeadingError,
     RawRegistryInvalidFieldLineError,
     RawRegistryInvalidPathAliasesError,
     RawRegistryLegacyCompactEntryError,
@@ -25,6 +26,7 @@ from ops.scripts.core.registry_exceptions_runtime import (
 from ops.scripts.core.yaml_runtime import parse_simple_yaml
 
 ENTRY_ID_RE = re.compile(r"^####\s+([A-Z]-\d+(?:-[A-Z]-\d+)?)\s*$")
+ENTRY_HEADING_LEVEL_RE = re.compile(r"^####(?!#)")
 FIELD_LINE_RE = re.compile(r"^- ([^:]+):\s*(.*)$")
 SUMMARY_COUNT_RE = re.compile(r"^- ([^:]+):\s*`?(\d+)`?\s*$")
 PATH_ALIAS_RESOLUTION_MODE = (
@@ -643,6 +645,14 @@ def parse_raw_registry_page(page_path: Path) -> list[dict]:
             continue
 
         if current_registry_id is None:
+            if ENTRY_HEADING_LEVEL_RE.match(line.strip()):
+                # Skipping this line would also skip the fields under it and
+                # drop the registration without a diagnostic.
+                raise RawRegistryInvalidEntryHeadingError(
+                    page_path,
+                    line_number=line_number,
+                    line=line.strip(),
+                )
             continue
 
         if not line.strip():

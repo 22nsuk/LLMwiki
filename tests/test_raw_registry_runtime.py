@@ -9,6 +9,7 @@ from ops.scripts.core.path_portability_runtime import infozip_c_locale_escape_pa
 from ops.scripts.core.policy_runtime import load_policy
 from ops.scripts.core.registry_exceptions_runtime import (
     RawRegistryInvalidContinuationLineError,
+    RawRegistryInvalidEntryHeadingError,
     RawRegistryLegacyCompactEntryError,
 )
 from ops.scripts.registry.raw_registry_runtime import (
@@ -47,6 +48,57 @@ class RawRegistryRuntimeTest(unittest.TestCase):
                 parse_raw_registry_page(page)
 
             self.assertEqual(ctx.exception.registry_id, "R-200")
+
+    def test_entry_heading_with_extra_text_is_rejected_instead_of_dropped(self) -> None:
+        fields = (
+            "- storage_path: `raw/a.pdf`\n"
+            "- display_path: `raw/a.pdf`\n"
+            "- status: registered-not-ingested\n"
+        )
+        headings = {
+            "title suffix": "#### R-200: Synthetic title",
+            "lowercase id": "#### r-200",
+            "missing space": "####R-200",
+            "closing hashes": "#### R-200 ####",
+        }
+        for label, heading in headings.items():
+            with self.subTest(heading=label), tempfile.TemporaryDirectory() as temp_dir:
+                page = Path(temp_dir) / "registry.md"
+                page.write_text(
+                    f"# registry\n\n## Registered raw sources\n{heading}\n{fields}\n#### R-201\n{fields}",
+                    encoding="utf-8",
+                )
+
+                with self.assertRaises(RawRegistryInvalidEntryHeadingError) as ctx:
+                    parse_raw_registry_page(page)
+
+                self.assertEqual(ctx.exception.line_number, 4)
+                self.assertEqual(ctx.exception.line, heading)
+                detail = ctx.exception.diagnostic_detail()
+                self.assertEqual(detail["diagnostic_type"], "raw_registry_invalid_entry_heading")
+                self.assertEqual(detail["line_number"], 4)
+                self.assertEqual(detail["line"], heading)
+
+    def test_other_heading_levels_and_field_text_are_not_entry_headings(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            page = Path(temp_dir) / "registry.md"
+            page.write_text(
+                "# registry\n\n"
+                "## Registered raw sources\n"
+                "### Family group\n"
+                "##### Deeper note heading\n"
+                "#### R-200\n"
+                "- storage_path: `raw/a.pdf`\n"
+                "- title: |\n"
+                "  #### Quoted heading inside a field\n"
+                "- status: registered-not-ingested\n",
+                encoding="utf-8",
+            )
+
+            entries = parse_raw_registry_page(page)
+
+        self.assertEqual([entry["registry_id"] for entry in entries], ["R-200"])
+        self.assertEqual(entries[0]["title"], "#### Quoted heading inside a field\n")
 
     def test_path_aliases_and_content_sha256_are_normalized(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
