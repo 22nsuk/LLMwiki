@@ -75,7 +75,41 @@ class FilesystemRuntimeTests(unittest.TestCase):
                 create_text_exclusive(dangling, "replacement\n")
             self.assertFalse((root / "missing-target.md").exists())
 
-    def test_create_text_exclusive_removes_its_partial_file_when_the_write_fails(self) -> None:
+    def test_create_text_exclusive_leaves_nothing_when_the_text_cannot_be_saved(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            new_page = root / "new.md"
+
+            # A lone surrogate cannot be encoded as UTF-8. Writing in place
+            # left an empty new.md here, which later blocked the corrected save.
+            with self.assertRaises(UnicodeEncodeError):
+                create_text_exclusive(new_page, "text \ud800")
+
+            self.assertEqual(list(root.iterdir()), [])
+            self.assertEqual(create_text_exclusive(new_page, "corrected text\n"), new_page)
+            self.assertEqual(new_page.read_text(encoding="utf-8"), "corrected text\n")
+            self.assertEqual(list(root.iterdir()), [new_page])
+
+    def test_create_text_exclusive_without_hard_links_still_never_replaces(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            mock.patch(
+                "ops.scripts.core.filesystem_runtime.os.link",
+                side_effect=PermissionError("hard links are not permitted"),
+            ),
+        ):
+            root = Path(temp_dir)
+            new_page = root / "new.md"
+
+            self.assertEqual(create_text_exclusive(new_page, "new text\n"), new_page)
+            self.assertEqual(new_page.read_text(encoding="utf-8"), "new text\n")
+
+            with self.assertRaises(FileExistsError):
+                create_text_exclusive(new_page, "replacement\n")
+            self.assertEqual(new_page.read_text(encoding="utf-8"), "new text\n")
+            self.assertEqual(list(root.iterdir()), [new_page])
+
+    def test_create_text_exclusive_without_hard_links_removes_its_partial_file(self) -> None:
         class FailingHandle:
             def __init__(self, handle: Any) -> None:
                 self.handle = handle
@@ -86,24 +120,30 @@ class FilesystemRuntimeTests(unittest.TestCase):
             def __exit__(self, *_exc: object) -> None:
                 self.handle.close()
 
-            def write(self, _text: str) -> int:
+            def write(self, _data: bytes) -> int:
                 raise OSError("no space left on device")
 
         real_open = Path.open
 
-        def failing_open(path: Path, *args: Any, **kwargs: Any) -> FailingHandle:
-            return FailingHandle(real_open(path, *args, **kwargs))
+        def failing_exclusive_open(path: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+            handle = real_open(path, mode, *args, **kwargs)
+            return FailingHandle(handle) if "x" in mode else handle
 
         with tempfile.TemporaryDirectory() as temp_dir:
-            new_page = Path(temp_dir) / "new.md"
+            root = Path(temp_dir)
+            new_page = root / "new.md"
 
             with (
-                mock.patch.object(Path, "open", failing_open),
+                mock.patch(
+                    "ops.scripts.core.filesystem_runtime.os.link",
+                    side_effect=PermissionError("hard links are not permitted"),
+                ),
+                mock.patch.object(Path, "open", failing_exclusive_open),
                 self.assertRaisesRegex(FilesystemTransactionError, "no space left"),
             ):
                 create_text_exclusive(new_page, "new text\n")
 
-            self.assertFalse(new_page.exists())
+            self.assertEqual(list(root.iterdir()), [])
 
     def test_atomic_multi_write_rejects_duplicate_alias_targets_without_mutating_files(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

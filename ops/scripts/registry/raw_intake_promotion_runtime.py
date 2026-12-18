@@ -77,10 +77,13 @@ def write_family_pages(
     rendered, declared_refresh_targets = _render_pages(payload, vault=vault)
     vault_root = vault.resolve()
 
+    def shown(destination: Path) -> str:
+        return destination.relative_to(vault_root).as_posix()
+
     # Resolve every save path once. The checks and the writes below share it,
     # so they cannot disagree about which file a page lands on.
     pages: dict[Path, tuple[str, bool]] = {}
-    names: dict[Path, list[str]] = {}
+    names: dict[str, list[str]] = {}
     for relative_path, text in rendered.items():
         destination = resolve_repo_artifact_path(
             vault_root,
@@ -89,17 +92,18 @@ def write_family_pages(
         )
         may_replace = overwrite_existing or relative_path in declared_refresh_targets
         pages[destination] = (text, may_replace)
-        names.setdefault(destination, []).append(relative_path)
+        # Letter case is folded on every platform: a case-insensitive
+        # filesystem keeps names that differ only in case as one file, and a
+        # later page of this render would replace an earlier one there.
+        names.setdefault(shown(destination).casefold(), []).append(relative_path)
 
-    def shown(destination: Path) -> str:
-        return destination.relative_to(vault_root).as_posix()
-
-    shared = {shown(destination): group for destination, group in names.items() if len(group) > 1}
+    shared = sorted(group for group in names.values() if len(group) > 1)
     if shared:
         raise ValueError(
             "render would write more than one page to the same path: "
-            f"{dict(sorted(shared.items()))}; give each page a stem of its own "
-            "(stems that differ only in Unicode normalization form name one file)"
+            f"{shared}; give each page a stem of its own (stems that differ only in "
+            "Unicode normalization form name one file, and so do stems that differ "
+            "only in letter case on a case-insensitive filesystem)"
         )
     existing = sorted(
         shown(destination)

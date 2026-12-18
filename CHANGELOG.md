@@ -10,8 +10,10 @@
 - Raw intake promotion rejects page stems that contain path separators, and
   `render` refuses to replace an existing wiki page unless a refresh declares it
   as `target_stem` or `--overwrite-existing` is passed. The check uses the path
-  the page is saved to, two pages that resolve to one path are rejected, and a
-  new page is created without replacing a file that appears after the check.
+  the page is saved to, and two pages that resolve to one path, or to paths
+  that differ only in letter case, are rejected on every filesystem. A new page
+  is staged and then published in one step: a file that appears after the check
+  is not replaced, and a save that fails leaves no file behind.
 
 ## 2026-10 — Git-based distribution
 

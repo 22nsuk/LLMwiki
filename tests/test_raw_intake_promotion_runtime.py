@@ -875,6 +875,28 @@ takeaway
             self.assertIn(f"wiki/{family['synthesis']['stem']}.md", str(ctx.exception))
             self.assertEqual(vault_file_bytes(vault), before)
 
+    def test_render_cli_rejects_pages_whose_paths_differ_only_in_letter_case(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            family = sample_family()
+            refresh = sample_refresh()
+            family["synthesis"]["stem"] = "synthesis--Orchard-twin-2026-04-22"
+            refresh["synthesis"]["stem"] = "synthesis--orchard-twin-2026-04-22"
+            refresh["target_stem"] = refresh["synthesis"]["stem"]
+            manifest = seed_render_vault(vault, {"families": [family], "refreshes": [refresh]})
+            before = vault_file_bytes(vault)
+
+            # A case-insensitive filesystem keeps both names as one file, so
+            # the refresh would replace the family page written a moment
+            # earlier. The plan is refused on every filesystem.
+            with self.assertRaisesRegex(ValueError, "more than one page to the same path") as ctx:
+                promotion_main(["render", "--manifest", str(manifest), "--vault", str(vault)])
+
+            self.assertIn(f"wiki/{family['synthesis']['stem']}.md", str(ctx.exception))
+            self.assertIn(f"wiki/{refresh['synthesis']['stem']}.md", str(ctx.exception))
+            self.assertIn("letter case", str(ctx.exception))
+            self.assertEqual(vault_file_bytes(vault), before)
+
     def test_render_cli_does_not_replace_a_page_created_after_the_pre_write_check(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir)
