@@ -113,30 +113,25 @@ def atomic_write_text(path: Path, text: str) -> Path:
     return path
 
 
-def _copy_to_new_path(source: Path, destination: Path) -> None:
-    data = source.read_bytes()
-    handle = destination.open("xb")
-    try:
-        with handle:
-            handle.write(data)
-    except OSError:
-        # The partial file is this call's own; nothing existed here before.
-        with suppress(OSError):
-            destination.unlink()
-        raise
-
-
 def _publish_new_path(staged_path: Path, destination: Path) -> None:
     """Give a staged file its final name; FileExistsError when the name is taken."""
     try:
         # A hard link is created in one step and never replaces an existing name.
         os.link(staged_path, destination)
+        return
     except FileExistsError:
         raise
     except OSError:
-        # This filesystem has no hard links; an exclusive create does not
+        # This filesystem has no hard links. An exclusive create does not
         # replace a file either, and the staged bytes are already complete.
-        _copy_to_new_path(staged_path, destination)
+        handle = destination.open("xb")
+    try:
+        with handle:
+            handle.write(staged_path.read_bytes())
+    except OSError:
+        # The partial file is this call's own; nothing existed here before.
+        destination.unlink(missing_ok=True)
+        raise
 
 
 def create_text_exclusive(path: Path, text: str) -> Path:
@@ -145,14 +140,12 @@ def create_text_exclusive(path: Path, text: str) -> Path:
     The text is staged beside ``path`` and then published under the final name
     in a step that fails with FileExistsError when ``path`` exists. A write
     that fails leaves nothing at ``path``, and a file that appears after the
-    caller's own check is left as it is.
+    caller's own check is left as it is. FileExistsError is also what a file
+    standing where the parent directory should be raises.
     """
+    staged_path: Path | None = None
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
         staged_path = _stage_atomic_text(path, text)
-    except OSError as exc:
-        raise FilesystemTransactionError(str(exc)) from exc
-    try:
         _publish_new_path(staged_path, path)
     except FileExistsError:
         raise
