@@ -90,60 +90,46 @@ class FilesystemRuntimeTests(unittest.TestCase):
             self.assertEqual(new_page.read_text(encoding="utf-8"), "corrected text\n")
             self.assertEqual(list(root.iterdir()), [new_page])
 
-    def test_create_text_exclusive_without_hard_links_still_never_replaces(self) -> None:
-        with (
-            tempfile.TemporaryDirectory() as temp_dir,
-            mock.patch(
-                "ops.scripts.core.filesystem_runtime.os.link",
-                side_effect=PermissionError("hard links are not permitted"),
-            ),
-        ):
-            root = Path(temp_dir)
-            new_page = root / "new.md"
-
-            self.assertEqual(create_text_exclusive(new_page, "new text\n"), new_page)
-            self.assertEqual(new_page.read_text(encoding="utf-8"), "new text\n")
-
-            with self.assertRaises(FileExistsError):
-                create_text_exclusive(new_page, "replacement\n")
-            self.assertEqual(new_page.read_text(encoding="utf-8"), "new text\n")
-            self.assertEqual(list(root.iterdir()), [new_page])
-
-    def test_create_text_exclusive_without_hard_links_removes_its_partial_file(self) -> None:
-        class FailingHandle:
-            def __init__(self, handle: Any) -> None:
-                self.handle = handle
-
-            def __enter__(self) -> FailingHandle:
-                return self
-
-            def __exit__(self, *_exc: object) -> None:
-                self.handle.close()
-
-            def write(self, _data: bytes) -> int:
-                raise OSError("no space left on device")
-
-        real_open = Path.open
-
-        def failing_exclusive_open(path: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
-            handle = real_open(path, mode, *args, **kwargs)
-            return FailingHandle(handle) if "x" in mode else handle
-
+    def test_create_text_exclusive_without_hard_links_writes_nothing_to_the_final_name(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             new_page = root / "new.md"
 
+            # Writing into the final name instead would need a cleanup after a
+            # failed write, and a cleanup by name can remove a file that
+            # another writer put there in the meantime.
             with (
                 mock.patch(
                     "ops.scripts.core.filesystem_runtime.os.link",
                     side_effect=PermissionError("hard links are not permitted"),
                 ),
-                mock.patch.object(Path, "open", failing_exclusive_open),
-                self.assertRaisesRegex(FilesystemTransactionError, "no space left"),
+                self.assertRaisesRegex(FilesystemTransactionError, "new.md was not written.*hard link failed"),
             ):
                 create_text_exclusive(new_page, "new text\n")
 
             self.assertEqual(list(root.iterdir()), [])
+
+    def test_create_text_exclusive_leaves_a_page_another_writer_published_meanwhile(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            new_page = root / "new.md"
+            other_writer_text = "the other writer's page\n"
+
+            def other_writer_then_no_hard_link(_staged: Any, _destination: Any) -> None:
+                new_page.write_text(other_writer_text, encoding="utf-8")
+                raise PermissionError("hard links are not permitted")
+
+            with (
+                mock.patch(
+                    "ops.scripts.core.filesystem_runtime.os.link",
+                    side_effect=other_writer_then_no_hard_link,
+                ),
+                self.assertRaises(FilesystemTransactionError),
+            ):
+                create_text_exclusive(new_page, "new text\n")
+
+            self.assertEqual(new_page.read_text(encoding="utf-8"), other_writer_text)
+            self.assertEqual(list(root.iterdir()), [new_page])
 
     def test_atomic_multi_write_rejects_duplicate_alias_targets_without_mutating_files(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

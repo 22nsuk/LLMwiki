@@ -7,7 +7,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ops.scripts.core.filesystem_runtime import create_text_exclusive
+from ops.scripts.core.filesystem_runtime import (
+    FilesystemTransactionError,
+    create_text_exclusive,
+)
 from ops.scripts.core.schema_constants_runtime import (
     RAW_INTAKE_PROMOTION_PROFILE_BUNDLE_SCHEMA_PATH,
     RAW_INTAKE_PROMOTION_REPORT_SCHEMA_PATH,
@@ -928,6 +931,31 @@ takeaway
             self.assertIn(f"already written: ['{synthesis_path}']", str(ctx.exception))
             self.assertEqual((vault / concept_path).read_text(encoding="utf-8"), other_render_text)
             self.assertIn("## Analysis", (vault / synthesis_path).read_text(encoding="utf-8"))
+
+    def test_render_cli_writes_no_new_page_where_it_cannot_publish_without_replacing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            family = sample_family()
+            manifest = seed_render_vault(vault, {"families": [family], "refreshes": []})
+            concept_path = f"wiki/{family['concept']['stem']}.md"
+            synthesis_path = f"wiki/{family['synthesis']['stem']}.md"
+            before = vault_file_bytes(vault)
+            args = ["render", "--manifest", str(manifest), "--vault", str(vault)]
+
+            with mock.patch(
+                "ops.scripts.core.filesystem_runtime.os.link",
+                side_effect=PermissionError("hard links are not permitted"),
+            ):
+                with self.assertRaisesRegex(FilesystemTransactionError, "was not written.*hard link failed"):
+                    promotion_main(args)
+
+                self.assertEqual(vault_file_bytes(vault), before)
+
+                # Replacing is what the flag states, and a replace needs no hard link.
+                result = invoke_cli_main(promotion_main, [*args, "--overwrite-existing"])
+
+            self.assertEqual(result.exit_code, 0)
+            self.assertEqual(json.loads(result.stdout)["written_files"], sorted([concept_path, synthesis_path]))
 
 
 if __name__ == "__main__":

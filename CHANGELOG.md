@@ -12,8 +12,10 @@
   as `target_stem` or `--overwrite-existing` is passed. The check uses the path
   the page is saved to, and two pages that resolve to one path, or to paths
   that differ only in letter case, are rejected on every filesystem. A new page
-  is staged and then published in one step: a file that appears after the check
-  is not replaced, and a save that fails leaves no file behind.
+  is staged and then published in one step, a hard link: a file that appears
+  after the check is not replaced, and a save that fails leaves no file behind.
+  On a filesystem without hard links `render` writes no new page and says so;
+  `--overwrite-existing` still writes there, by replacing.
 
 ## 2026-10 — Git-based distribution
 
