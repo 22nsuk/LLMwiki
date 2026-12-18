@@ -28,12 +28,18 @@ __all__ = [
 ]
 
 
-def render_family_pages(payload: dict, *, vault: Path | None = None) -> dict[str, str]:
+def render_family_pages(
+    payload: dict,
+    *,
+    vault: Path | None = None,
+    overwrite_existing: bool = False,
+) -> dict[str, str]:
     report = validate_profile_bundle_data(payload, vault=vault)
     if report["status"] == "fail":
         raise ValueError(f"profile bundle validation failed: {report['errors']}")
 
     rendered: dict[str, str] = {}
+    declared_refresh_targets: set[str] = set()
     for family in payload.get("families", []):
         assert isinstance(family, dict)
         synthesis = family["synthesis"]
@@ -43,7 +49,24 @@ def render_family_pages(payload: dict, *, vault: Path | None = None) -> dict[str
     for refresh in payload.get("refreshes", []):
         assert isinstance(refresh, dict)
         synthesis = refresh["synthesis"]
-        rendered[f"wiki/{synthesis['stem']}.md"] = render_refresh_synthesis_page(refresh)
+        relative_path = f"wiki/{synthesis['stem']}.md"
+        rendered[relative_path] = render_refresh_synthesis_page(refresh)
+        if synthesis["stem"] == refresh["target_stem"]:
+            declared_refresh_targets.add(relative_path)
+
+    if vault is not None and not overwrite_existing:
+        # A refresh may replace the page it names as target_stem. Every other
+        # rendered page is new, so an existing file there is not ours to replace.
+        existing = sorted(
+            relative_path
+            for relative_path in rendered
+            if relative_path not in declared_refresh_targets and (vault / relative_path).exists()
+        )
+        if existing:
+            raise ValueError(
+                "render would overwrite existing pages that no refresh declares as target_stem: "
+                f"{existing}; review them, then rerun render with --overwrite-existing to replace them"
+            )
     return rendered
 
 

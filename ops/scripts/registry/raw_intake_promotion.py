@@ -32,7 +32,7 @@ else:
     )
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -52,8 +52,13 @@ def main() -> None:
     render_parser.add_argument("--manifest", required=True)
     render_parser.add_argument("--vault", default=".")
     render_parser.add_argument("--out")
+    render_parser.add_argument(
+        "--overwrite-existing",
+        action="store_true",
+        help="Replace existing wiki pages that no refresh declares as its target_stem.",
+    )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.command == "scaffold":
         manifest = scaffold_profile_bundle(
@@ -82,7 +87,11 @@ def main() -> None:
     manifest_path = Path(args.manifest)
     payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     vault = Path(args.vault).resolve()
-    rendered = render_family_pages(payload, vault=vault)
+    rendered = render_family_pages(
+        payload,
+        vault=vault,
+        overwrite_existing=args.overwrite_existing,
+    )
     for relative_path, text in rendered.items():
         destination = resolve_repo_artifact_path(vault, relative_path, default_relative_path=relative_path)
         write_output_text(destination, text)
