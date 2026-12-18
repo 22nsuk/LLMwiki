@@ -319,9 +319,13 @@ historical `ok` alone did not imply the configured length threshold was met.
 be read from it: a byte order mark or blank line before the opening `---`,
 whitespace after a delimiter, a missing closing delimiter, or invalid YAML. The
 report row then carries empty `metadata`; repair the header by hand before
-normalizing. A numeric `published` or `created` value whose day-first and
-month-first readings differ, such as `05/01/2024`, is kept as recorded and
-reported as `ambiguous_date`.
+normalizing. An opening `---` indented by four or more spaces or a tab is an
+indented code block, not a header, so that file is normalized as body text.
+Duplicate or colliding YAML keys are the exception to the per-file report: the
+command stops with an error before it writes any source file or the report,
+in report-only mode as well, so fix the keys and rerun. A numeric `published`
+or `created` value whose day-first and month-first readings differ, such as
+`05/01/2024`, is kept as recorded and reported as `ambiguous_date`.
 
 Markdown capture review runs through the existing normalization report, wiki
 lint and intake source-quality report. `raw_markdown_normalize` adds

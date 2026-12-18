@@ -869,6 +869,7 @@ bad � text
         cases = {
             "byte order mark": "\ufeff" + block + body,
             "leading blank line": "\n" + block + body,
+            "whitespace-only line, then three spaces before the delimiter": " \t\n   " + block + body,
             "space after opening delimiter": "--- \n" + block[4:] + body,
             "space after closing delimiter": block[:-4] + "---  \n" + body,
             "no closing delimiter": block[:-4] + body,
@@ -914,6 +915,29 @@ bad � text
             self.assertTrue(present)
             self.assertEqual(metadata["title"], "Sample")
             self.assertEqual(written_body, "\n# Sample\n\nFirst part.\n\n---\n\nSecond part.\n")
+
+    def test_indented_code_block_at_the_top_is_normalized_as_body(self) -> None:
+        code_block = "---\n{indent}title: shown as code\n{indent}---\n"
+        rest = "\n# Article about headers\n\nBody text.\n"
+        cases = {
+            "four spaces": "    " + code_block.format(indent="    ") + rest,
+            "tab": "\t" + code_block.format(indent="\t") + rest,
+            "blank line, then four spaces": "\n    " + code_block.format(indent="    ") + rest,
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temp_dir:
+                vault = Path(temp_dir)
+                path = vault / "sample.md"
+                path.write_text(text, encoding="utf-8")
+
+                result = apply_raw_markdown_normalization(vault, path)
+
+                self.assertTrue(result.changed)
+                self.assertNotIn("unreadable_frontmatter", result.manual_review_reasons)
+                present, metadata, written_body = split_frontmatter(path.read_text(encoding="utf-8"))
+                self.assertTrue(present)
+                self.assertEqual(metadata["title"], "Article about headers")
+                self.assertEqual(written_body.lstrip("\n"), text.lstrip("\n"))
 
     def test_ambiguous_numeric_dates_are_kept_and_flagged(self) -> None:
         from tests.minimal_vault_runtime import seed_minimal_vault

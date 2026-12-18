@@ -27,7 +27,9 @@ from ops.scripts.registry.raw_capture_review_runtime import (
 RAW_NORMALIZATION_RECOVERY_PATH = Path("ops/operator/raw-normalization-recovery")
 
 FRONTMATTER_END = re.compile(r"^---(?:\n|\Z)", re.MULTILINE)
-FRONTMATTER_LIKE_START_RE = re.compile(r"\A\ufeff?\s*---[ \t]*(?:\n|\Z)")
+# Blank lines may come first. Four columns of indentation make the line an
+# indented code block, which is body text and not a frontmatter delimiter.
+FRONTMATTER_LIKE_START_RE = re.compile(r"\A\ufeff?(?:[^\S\n]*\n)* {0,3}---[ \t]*(?:\n|\Z)")
 NUMERIC_DAY_MONTH_DATE_RE = re.compile(r"^(\d{1,2})([/-])(\d{1,2})\2\d{4}$")
 FRONTMATTER_FIELD_ORDER = [
     "title",
