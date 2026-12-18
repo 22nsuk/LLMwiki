@@ -314,6 +314,15 @@ The report shape is unchanged. Older reports remain readable, but regenerate
 them before using the new paragraph-selection and short-text diagnostics;
 historical `ok` alone did not imply the configured length threshold was met.
 
+`raw_markdown_normalize` leaves a file unchanged and reports
+`unreadable_frontmatter` when the file opens like frontmatter but no block can
+be read from it: a byte order mark or blank line before the opening `---`,
+whitespace after a delimiter, a missing closing delimiter, or invalid YAML. The
+report row then carries empty `metadata`; repair the header by hand before
+normalizing. A numeric `published` or `created` value whose day-first and
+month-first readings differ, such as `05/01/2024`, is kept as recorded and
+reported as `ambiguous_date`.
+
 Markdown capture review runs through the existing normalization report, wiki
 lint and intake source-quality report. `raw_markdown_normalize` adds
 `raw_capture_*` codes to `manual_review_reasons`; `make lint` lists them as
