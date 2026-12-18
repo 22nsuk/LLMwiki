@@ -5,6 +5,10 @@
 - Raw Markdown normalization preserves article text around cookie notices, YAML
   value types and leading code indentation. Intake reports fingerprint the exact
   matrix bytes they evaluated.
+- Raw Markdown normalization leaves a file unchanged and reports
+  `unreadable_frontmatter` when its frontmatter block cannot be read, instead of
+  adding a second block above it. A day/month-ambiguous numeric `published` or
+  `created` value is kept as recorded and reported as `ambiguous_date`.
 - Goal session selection honors later changes to promotion history. Pytest
   collection and evidence reuse share the selected launcher and its runtime options.
 - Raw intake promotion rejects page stems that contain path separators, and
