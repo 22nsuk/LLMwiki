@@ -5,6 +5,8 @@ import json
 import re
 from pathlib import Path
 
+import yaml
+
 from ops.scripts.core.path_portability_runtime import infozip_c_locale_escape_path
 from ops.scripts.core.path_runtime import normalize_repo_path_text
 from ops.scripts.core.registry_exceptions_runtime import (
@@ -608,11 +610,32 @@ def load_registry_source_trace_resolution_map(vault: Path, registry_contract: di
     return load_registry_source_trace_resolution_state(vault, registry_contract)["resolution_map"]
 
 
+def frontmatter_line_count(lines: list[str]) -> int:
+    """Count the leading lines that form a readable frontmatter mapping.
+
+    Returns 0 when the page does not open with one, so a page whose header is
+    missing or damaged is still checked from its first line.
+    """
+    if not lines or lines[0].strip() != "---":
+        return 0
+    for index in range(1, len(lines)):
+        if lines[index].strip() != "---":
+            continue
+        try:
+            parse_simple_yaml("\n".join(lines[1:index]))
+        except (ValueError, yaml.YAMLError):
+            return 0
+        return index + 1
+    return 0
+
+
 def parse_raw_registry_page(page_path: Path) -> list[dict]:
     try:
         lines = page_path.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError) as exc:
         raise RawRegistryPageReadError(page_path, operation="read", reason=str(exc)) from exc
+    # A "####" line inside the frontmatter is a YAML comment, not a heading.
+    frontmatter_lines = frontmatter_line_count(lines)
     entries: list[dict] = []
     current_registry_id: str | None = None
     current_entry_lines: list[str] = []
@@ -645,7 +668,7 @@ def parse_raw_registry_page(page_path: Path) -> list[dict]:
             continue
 
         if current_registry_id is None:
-            if ENTRY_HEADING_LEVEL_RE.match(line.strip()):
+            if line_number > frontmatter_lines and ENTRY_HEADING_LEVEL_RE.match(line.strip()):
                 # Skipping this line would also skip the fields under it and
                 # drop the registration without a diagnostic.
                 raise RawRegistryInvalidEntryHeadingError(

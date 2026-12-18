@@ -79,6 +79,54 @@ class RawRegistryRuntimeTest(unittest.TestCase):
                 self.assertEqual(detail["line_number"], 4)
                 self.assertEqual(detail["line"], heading)
 
+    def test_frontmatter_comment_lines_are_not_entry_headings(self) -> None:
+        frontmatter = (
+            "---\n"
+            'title: "Synthetic shard"\n'
+            "#### maintained by the registry sync; do not edit by hand\n"
+            'special_role: "raw-registry-shard"\n'
+            "---\n"
+        )
+        fields = "- storage_path: `raw/a.pdf`\n- status: registered-not-ingested\n"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            page = Path(temp_dir) / "registry.md"
+            page.write_text(
+                f"{frontmatter}\n# registry\n\n## Registered raw sources\n#### R-200\n{fields}",
+                encoding="utf-8",
+            )
+
+            entries = parse_raw_registry_page(page)
+
+            self.assertEqual([entry["registry_id"] for entry in entries], ["R-200"])
+            self.assertEqual(entries[0]["_entry_start_line"], 10)
+
+            # A malformed heading in the body keeps its own line number.
+            page.write_text(
+                f"{frontmatter}\n# registry\n\n## Registered raw sources\n#### R-200: Synthetic title\n{fields}",
+                encoding="utf-8",
+            )
+            with self.assertRaises(RawRegistryInvalidEntryHeadingError) as ctx:
+                parse_raw_registry_page(page)
+            self.assertEqual(ctx.exception.line_number, 10)
+            self.assertEqual(ctx.exception.line, "#### R-200: Synthetic title")
+
+    def test_leading_block_that_is_not_readable_frontmatter_is_still_checked(self) -> None:
+        fields = "- storage_path: `raw/a.pdf`\n- status: registered-not-ingested\n"
+        pages = {
+            "entry between two rules": f"---\n#### R-200: Synthetic title\n{fields}---\n",
+            "header never closed": f'---\ntitle: "Synthetic shard"\n\n#### R-200: Synthetic title\n{fields}',
+            "byte order mark": '\ufeff---\ntitle: "Synthetic shard"\n#### R-200: Synthetic title\n---\n',
+        }
+        for label, content in pages.items():
+            with self.subTest(page=label), tempfile.TemporaryDirectory() as temp_dir:
+                page = Path(temp_dir) / "registry.md"
+                page.write_text(content, encoding="utf-8")
+
+                with self.assertRaises(RawRegistryInvalidEntryHeadingError) as ctx:
+                    parse_raw_registry_page(page)
+
+                self.assertEqual(ctx.exception.line, "#### R-200: Synthetic title")
+
     def test_other_heading_levels_and_field_text_are_not_entry_headings(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             page = Path(temp_dir) / "registry.md"

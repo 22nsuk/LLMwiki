@@ -28,7 +28,10 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         write_local_corpus_policy,
     )
     from ops.scripts.core.runtime_context import RuntimeContext
-    from ops.scripts.registry.raw_registry_runtime import ENTRY_ID_RE
+    from ops.scripts.registry.raw_registry_runtime import (
+        ENTRY_ID_RE,
+        frontmatter_line_count,
+    )
 else:
     from ops.scripts.core.artifact_freshness_runtime import (
         build_canonical_report_envelope,
@@ -47,7 +50,10 @@ else:
         write_local_corpus_policy,
     )
     from ops.scripts.core.runtime_context import RuntimeContext
-    from ops.scripts.registry.raw_registry_runtime import ENTRY_ID_RE
+    from ops.scripts.registry.raw_registry_runtime import (
+        ENTRY_ID_RE,
+        frontmatter_line_count,
+    )
 
 
 DEFAULT_POLICY = "ops/policies/wiki-maintainer-policy.yaml"
@@ -89,8 +95,11 @@ def _entry_corpus_for_shard(path: str) -> str:
 
 def _require_no_registry_entries(vault: Path, path: Path, text: str) -> None:
     # Skipping a file that holds entries would leave its registrations out of
-    # the policy and the export without any diagnostic.
-    if not any(ENTRY_ID_RE.match(line.strip()) for line in text.splitlines()):
+    # the policy and the export without any diagnostic. Readable frontmatter is
+    # left out of the scan: a "####" line there is a YAML comment.
+    lines = text.splitlines()
+    body = lines[frontmatter_line_count(lines) :]
+    if not any(ENTRY_ID_RE.match(line.strip()) for line in body):
         return
     hint = " (the file starts with a UTF-8 byte order mark)" if text.startswith("\ufeff") else ""
     raise ValueError(
