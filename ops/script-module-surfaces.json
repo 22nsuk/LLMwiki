@@ -187,7 +187,8 @@
         "render_synthesis_page",
         "scaffold_profile_bundle",
         "suggest_bridge_sources_for_family",
-        "validate_profile_bundle"
+        "validate_profile_bundle",
+        "write_family_pages"
       ]
     },
     {

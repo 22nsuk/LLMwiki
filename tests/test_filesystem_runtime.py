@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from ops.scripts.core.filesystem_runtime import (
@@ -12,6 +13,7 @@ from ops.scripts.core.filesystem_runtime import (
     apply_manifest_transaction,
     atomic_multi_write,
     build_atomic_text_updates,
+    create_text_exclusive,
     plan_manifest_apply_transaction,
     rehearse_manifest_apply_rollback,
 )
@@ -50,6 +52,84 @@ class FilesystemRuntimeTests(unittest.TestCase):
                         (alpha_alias, "second-alpha\n"),
                     ]
                 )
+
+    def test_create_text_exclusive_writes_new_files_and_leaves_existing_ones(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            new_page = root / "nested" / "new.md"
+
+            self.assertEqual(create_text_exclusive(new_page, "new text\n"), new_page)
+            self.assertEqual(new_page.read_text(encoding="utf-8"), "new text\n")
+
+            with self.assertRaises(FileExistsError):
+                create_text_exclusive(new_page, "replacement\n")
+            self.assertEqual(new_page.read_text(encoding="utf-8"), "new text\n")
+
+            # A dangling link is an existing name too; the target is not created.
+            dangling = root / "dangling.md"
+            try:
+                dangling.symlink_to(root / "missing-target.md")
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks are not available here")
+            with self.assertRaises(FileExistsError):
+                create_text_exclusive(dangling, "replacement\n")
+            self.assertFalse((root / "missing-target.md").exists())
+
+    def test_create_text_exclusive_leaves_nothing_when_the_text_cannot_be_saved(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            new_page = root / "new.md"
+
+            # A lone surrogate cannot be encoded as UTF-8. Writing in place
+            # left an empty new.md here, which later blocked the corrected save.
+            with self.assertRaises(UnicodeEncodeError):
+                create_text_exclusive(new_page, "text \ud800")
+
+            self.assertEqual(list(root.iterdir()), [])
+            self.assertEqual(create_text_exclusive(new_page, "corrected text\n"), new_page)
+            self.assertEqual(new_page.read_text(encoding="utf-8"), "corrected text\n")
+            self.assertEqual(list(root.iterdir()), [new_page])
+
+    def test_create_text_exclusive_without_hard_links_writes_nothing_to_the_final_name(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            new_page = root / "new.md"
+
+            # Writing into the final name instead would need a cleanup after a
+            # failed write, and a cleanup by name can remove a file that
+            # another writer put there in the meantime.
+            with (
+                mock.patch(
+                    "ops.scripts.core.filesystem_runtime.os.link",
+                    side_effect=PermissionError("hard links are not permitted"),
+                ),
+                self.assertRaisesRegex(FilesystemTransactionError, "new.md was not written.*hard link failed"),
+            ):
+                create_text_exclusive(new_page, "new text\n")
+
+            self.assertEqual(list(root.iterdir()), [])
+
+    def test_create_text_exclusive_leaves_a_page_another_writer_published_meanwhile(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            new_page = root / "new.md"
+            other_writer_text = "the other writer's page\n"
+
+            def other_writer_then_no_hard_link(_staged: Any, _destination: Any) -> None:
+                new_page.write_text(other_writer_text, encoding="utf-8")
+                raise PermissionError("hard links are not permitted")
+
+            with (
+                mock.patch(
+                    "ops.scripts.core.filesystem_runtime.os.link",
+                    side_effect=other_writer_then_no_hard_link,
+                ),
+                self.assertRaises(FilesystemTransactionError),
+            ):
+                create_text_exclusive(new_page, "new text\n")
+
+            self.assertEqual(new_page.read_text(encoding="utf-8"), other_writer_text)
+            self.assertEqual(list(root.iterdir()), [new_page])
 
     def test_atomic_multi_write_rejects_duplicate_alias_targets_without_mutating_files(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

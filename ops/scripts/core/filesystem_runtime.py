@@ -113,6 +113,48 @@ def atomic_write_text(path: Path, text: str) -> Path:
     return path
 
 
+def _publish_new_path(staged_path: Path, destination: Path) -> None:
+    """Give a staged file its final name; FileExistsError when the name is taken."""
+    try:
+        # A hard link is made in one step. It never replaces an existing name
+        # and never shows a partial file.
+        os.link(staged_path, destination)
+    except FileExistsError:
+        raise
+    except OSError as exc:
+        # No fallback writes into the final name. Such a write can fail
+        # halfway, and removing the name afterwards could remove a file that
+        # another writer had put there in the meantime.
+        raise FilesystemTransactionError(
+            f"{destination.name} was not written: a new file is published without "
+            f"replacing an existing one through a hard link, and the hard link failed ({exc})"
+        ) from exc
+
+
+def create_text_exclusive(path: Path, text: str) -> Path:
+    """Write a new text file and never replace an existing one.
+
+    The text is staged beside ``path`` and then published under the final name
+    with a hard link, a step that fails with FileExistsError when ``path``
+    exists. A write that fails leaves nothing at ``path``, and a file that
+    appears after the caller's own check is left as it is. Where a hard link
+    cannot be made, ``path`` is never opened, created or removed, and
+    FilesystemTransactionError says so. FileExistsError is also what a file
+    standing where the parent directory should be raises.
+    """
+    staged_path: Path | None = None
+    try:
+        staged_path = _stage_atomic_text(path, text)
+        _publish_new_path(staged_path, path)
+    except (FileExistsError, FilesystemTransactionError):
+        raise
+    except OSError as exc:
+        raise FilesystemTransactionError(str(exc)) from exc
+    finally:
+        _cleanup_staged_file(staged_path)
+    return path
+
+
 def atomic_write_json(path: Path, payload: Any) -> Path:
     return atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
 

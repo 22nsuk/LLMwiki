@@ -2,6 +2,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ops.scripts.core.artifact_io_runtime import resolve_repo_artifact_path
+from ops.scripts.core.filesystem_runtime import (
+    atomic_write_text,
+    create_text_exclusive,
+)
+
 from .raw_intake_promotion_bridge_runtime import suggest_bridge_sources_for_family
 from .raw_intake_promotion_scaffold_runtime import scaffold_profile_bundle
 from .raw_intake_promotion_shared_runtime import (
@@ -25,15 +31,17 @@ __all__ = [
     "scaffold_profile_bundle",
     "suggest_bridge_sources_for_family",
     "validate_profile_bundle",
+    "write_family_pages",
 ]
 
 
-def render_family_pages(payload: dict, *, vault: Path | None = None) -> dict[str, str]:
+def _render_pages(payload: dict, *, vault: Path | None) -> tuple[dict[str, str], set[str]]:
     report = validate_profile_bundle_data(payload, vault=vault)
     if report["status"] == "fail":
         raise ValueError(f"profile bundle validation failed: {report['errors']}")
 
     rendered: dict[str, str] = {}
+    declared_refresh_targets: set[str] = set()
     for family in payload.get("families", []):
         assert isinstance(family, dict)
         synthesis = family["synthesis"]
@@ -43,8 +51,88 @@ def render_family_pages(payload: dict, *, vault: Path | None = None) -> dict[str
     for refresh in payload.get("refreshes", []):
         assert isinstance(refresh, dict)
         synthesis = refresh["synthesis"]
-        rendered[f"wiki/{synthesis['stem']}.md"] = render_refresh_synthesis_page(refresh)
-    return rendered
+        relative_path = f"wiki/{synthesis['stem']}.md"
+        rendered[relative_path] = render_refresh_synthesis_page(refresh)
+        if synthesis["stem"] == refresh["target_stem"]:
+            declared_refresh_targets.add(relative_path)
+    return rendered, declared_refresh_targets
+
+
+def render_family_pages(payload: dict, *, vault: Path | None = None) -> dict[str, str]:
+    return _render_pages(payload, vault=vault)[0]
+
+
+def write_family_pages(
+    payload: dict,
+    *,
+    vault: Path,
+    overwrite_existing: bool = False,
+) -> list[str]:
+    """Render the bundle and write its pages; return the vault-relative paths written.
+
+    A refresh may replace the page it names as target_stem. Every other
+    rendered page is new, so an existing file there is not ours to replace
+    unless ``overwrite_existing`` is set.
+    """
+    rendered, declared_refresh_targets = _render_pages(payload, vault=vault)
+    vault_root = vault.resolve()
+
+    def shown(destination: Path) -> str:
+        return destination.relative_to(vault_root).as_posix()
+
+    # Resolve every save path once. The checks and the writes below share it,
+    # so they cannot disagree about which file a page lands on.
+    pages: dict[Path, tuple[str, bool]] = {}
+    names: dict[str, list[str]] = {}
+    for relative_path, text in rendered.items():
+        destination = resolve_repo_artifact_path(
+            vault_root,
+            relative_path,
+            default_relative_path=relative_path,
+        )
+        may_replace = overwrite_existing or relative_path in declared_refresh_targets
+        pages[destination] = (text, may_replace)
+        # Letter case is folded on every platform: a case-insensitive
+        # filesystem keeps names that differ only in case as one file, and a
+        # later page of this render would replace an earlier one there.
+        names.setdefault(shown(destination).casefold(), []).append(relative_path)
+
+    shared = sorted(group for group in names.values() if len(group) > 1)
+    if shared:
+        raise ValueError(
+            "render would write more than one page to the same path: "
+            f"{shared}; give each page a stem of its own (stems that differ only in "
+            "Unicode normalization form name one file, and so do stems that differ "
+            "only in letter case on a case-insensitive filesystem)"
+        )
+    existing = sorted(
+        shown(destination)
+        for destination, (_text, may_replace) in pages.items()
+        if not may_replace and destination.exists()
+    )
+    if existing:
+        raise ValueError(
+            "render would overwrite existing pages that no refresh declares as target_stem: "
+            f"{existing}; review them, then rerun render with --overwrite-existing to replace them"
+        )
+
+    written: list[str] = []
+    for destination, (text, may_replace) in pages.items():
+        if may_replace:
+            atomic_write_text(destination, text)
+        else:
+            try:
+                # The check above cannot see a file that another run creates
+                # after it, so the create step itself refuses an existing file.
+                create_text_exclusive(destination, text)
+            except FileExistsError as exc:
+                raise ValueError(
+                    "render stopped instead of replacing a page that appeared after the "
+                    f"pre-write check: {shown(destination)}; it was left as it is. "
+                    f"Pages this run had already written: {sorted(written)}"
+                ) from exc
+        written.append(shown(destination))
+    return sorted(written)
 
 
 def _table_cell(value: str) -> str:
