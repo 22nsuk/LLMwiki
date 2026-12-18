@@ -18,7 +18,9 @@ from ops.scripts.core.policy_runtime import (
     load_policy,
     write_local_corpus_policy,
 )
-from ops.scripts.core.registry_exceptions_runtime import RawRegistryInvalidEntryHeadingError
+from ops.scripts.core.registry_exceptions_runtime import (
+    RawRegistryInvalidEntryHeadingError,
+)
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
 from ops.scripts.registry.raw_registry_export import (
