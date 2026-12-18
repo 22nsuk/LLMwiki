@@ -503,6 +503,23 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not a readable shard"):
                 build_report(vault, context=fixed_context())
 
+    def test_frontmatter_comment_under_an_indented_first_key_is_not_a_registry_entry(self) -> None:
+        # Discovery reads this header as a mapping, so the entry scan has to
+        # leave the same lines out.
+        frontmatter = '---\n  title: "Working note"\n#### K-9\npage_type: "note"\n---\n'
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            write_policy(vault, DEFAULT_POLICY_PATH)
+            note = vault / "system/system-raw-registry/wiki/working-note.md"
+            note.parent.mkdir(parents=True, exist_ok=True)
+            note.write_text(f"{frontmatter}\n# working note\n- plain text\n", encoding="utf-8")
+
+            report = build_report(vault, context=fixed_context())
+
+        self.assertEqual(report["status"], "pass")
+        self.assertEqual(report["summary"]["drift_count"], 0)
+
     def test_export_retirement_requires_exact_ids_and_prior_digest(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir)

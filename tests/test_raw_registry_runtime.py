@@ -5,6 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
+from ops.scripts.core.frontmatter_runtime import parse_frontmatter
 from ops.scripts.core.path_portability_runtime import infozip_c_locale_escape_path
 from ops.scripts.core.policy_runtime import load_policy
 from ops.scripts.core.registry_exceptions_runtime import (
@@ -16,6 +19,7 @@ from ops.scripts.registry.raw_registry_runtime import (
     build_raw_registry_export,
     build_registry_source_trace_resolution_map,
     enrich_registry_entries_with_inventory,
+    frontmatter_line_count,
     load_registry_source_trace_resolution_state,
     parse_raw_registry_page,
     registry_entry_locators,
@@ -109,6 +113,61 @@ class RawRegistryRuntimeTest(unittest.TestCase):
                 parse_raw_registry_page(page)
             self.assertEqual(ctx.exception.line_number, 10)
             self.assertEqual(ctx.exception.line, "#### R-200: Synthetic title")
+
+    def test_frontmatter_with_an_indented_first_key_is_left_out_of_the_heading_check(self) -> None:
+        # The frontmatter parser strips the block before reading it, so this
+        # header is a mapping. A separate boundary check read it unstripped,
+        # found no mapping, and reported the comment as a damaged heading.
+        frontmatter = (
+            "---\n"
+            '  title: "Synthetic shard"\n'
+            "#### maintained by the registry sync; do not edit by hand\n"
+            'special_role: "raw-registry-shard"\n'
+            "---\n"
+        )
+        fields = "- storage_path: `raw/a.pdf`\n- status: registered-not-ingested\n"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            page = Path(temp_dir) / "registry.md"
+            page.write_text(
+                f"{frontmatter}\n# registry\n\n## Registered raw sources\n#### R-200\n{fields}",
+                encoding="utf-8",
+            )
+
+            self.assertEqual(sorted(parse_frontmatter(frontmatter) or {}), ["special_role", "title"])
+            entries = parse_raw_registry_page(page)
+
+        self.assertEqual([entry["registry_id"] for entry in entries], ["R-200"])
+
+    def test_frontmatter_boundary_is_the_one_the_frontmatter_parser_reads(self) -> None:
+        comment = "#### maintained by the registry sync; do not edit by hand"
+        headers = {
+            "plain": f'---\ntitle: "Synthetic shard"\n{comment}\n---\n',
+            "first key indented": f'---\n  title: "Synthetic shard"\n{comment}\nrole: "shard"\n---\n',
+            "blank lines before the close": f'---\ntitle: "Synthetic shard"\n{comment}\n\n  \n---\n',
+            "comment only": f"---\n{comment}\n---\n",
+            "empty": "---\n---\n",
+            "every key indented": f'---\n  title: "Synthetic shard"\n  {comment}\n  role: "shard"\n---\n',
+            "list root": f"---\n- item\n{comment}\n---\n",
+            "never closed": f'---\ntitle: "Synthetic shard"\n{comment}\n',
+            "no header": f"# registry\n{comment}\n",
+        }
+        readable_headers = []
+        for label, header in headers.items():
+            with self.subTest(header=label):
+                lines = header.splitlines()
+                try:
+                    readable = parse_frontmatter(header) is not None
+                except (ValueError, yaml.YAMLError):
+                    readable = False
+
+                self.assertEqual(frontmatter_line_count(lines), len(lines) if readable else 0)
+                if readable:
+                    readable_headers.append(label)
+
+        self.assertEqual(
+            readable_headers,
+            ["plain", "first key indented", "blank lines before the close", "comment only", "empty"],
+        )
 
     def test_leading_block_that_is_not_readable_frontmatter_is_still_checked(self) -> None:
         fields = "- storage_path: `raw/a.pdf`\n- status: registered-not-ingested\n"

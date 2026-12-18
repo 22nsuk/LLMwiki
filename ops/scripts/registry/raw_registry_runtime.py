@@ -25,7 +25,7 @@ from ops.scripts.core.registry_exceptions_runtime import (
     RawRegistryYamlParseError,
     raw_registry_exception_detail,
 )
-from ops.scripts.core.yaml_runtime import parse_simple_yaml
+from ops.scripts.core.yaml_runtime import parse_simple_yaml, read_frontmatter_block
 
 ENTRY_ID_RE = re.compile(r"^####\s+([A-Z]-\d+(?:-[A-Z]-\d+)?)\s*$")
 ENTRY_HEADING_LEVEL_RE = re.compile(r"^####(?!#)")
@@ -611,22 +611,16 @@ def load_registry_source_trace_resolution_map(vault: Path, registry_contract: di
 
 
 def frontmatter_line_count(lines: list[str]) -> int:
-    """Count the leading lines that form a readable frontmatter mapping.
+    """Count the leading lines that the frontmatter parser reads as a mapping.
 
     Returns 0 when the page does not open with one, so a page whose header is
     missing or damaged is still checked from its first line.
     """
-    if not lines or lines[0].strip() != "---":
+    try:
+        block = read_frontmatter_block(lines)
+    except (ValueError, yaml.YAMLError):
         return 0
-    for index in range(1, len(lines)):
-        if lines[index].strip() != "---":
-            continue
-        try:
-            parse_simple_yaml("\n".join(lines[1:index]))
-        except (ValueError, yaml.YAMLError):
-            return 0
-        return index + 1
-    return 0
+    return 0 if block is None else block[1]
 
 
 def parse_raw_registry_page(page_path: Path) -> list[dict]:
