@@ -2,15 +2,22 @@ from __future__ import annotations
 
 import json
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from ops.scripts.core.filesystem_runtime import (
+    FilesystemTransactionError,
+    create_text_exclusive,
+)
 from ops.scripts.core.schema_constants_runtime import (
     RAW_INTAKE_PROMOTION_PROFILE_BUNDLE_SCHEMA_PATH,
     RAW_INTAKE_PROMOTION_REPORT_SCHEMA_PATH,
 )
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
 from ops.scripts.eval.wiki_page_runtime import section_body
+from ops.scripts.registry.raw_intake_promotion import main as promotion_main
 from ops.scripts.registry.raw_intake_promotion_runtime import (
     render_family_pages,
     scaffold_profile_bundle,
@@ -22,9 +29,29 @@ from ops.scripts.registry.raw_intake_promotion_shared_runtime import (
 from ops.scripts.registry.raw_intake_promotion_validation_runtime import (
     validate_profile_bundle_data,
 )
+from tests.cli_test_runtime import invoke_cli_main
 from tests.test_source_page_substance_runtime import cohort_336_fingerprint_source_text
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+SUBSTANTIVE_SOURCE_TEXT = """---
+title: Example district opens a second pump station
+---
+
+# Example district opens a second pump station
+
+## Summary
+The district commissioned a 12 MW pump station in March 2026. It expects peak canal flow to rise by 15 percent.
+
+## Key points
+- 12 MW station commissioned in March 2026
+- peak canal flow expected to rise by 15 percent
+- two orchards were connected in the first phase
+- frost alerts now reach growers through the district channel
+
+## Limitations / caveats
+- operator statement only; flow readings were not published
+"""
 
 
 def sample_synthesis_analysis_blocks() -> list[dict[str, str]]:
@@ -358,6 +385,39 @@ def family_with_single_source_stem(stem: str) -> dict:
     return family
 
 
+def profile_source_stems(payload: dict) -> list[str]:
+    stems: set[str] = set()
+    for family in payload.get("families", []):
+        for profile, fields in (
+            (family["synthesis"], ("source_stems", "bridge_source_stems")),
+            (family["concept"], ("focus_source_stems", "bridge_source_stems")),
+        ):
+            for field in fields:
+                stems.update(profile.get(field, []))
+    for refresh in payload.get("refreshes", []):
+        for field in ("source_stems", "bridge_source_stems"):
+            stems.update(refresh["synthesis"].get(field, []))
+    return sorted(stems)
+
+
+def seed_render_vault(vault: Path, payload: dict) -> Path:
+    wiki = vault / "wiki"
+    wiki.mkdir(parents=True)
+    for stem in profile_source_stems(payload):
+        (wiki / f"{stem}.md").write_text(SUBSTANTIVE_SOURCE_TEXT, encoding="utf-8")
+    manifest = vault / "manifest.json"
+    manifest.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return manifest
+
+
+def vault_file_bytes(vault: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(vault).as_posix(): path.read_bytes()
+        for path in sorted(vault.rglob("*"))
+        if path.is_file()
+    }
+
+
 def write_sample_absorption_matrix(matrix_path: Path) -> None:
     matrix_path.write_text(
         json.dumps(
@@ -678,6 +738,224 @@ takeaway
 
             with self.assertRaisesRegex(ValueError, "profile bundle validation failed"):
                 render_family_pages(payload, vault=vault)
+
+    def test_validate_rejects_page_stems_with_path_separators(self) -> None:
+        for field, stem in (
+            ("synthesis", "synthesis--orchard/../../system/system-raw-registry"),
+            ("synthesis", "synthesis--orchard\\..\\frost"),
+            ("concept", "concept--orchard/frost"),
+        ):
+            with self.subTest(field=field, stem=stem):
+                family = sample_family()
+                family[field]["stem"] = stem
+
+                report = validate_profile_bundle_data({"families": [family], "refreshes": []})
+
+                self.assertEqual(report["status"], "fail")
+                self.assertIn(
+                    {
+                        "type": "page_stem_path_separator",
+                        "family_slug": family["family_slug"],
+                        "stem": stem,
+                    },
+                    report["errors"],
+                )
+                schema = load_schema(REPO_ROOT / RAW_INTAKE_PROMOTION_REPORT_SCHEMA_PATH)
+                self.assertEqual(validate_with_schema({**report, "manifest": "manifest.json"}, schema), [])
+
+    def test_render_cli_writes_nothing_when_a_stem_leaves_the_wiki_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            family = sample_family()
+            family["synthesis"]["stem"] = "synthesis--orchard/../../system/system-raw-registry"
+            manifest = seed_render_vault(vault, {"families": [family], "refreshes": []})
+            registry = vault / "system" / "system-raw-registry.md"
+            registry.parent.mkdir()
+            registry.write_text("# registry\n", encoding="utf-8")
+            before = vault_file_bytes(vault)
+
+            with self.assertRaisesRegex(ValueError, "page_stem_path_separator"):
+                promotion_main(["render", "--manifest", str(manifest), "--vault", str(vault)])
+
+            self.assertEqual(vault_file_bytes(vault), before)
+
+    def test_render_cli_replaces_existing_family_pages_only_when_asked(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            family = sample_family()
+            manifest = seed_render_vault(vault, {"families": [family], "refreshes": []})
+            concept_path = f"wiki/{family['concept']['stem']}.md"
+            synthesis_path = f"wiki/{family['synthesis']['stem']}.md"
+            (vault / concept_path).write_text("# hand-edited concept page\n", encoding="utf-8")
+            before = vault_file_bytes(vault)
+            args = ["render", "--manifest", str(manifest), "--vault", str(vault)]
+
+            with self.assertRaisesRegex(ValueError, "would overwrite existing pages") as ctx:
+                promotion_main(args)
+
+            self.assertIn(concept_path, str(ctx.exception))
+            self.assertNotIn(synthesis_path, str(ctx.exception))
+            # The refusal comes before any write, so the new synthesis page is absent too.
+            self.assertEqual(vault_file_bytes(vault), before)
+
+            result = invoke_cli_main(promotion_main, [*args, "--overwrite-existing"])
+
+            self.assertEqual(result.exit_code, 0)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["status"], "pass")
+            self.assertEqual(report["written_files"], sorted([concept_path, synthesis_path]))
+            self.assertIn("## Summary", (vault / concept_path).read_text(encoding="utf-8"))
+            self.assertTrue((vault / synthesis_path).exists())
+
+    def test_render_cli_lets_a_refresh_replace_only_its_declared_target(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            refresh = sample_refresh()
+            manifest = seed_render_vault(vault, {"families": [], "refreshes": [refresh]})
+            target_path = vault / "wiki" / f"{refresh['target_stem']}.md"
+            target_path.write_text("# earlier synthesis\n", encoding="utf-8")
+            args = ["render", "--manifest", str(manifest), "--vault", str(vault)]
+
+            result = invoke_cli_main(promotion_main, args)
+
+            self.assertEqual(result.exit_code, 0)
+            self.assertIn("## Analysis", target_path.read_text(encoding="utf-8"))
+
+            # A refresh that renders under another stem is not refreshing its
+            # declared target, so an existing page at that stem is protected.
+            other_stem = "synthesis--unrelated-existing-page-2026-04-01"
+            refresh["synthesis"]["stem"] = other_stem
+            manifest.write_text(
+                json.dumps({"families": [], "refreshes": [refresh]}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            other_path = vault / "wiki" / f"{other_stem}.md"
+            other_path.write_text("# unrelated page\n", encoding="utf-8")
+            before = vault_file_bytes(vault)
+
+            with self.assertRaisesRegex(ValueError, "would overwrite existing pages"):
+                promotion_main(args)
+
+            self.assertEqual(vault_file_bytes(vault), before)
+
+    def test_render_cli_checks_the_path_it_writes_when_a_stem_is_decomposed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            family = sample_family()
+            # Render saves under the composed (NFC) name, so the decomposed
+            # stem and the existing composed page are one file.
+            stem = f"{family['concept']['stem']}-과수원-café"
+            family["concept"]["stem"] = unicodedata.normalize("NFD", stem)
+            manifest = seed_render_vault(vault, {"families": [family], "refreshes": []})
+            saved_path = f"wiki/{unicodedata.normalize('NFC', stem)}.md"
+            (vault / saved_path).write_text("# hand-edited concept page\n", encoding="utf-8")
+            before = vault_file_bytes(vault)
+
+            # Before this check the raw name was tested, the page was replaced.
+            with self.assertRaisesRegex(ValueError, "would overwrite existing pages") as ctx:
+                promotion_main(["render", "--manifest", str(manifest), "--vault", str(vault)])
+
+            self.assertIn(saved_path, str(ctx.exception))
+            self.assertEqual(vault_file_bytes(vault), before)
+
+    def test_render_cli_rejects_two_pages_that_resolve_to_one_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            family = sample_family()
+            refresh = sample_refresh()
+            stem = "synthesis--orchard-과수원-2026-04-22"
+            family["synthesis"]["stem"] = unicodedata.normalize("NFC", stem)
+            refresh["synthesis"]["stem"] = unicodedata.normalize("NFD", stem)
+            refresh["target_stem"] = refresh["synthesis"]["stem"]
+            manifest = seed_render_vault(vault, {"families": [family], "refreshes": [refresh]})
+            before = vault_file_bytes(vault)
+
+            # Before this check the refresh replaced the family page written
+            # a moment earlier, and the report listed two files.
+            with self.assertRaisesRegex(ValueError, "more than one page to the same path") as ctx:
+                promotion_main(["render", "--manifest", str(manifest), "--vault", str(vault)])
+
+            self.assertIn(f"wiki/{family['synthesis']['stem']}.md", str(ctx.exception))
+            self.assertEqual(vault_file_bytes(vault), before)
+
+    def test_render_cli_rejects_pages_whose_paths_differ_only_in_letter_case(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            family = sample_family()
+            refresh = sample_refresh()
+            family["synthesis"]["stem"] = "synthesis--Orchard-twin-2026-04-22"
+            refresh["synthesis"]["stem"] = "synthesis--orchard-twin-2026-04-22"
+            refresh["target_stem"] = refresh["synthesis"]["stem"]
+            manifest = seed_render_vault(vault, {"families": [family], "refreshes": [refresh]})
+            before = vault_file_bytes(vault)
+
+            # A case-insensitive filesystem keeps both names as one file, so
+            # the refresh would replace the family page written a moment
+            # earlier. The plan is refused on every filesystem.
+            with self.assertRaisesRegex(ValueError, "more than one page to the same path") as ctx:
+                promotion_main(["render", "--manifest", str(manifest), "--vault", str(vault)])
+
+            self.assertIn(f"wiki/{family['synthesis']['stem']}.md", str(ctx.exception))
+            self.assertIn(f"wiki/{refresh['synthesis']['stem']}.md", str(ctx.exception))
+            self.assertIn("letter case", str(ctx.exception))
+            self.assertEqual(vault_file_bytes(vault), before)
+
+    def test_render_cli_does_not_replace_a_page_created_after_the_pre_write_check(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            family = sample_family()
+            manifest = seed_render_vault(vault, {"families": [family], "refreshes": []})
+            synthesis_path = f"wiki/{family['synthesis']['stem']}.md"
+            concept_path = f"wiki/{family['concept']['stem']}.md"
+            other_render_text = "# concept page from another render\n"
+            calls: list[Path] = []
+
+            def create_after_another_render(path: Path, text: str) -> Path:
+                calls.append(path)
+                if len(calls) == 2:
+                    # Another render creates this page after our check passed.
+                    path.write_text(other_render_text, encoding="utf-8")
+                return create_text_exclusive(path, text)
+
+            with (
+                mock.patch(
+                    "ops.scripts.registry.raw_intake_promotion_runtime.create_text_exclusive",
+                    side_effect=create_after_another_render,
+                ),
+                self.assertRaisesRegex(ValueError, "appeared after the pre-write check") as ctx,
+            ):
+                promotion_main(["render", "--manifest", str(manifest), "--vault", str(vault)])
+
+            self.assertEqual([path.name for path in calls], [Path(synthesis_path).name, Path(concept_path).name])
+            self.assertIn(concept_path, str(ctx.exception))
+            self.assertIn(f"already written: ['{synthesis_path}']", str(ctx.exception))
+            self.assertEqual((vault / concept_path).read_text(encoding="utf-8"), other_render_text)
+            self.assertIn("## Analysis", (vault / synthesis_path).read_text(encoding="utf-8"))
+
+    def test_render_cli_writes_no_new_page_where_it_cannot_publish_without_replacing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            family = sample_family()
+            manifest = seed_render_vault(vault, {"families": [family], "refreshes": []})
+            concept_path = f"wiki/{family['concept']['stem']}.md"
+            synthesis_path = f"wiki/{family['synthesis']['stem']}.md"
+            before = vault_file_bytes(vault)
+            args = ["render", "--manifest", str(manifest), "--vault", str(vault)]
+
+            with mock.patch(
+                "ops.scripts.core.filesystem_runtime.os.link",
+                side_effect=PermissionError("hard links are not permitted"),
+            ):
+                with self.assertRaisesRegex(FilesystemTransactionError, "was not written.*hard link failed"):
+                    promotion_main(args)
+
+                self.assertEqual(vault_file_bytes(vault), before)
+
+                # Replacing is what the flag states, and a replace needs no hard link.
+                result = invoke_cli_main(promotion_main, [*args, "--overwrite-existing"])
+
+            self.assertEqual(result.exit_code, 0)
+            self.assertEqual(json.loads(result.stdout)["written_files"], sorted([concept_path, synthesis_path]))
 
 
 if __name__ == "__main__":

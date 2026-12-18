@@ -90,6 +90,10 @@ def _validate_page_stem(
 ) -> list[dict]:
     if not isinstance(stem, str) or not stem.startswith(required_prefix):
         return [{"type": invalid_type, "family_slug": family_slug}]
+    if "/" in stem or "\\" in stem:
+        # Render writes wiki/<stem>.md, so a separator would turn the stem
+        # into a path that can leave wiki/ and replace another vault file.
+        return [{"type": "page_stem_path_separator", "family_slug": family_slug, "stem": stem}]
     if stem in seen_page_stems:
         return [{"type": "duplicate_page_stem", "family_slug": family_slug, "stem": stem}]
     seen_page_stems.add(stem)

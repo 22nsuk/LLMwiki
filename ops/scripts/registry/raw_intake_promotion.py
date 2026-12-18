@@ -14,9 +14,9 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         RAW_INTAKE_PROMOTION_REPORT_SCHEMA_PATH,
     )
     from ops.scripts.registry.raw_intake_promotion_runtime import (
-        render_family_pages,
         scaffold_profile_bundle,
         validate_profile_bundle,
+        write_family_pages,
     )
 else:
     from ops.scripts.core.artifact_io_runtime import resolve_repo_artifact_path
@@ -26,13 +26,13 @@ else:
     )
 
     from .raw_intake_promotion_runtime import (
-        render_family_pages,
         scaffold_profile_bundle,
         validate_profile_bundle,
+        write_family_pages,
     )
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -52,8 +52,13 @@ def main() -> None:
     render_parser.add_argument("--manifest", required=True)
     render_parser.add_argument("--vault", default=".")
     render_parser.add_argument("--out")
+    render_parser.add_argument(
+        "--overwrite-existing",
+        action="store_true",
+        help="Replace existing wiki pages that no refresh declares as its target_stem.",
+    )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.command == "scaffold":
         manifest = scaffold_profile_bundle(
@@ -82,10 +87,11 @@ def main() -> None:
     manifest_path = Path(args.manifest)
     payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     vault = Path(args.vault).resolve()
-    rendered = render_family_pages(payload, vault=vault)
-    for relative_path, text in rendered.items():
-        destination = resolve_repo_artifact_path(vault, relative_path, default_relative_path=relative_path)
-        write_output_text(destination, text)
+    written_files = write_family_pages(
+        payload,
+        vault=vault,
+        overwrite_existing=args.overwrite_existing,
+    )
 
     report = {
         "$schema": RAW_INTAKE_PROMOTION_REPORT_SCHEMA_PATH,
@@ -93,8 +99,8 @@ def main() -> None:
         "manifest": manifest_path.as_posix(),
         "family_count": len(payload.get("families", [])) if isinstance(payload.get("families"), list) else 0,
         "refresh_count": len(payload.get("refreshes", [])) if isinstance(payload.get("refreshes"), list) else 0,
-        "written_file_count": len(rendered),
-        "written_files": sorted(rendered),
+        "written_file_count": len(written_files),
+        "written_files": written_files,
     }
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if args.out:
