@@ -9,7 +9,9 @@
   collection and evidence reuse share the selected launcher and its runtime options.
 - Raw intake promotion rejects page stems that contain path separators, and
   `render` refuses to replace an existing wiki page unless a refresh declares it
-  as `target_stem` or `--overwrite-existing` is passed.
+  as `target_stem` or `--overwrite-existing` is passed. The check uses the path
+  the page is saved to, two pages that resolve to one path are rejected, and a
+  new page is created without replacing a file that appears after the check.
 
 ## 2026-10 — Git-based distribution
 

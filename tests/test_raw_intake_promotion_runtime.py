@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import json
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from ops.scripts.core.filesystem_runtime import create_text_exclusive
 from ops.scripts.core.schema_constants_runtime import (
     RAW_INTAKE_PROMOTION_PROFILE_BUNDLE_SCHEMA_PATH,
     RAW_INTAKE_PROMOTION_REPORT_SCHEMA_PATH,
@@ -831,6 +834,78 @@ takeaway
                 promotion_main(args)
 
             self.assertEqual(vault_file_bytes(vault), before)
+
+    def test_render_cli_checks_the_path_it_writes_when_a_stem_is_decomposed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            family = sample_family()
+            # Render saves under the composed (NFC) name, so the decomposed
+            # stem and the existing composed page are one file.
+            stem = f"{family['concept']['stem']}-과수원-café"
+            family["concept"]["stem"] = unicodedata.normalize("NFD", stem)
+            manifest = seed_render_vault(vault, {"families": [family], "refreshes": []})
+            saved_path = f"wiki/{unicodedata.normalize('NFC', stem)}.md"
+            (vault / saved_path).write_text("# hand-edited concept page\n", encoding="utf-8")
+            before = vault_file_bytes(vault)
+
+            # Before this check the raw name was tested, the page was replaced.
+            with self.assertRaisesRegex(ValueError, "would overwrite existing pages") as ctx:
+                promotion_main(["render", "--manifest", str(manifest), "--vault", str(vault)])
+
+            self.assertIn(saved_path, str(ctx.exception))
+            self.assertEqual(vault_file_bytes(vault), before)
+
+    def test_render_cli_rejects_two_pages_that_resolve_to_one_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            family = sample_family()
+            refresh = sample_refresh()
+            stem = "synthesis--orchard-과수원-2026-04-22"
+            family["synthesis"]["stem"] = unicodedata.normalize("NFC", stem)
+            refresh["synthesis"]["stem"] = unicodedata.normalize("NFD", stem)
+            refresh["target_stem"] = refresh["synthesis"]["stem"]
+            manifest = seed_render_vault(vault, {"families": [family], "refreshes": [refresh]})
+            before = vault_file_bytes(vault)
+
+            # Before this check the refresh replaced the family page written
+            # a moment earlier, and the report listed two files.
+            with self.assertRaisesRegex(ValueError, "more than one page to the same path") as ctx:
+                promotion_main(["render", "--manifest", str(manifest), "--vault", str(vault)])
+
+            self.assertIn(f"wiki/{family['synthesis']['stem']}.md", str(ctx.exception))
+            self.assertEqual(vault_file_bytes(vault), before)
+
+    def test_render_cli_does_not_replace_a_page_created_after_the_pre_write_check(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            family = sample_family()
+            manifest = seed_render_vault(vault, {"families": [family], "refreshes": []})
+            synthesis_path = f"wiki/{family['synthesis']['stem']}.md"
+            concept_path = f"wiki/{family['concept']['stem']}.md"
+            other_render_text = "# concept page from another render\n"
+            calls: list[Path] = []
+
+            def create_after_another_render(path: Path, text: str) -> Path:
+                calls.append(path)
+                if len(calls) == 2:
+                    # Another render creates this page after our check passed.
+                    path.write_text(other_render_text, encoding="utf-8")
+                return create_text_exclusive(path, text)
+
+            with (
+                mock.patch(
+                    "ops.scripts.registry.raw_intake_promotion_runtime.create_text_exclusive",
+                    side_effect=create_after_another_render,
+                ),
+                self.assertRaisesRegex(ValueError, "appeared after the pre-write check") as ctx,
+            ):
+                promotion_main(["render", "--manifest", str(manifest), "--vault", str(vault)])
+
+            self.assertEqual([path.name for path in calls], [Path(synthesis_path).name, Path(concept_path).name])
+            self.assertIn(concept_path, str(ctx.exception))
+            self.assertIn(f"already written: ['{synthesis_path}']", str(ctx.exception))
+            self.assertEqual((vault / concept_path).read_text(encoding="utf-8"), other_render_text)
+            self.assertIn("## Analysis", (vault / synthesis_path).read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

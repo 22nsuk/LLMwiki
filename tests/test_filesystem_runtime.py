@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from ops.scripts.core.filesystem_runtime import (
@@ -12,6 +13,7 @@ from ops.scripts.core.filesystem_runtime import (
     apply_manifest_transaction,
     atomic_multi_write,
     build_atomic_text_updates,
+    create_text_exclusive,
     plan_manifest_apply_transaction,
     rehearse_manifest_apply_rollback,
 )
@@ -50,6 +52,58 @@ class FilesystemRuntimeTests(unittest.TestCase):
                         (alpha_alias, "second-alpha\n"),
                     ]
                 )
+
+    def test_create_text_exclusive_writes_new_files_and_leaves_existing_ones(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            new_page = root / "nested" / "new.md"
+
+            self.assertEqual(create_text_exclusive(new_page, "new text\n"), new_page)
+            self.assertEqual(new_page.read_text(encoding="utf-8"), "new text\n")
+
+            with self.assertRaises(FileExistsError):
+                create_text_exclusive(new_page, "replacement\n")
+            self.assertEqual(new_page.read_text(encoding="utf-8"), "new text\n")
+
+            # A dangling link is an existing name too; the target is not created.
+            dangling = root / "dangling.md"
+            try:
+                dangling.symlink_to(root / "missing-target.md")
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks are not available here")
+            with self.assertRaises(FileExistsError):
+                create_text_exclusive(dangling, "replacement\n")
+            self.assertFalse((root / "missing-target.md").exists())
+
+    def test_create_text_exclusive_removes_its_partial_file_when_the_write_fails(self) -> None:
+        class FailingHandle:
+            def __init__(self, handle: Any) -> None:
+                self.handle = handle
+
+            def __enter__(self) -> FailingHandle:
+                return self
+
+            def __exit__(self, *_exc: object) -> None:
+                self.handle.close()
+
+            def write(self, _text: str) -> int:
+                raise OSError("no space left on device")
+
+        real_open = Path.open
+
+        def failing_open(path: Path, *args: Any, **kwargs: Any) -> FailingHandle:
+            return FailingHandle(real_open(path, *args, **kwargs))
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            new_page = Path(temp_dir) / "new.md"
+
+            with (
+                mock.patch.object(Path, "open", failing_open),
+                self.assertRaisesRegex(FilesystemTransactionError, "no space left"),
+            ):
+                create_text_exclusive(new_page, "new text\n")
+
+            self.assertFalse(new_page.exists())
 
     def test_atomic_multi_write_rejects_duplicate_alias_targets_without_mutating_files(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

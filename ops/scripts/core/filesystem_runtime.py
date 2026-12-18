@@ -113,6 +113,33 @@ def atomic_write_text(path: Path, text: str) -> Path:
     return path
 
 
+def create_text_exclusive(path: Path, text: str) -> Path:
+    """Write a new text file and never replace an existing one.
+
+    The create step itself fails with FileExistsError when ``path`` exists, so
+    a file that appears after the caller's own check is left as it is.
+    """
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise FilesystemTransactionError(str(exc)) from exc
+    try:
+        handle = path.open("x", encoding="utf-8")
+    except FileExistsError:
+        raise
+    except OSError as exc:
+        raise FilesystemTransactionError(str(exc)) from exc
+    try:
+        with handle:
+            handle.write(text)
+    except OSError as exc:
+        # The partial file is this call's own; nothing existed here before.
+        with suppress(OSError):
+            path.unlink()
+        raise FilesystemTransactionError(str(exc)) from exc
+    return path
+
+
 def atomic_write_json(path: Path, payload: Any) -> Path:
     return atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
 
