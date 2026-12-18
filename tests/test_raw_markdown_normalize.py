@@ -939,6 +939,30 @@ bad � text
                 self.assertEqual(metadata["title"], "Article about headers")
                 self.assertEqual(written_body.lstrip("\n"), text.lstrip("\n"))
 
+    def test_a_first_line_of_other_whitespace_is_text_not_a_blank_line(self) -> None:
+        # Only spaces and tabs make a blank line. Under a line that holds a
+        # no-break space, "---" is a heading underline, not a delimiter.
+        rest = "---\n\nBody text from https://example.com/article\n"
+        cases = {
+            "no-break space": "\u00a0\n" + rest,
+            "form feed": "\f\n" + rest,
+            "ideographic space after a blank line": "\n\u3000\n" + rest,
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temp_dir:
+                vault = Path(temp_dir)
+                path = vault / "sample.md"
+                path.write_text(text, encoding="utf-8")
+
+                result = apply_raw_markdown_normalization(vault, path)
+
+                self.assertTrue(result.changed)
+                self.assertNotIn("unreadable_frontmatter", result.manual_review_reasons)
+                present, metadata, written_body = split_frontmatter(path.read_text(encoding="utf-8"))
+                self.assertTrue(present)
+                self.assertEqual(metadata["source"], "https://example.com/article")
+                self.assertIn(rest, written_body)
+
     def test_ambiguous_numeric_dates_are_kept_and_flagged(self) -> None:
         from tests.minimal_vault_runtime import seed_minimal_vault
 
@@ -948,7 +972,15 @@ bad � text
             vault = Path(temp_dir)
             seed_minimal_vault(vault)
             path = vault / "article.md"
-            for published, created in (("05/01/2024", "13/01/2024"), ("2024-05-01", "5-1-2024")):
+            # The converter also reads a space before a one-digit day, so the
+            # last three spellings are day-or-month-first questions too.
+            for published, created in (
+                ("05/01/2024", "13/01/2024"),
+                ("2024-05-01", "5-1-2024"),
+                ("05/ 1/2024", "2024-05-02"),
+                ("2024-05-01", "5- 1-2024"),
+                ("05/\u00a01/2024", "2024-05-02"),
+            ):
                 with self.subTest(published=published, created=created):
                     text = f"{header}published: {published}\ncreated: {created}\n{body}"
                     path.write_text(text, encoding="utf-8")

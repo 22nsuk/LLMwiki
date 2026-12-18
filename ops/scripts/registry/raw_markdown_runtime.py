@@ -27,10 +27,13 @@ from ops.scripts.registry.raw_capture_review_runtime import (
 RAW_NORMALIZATION_RECOVERY_PATH = Path("ops/operator/raw-normalization-recovery")
 
 FRONTMATTER_END = re.compile(r"^---(?:\n|\Z)", re.MULTILINE)
-# Blank lines may come first. Four columns of indentation make the line an
+# Blank lines may come first; a blank line holds only spaces and tabs, so a
+# line of other whitespace (a no-break space, say) is text and the "---" under
+# it is a heading underline. Four columns of indentation make the line an
 # indented code block, which is body text and not a frontmatter delimiter.
-FRONTMATTER_LIKE_START_RE = re.compile(r"\A\ufeff?(?:[^\S\n]*\n)* {0,3}---[ \t]*(?:\n|\Z)")
-NUMERIC_DAY_MONTH_DATE_RE = re.compile(r"^(\d{1,2})([/-])(\d{1,2})\2\d{4}$")
+FRONTMATTER_LIKE_START_RE = re.compile(r"\A\ufeff?(?:[ \t]*\n)* {0,3}---[ \t]*(?:\n|\Z)")
+# The numeric formats the date converter reads month-first.
+MONTH_FIRST_NUMERIC_DATE_FORMATS = ("%m/%d/%Y", "%m-%d-%Y")
 FRONTMATTER_FIELD_ORDER = [
     "title",
     "source",
@@ -425,6 +428,10 @@ def _humanize_filename(path: Path) -> str | None:
     return stem or None
 
 
+def _normalized_date_text(text: str) -> str:
+    return text.replace("\u00a0", " ").strip()
+
+
 def _parse_date_to_iso(value: str | None) -> str | None:
     text = _string_value(value)
     if text is None:
@@ -432,8 +439,8 @@ def _parse_date_to_iso(value: str | None) -> str | None:
     if text.lower() == "unknown":
         return "unknown"
 
-    normalized = text.replace("\u00a0", " ").strip()
-    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%m/%d/%Y", "%m-%d-%Y", "%B %d, %Y", "%b %d, %Y"):
+    normalized = _normalized_date_text(text)
+    for fmt in ("%Y-%m-%d", "%Y/%m/%d", *MONTH_FIRST_NUMERIC_DATE_FORMATS, "%B %d, %Y", "%b %d, %Y"):
         try:
             return dt.datetime.strptime(normalized, fmt).date().isoformat()
         except ValueError:
@@ -492,12 +499,22 @@ def _extract_source(document: RawMarkdownDocument) -> str | None:
 
 
 def _is_ambiguous_numeric_date(value: Any) -> bool:
-    """Whether day-first and month-first readings of the value give different dates."""
-    match = NUMERIC_DAY_MONTH_DATE_RE.match(_string_value(value) or "")
-    if match is None:
+    """Whether the converter would read the value month-first while day-first gives another date.
+
+    The test uses the converter's own formats, so it covers every spelling the
+    converter accepts, such as a space before a one-digit day.
+    """
+    text = _string_value(value)
+    if text is None:
         return False
-    first, second = int(match.group(1)), int(match.group(3))
-    return first != second and 1 <= first <= 12 and 1 <= second <= 12
+    normalized = _normalized_date_text(text)
+    for fmt in MONTH_FIRST_NUMERIC_DATE_FORMATS:
+        try:
+            parsed = dt.datetime.strptime(normalized, fmt)
+        except ValueError:
+            continue
+        return parsed.day <= 12 and parsed.day != parsed.month
+    return False
 
 
 def _existing_date(value: Any) -> dt.date | str | None:

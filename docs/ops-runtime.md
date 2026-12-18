@@ -320,7 +320,9 @@ be read from it: a byte order mark or blank line before the opening `---`,
 whitespace after a delimiter, a missing closing delimiter, or invalid YAML. The
 report row then carries empty `metadata`; repair the header by hand before
 normalizing. An opening `---` indented by four or more spaces or a tab is an
-indented code block, not a header, so that file is normalized as body text.
+indented code block, not a header, so that file is normalized as body text. So
+is a file whose first line holds other whitespace, such as a no-break space:
+only spaces and tabs make a blank line, and the `---` under it is a heading.
 Duplicate or colliding YAML keys are the exception to the per-file report: the
 command stops with an error before it writes any source file or the report,
 in report-only mode as well, so fix the keys and rerun. A numeric `published`
