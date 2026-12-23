@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import copy
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         write_local_corpus_policy,
     )
     from ops.scripts.core.runtime_context import RuntimeContext
+    from ops.scripts.core.yaml_runtime import FRONTMATTER_DELIMITER
     from ops.scripts.registry.raw_registry_runtime import (
         ENTRY_ID_RE,
         frontmatter_line_count,
@@ -50,6 +52,7 @@ else:
         write_local_corpus_policy,
     )
     from ops.scripts.core.runtime_context import RuntimeContext
+    from ops.scripts.core.yaml_runtime import FRONTMATTER_DELIMITER
     from ops.scripts.registry.raw_registry_runtime import (
         ENTRY_ID_RE,
         frontmatter_line_count,
@@ -93,19 +96,79 @@ def _entry_corpus_for_shard(path: str) -> str:
     return ""
 
 
+def _unreadable_shard_error(vault: Path, path: Path, text: str, problem: str, repair: str) -> ValueError:
+    hint = " (the file starts with a UTF-8 byte order mark)" if text.startswith("\ufeff") else ""
+    return ValueError(
+        f"file under the raw registry shard root {problem}: "
+        f"{path.relative_to(vault).as_posix()}{hint}; {repair}"
+    )
+
+
 def _require_no_registry_entries(vault: Path, path: Path, text: str) -> None:
     # Skipping a file that holds entries would leave its registrations out of
     # the policy and the export without any diagnostic. Readable frontmatter is
     # left out of the scan: a "####" line there is a YAML comment.
     lines = text.splitlines()
     body = lines[frontmatter_line_count(lines) :]
-    if not any(ENTRY_ID_RE.match(line.strip()) for line in body):
+    if any(ENTRY_ID_RE.match(line.strip()) for line in body):
+        raise _unreadable_shard_error(
+            vault,
+            path,
+            text,
+            "holds registry entries but is not a readable shard",
+            "restore the shard frontmatter",
+        )
+
+
+def _shows_nothing(char: str) -> bool:
+    return char.isspace() or unicodedata.category(char) in {"Cc", "Cf"}
+
+
+def _frontmatter_behind_unseen_characters(text: str) -> dict[str, Any] | None:
+    """Read the frontmatter that only characters which show nothing keep unread.
+
+    Blank lines above the opening delimiter are passed over, and so are
+    whitespace, control and format characters on its own line, such as a byte
+    order mark or a zero-width space. Returns None when the first line that
+    shows anything is not a delimiter.
+    """
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        shown = "".join(char for char in line if not _shows_nothing(char))
+        if shown == FRONTMATTER_DELIMITER:
+            return parse_frontmatter("\n".join([FRONTMATTER_DELIMITER, *lines[index + 1 :]]))
+        if shown:
+            break
+    return None
+
+
+def _require_no_hidden_shard_frontmatter(vault: Path, path: Path, text: str) -> None:
+    # A shard whose frontmatter is not read is left out of the policy and the
+    # export together with every entry in it. The entry scan cannot stand in
+    # for this check: it only knows well-formed entry headings, and a shard
+    # that is left out is never parsed, so a malformed one is not reported.
+    repair = "remove the blank lines or unseen characters at its opening delimiter"
+    try:
+        hidden = _frontmatter_behind_unseen_characters(text)
+    except (ValueError, yaml.YAMLError) as exc:
+        reason = (str(exc).splitlines() or [type(exc).__name__])[0]
+        raise _unreadable_shard_error(
+            vault,
+            path,
+            text,
+            f"has frontmatter that cannot be read ({reason}), so it is not a readable shard",
+            f"repair the frontmatter and {repair}",
+        ) from exc
+    if hidden is None:
         return
-    hint = " (the file starts with a UTF-8 byte order mark)" if text.startswith("\ufeff") else ""
-    raise ValueError(
-        "file under the raw registry shard root holds registry entries but is not a readable shard: "
-        f"{path.relative_to(vault).as_posix()}{hint}; restore the shard frontmatter"
-    )
+    if hidden.get("special_role") == "raw-registry-shard" or hidden.get("page_type") == "registry-shard":
+        raise _unreadable_shard_error(
+            vault,
+            path,
+            text,
+            "has shard frontmatter but is not a readable shard",
+            repair,
+        )
 
 
 def discover_raw_registry_shards(vault: Path) -> list[dict[str, Any]]:
@@ -118,6 +181,7 @@ def discover_raw_registry_shards(vault: Path) -> list[dict[str, Any]]:
         text = path.read_text(encoding="utf-8")
         frontmatter = parse_frontmatter(text)
         if not isinstance(frontmatter, dict):
+            _require_no_hidden_shard_frontmatter(vault, path, text)
             _require_no_registry_entries(vault, path, text)
             continue
         if frontmatter.get("special_role") != "raw-registry-shard":
