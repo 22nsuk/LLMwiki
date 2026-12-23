@@ -10,6 +10,7 @@ from ops.scripts.core.policy_runtime import load_policy
 from ops.scripts.core.registry_exceptions_runtime import (
     RawRegistryInvalidContinuationLineError,
     RawRegistryLegacyCompactEntryError,
+    RawRegistryRepeatedFieldError,
 )
 from ops.scripts.registry.raw_registry_runtime import (
     build_raw_registry_export,
@@ -37,6 +38,68 @@ class RawRegistryRuntimeTest(unittest.TestCase):
             "legacy compact raw registry entries are unsupported",
         ):
             parse_raw_registry_page(FIXTURES / "legacy-compact-semicolon.md")
+
+    def test_field_given_twice_in_one_entry_is_rejected_instead_of_keeping_the_last_value(self) -> None:
+        entry = "#### R-200\n- storage_path: `raw/old.pdf`\n- title: *Old*\n- status: registered-not-ingested\n"
+        pages = {
+            "same spelling": (entry + "- storage_path: `raw/new.pdf`\n", ["storage_path"]),
+            "spelled with a capital and a space": (entry + "- Storage Path: `raw/new.pdf`\n", ["storage_path"]),
+            "same value again": (entry + "- status: registered-not-ingested\n", ["status"]),
+            "another entry's fields under an indented heading line": (
+                entry + "  ### R-201: new item\n- storage_path: `raw/new.pdf`\n- title: *New*\n",
+                ["storage_path", "title"],
+            ),
+            "another entry's fields under an indented comment": (
+                entry + "  # R-201 goes here\n- storage_path: `raw/new.pdf`\n",
+                ["storage_path"],
+            ),
+        }
+        for label, (text, fields) in pages.items():
+            with self.subTest(page=label), tempfile.TemporaryDirectory() as temp_dir:
+                page = Path(temp_dir) / "registry.md"
+                page.write_text(f"# registry\n\n{text}", encoding="utf-8")
+
+                # Before this guard the entry was read with the last value of
+                # each repeated field, and nothing said that one was dropped.
+                with self.assertRaises(RawRegistryRepeatedFieldError) as ctx:
+                    parse_raw_registry_page(page)
+
+                self.assertEqual(ctx.exception.registry_id, "R-200")
+                self.assertEqual(ctx.exception.fields, fields)
+                detail = ctx.exception.diagnostic_detail()
+                self.assertEqual(detail["diagnostic_type"], "raw_registry_repeated_field")
+                self.assertEqual(detail["fields"], fields)
+                for field in fields:
+                    self.assertIn(field, str(ctx.exception))
+
+    def test_a_field_name_that_only_shows_up_again_is_not_a_repeated_field(self) -> None:
+        entry = "#### R-200\n- storage_path: `raw/old.pdf`\n- title: *Old*\n"
+        pages = {
+            "same field in the next entry": (entry + "\n#### R-201\n- storage_path: `raw/new.pdf`\n", 2, {}),
+            "field name in a block string": (
+                entry + "- note: |\n    storage_path: `raw/quoted.pdf`\n",
+                1,
+                {"note": "storage_path: `raw/quoted.pdf`"},
+            ),
+            "list with the same item twice": (
+                entry + "- domains:\n  - `alpha`\n  - `alpha`\n",
+                1,
+                {"domains": ["alpha", "alpha"]},
+            ),
+        }
+        for label, (text, count, extra) in pages.items():
+            with self.subTest(page=label), tempfile.TemporaryDirectory() as temp_dir:
+                page = Path(temp_dir) / "registry.md"
+                page.write_text(f"# registry\n\n{text}", encoding="utf-8")
+
+                entries = parse_raw_registry_page(page)
+
+                self.assertEqual(len(entries), count)
+                self.assertEqual(entries[0]["registry_id"], "R-200")
+                self.assertEqual(entries[0]["storage_path"], "raw/old.pdf")
+                self.assertEqual(entries[0]["title"], "Old")
+                for key, value in extra.items():
+                    self.assertEqual(entries[0][key], value)
 
     def test_invalid_registry_continuation_line_uses_typed_exception(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

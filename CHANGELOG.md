@@ -20,6 +20,8 @@
   after the check is not replaced, and a save that fails leaves no file behind.
   On a filesystem without hard links `render` writes no new page and says so;
   `--overwrite-existing` still writes there, by replacing.
+- Raw registry parsing rejects an entry that gives a field more than once,
+  instead of keeping the last value and dropping the others without a word.
 
 ## 2026-10 — Git-based distribution
 

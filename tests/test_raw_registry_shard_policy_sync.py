@@ -430,6 +430,63 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
                 export_main([*args, *approval])
             self.assertEqual(destination.read_bytes(), new_bytes)
 
+    def test_export_rejects_a_repeated_field_instead_of_exporting_its_last_value(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            relative = "system/system-raw-registry/wiki/new-test-shard.md"
+
+            def entry(heading: str, name: str) -> str:
+                return (
+                    f"{heading}\n"
+                    f"- storage_path: `raw/{name}.pdf`\n"
+                    f"- display_path: `raw/{name}.pdf`\n"
+                    f"- title: *Synthetic entry {name}*\n"
+                    "- type: news-snapshot\n- corpus: wiki\n"
+                    f"- target_page: `source--{name}`\n- status: registered-not-ingested\n"
+                )
+
+            def write_shard(body: str) -> None:
+                shard = vault / relative
+                shard.parent.mkdir(parents=True, exist_ok=True)
+                shard.write_text(
+                    _new_shard_page(relative).replace(
+                        "## Registered raw sources\n- none", f"## Registered raw sources\n{body}",
+                    ),
+                    encoding="utf-8",
+                )
+
+            for name in ("old", "new"):
+                (vault / f"raw/{name}.pdf").write_bytes(name.encode())
+            write_shard(entry("#### R-300", "old"))
+            write_policy(vault, DEFAULT_POLICY_PATH)
+            args = ["--vault", str(vault), "--out", "generated/registry/export.json"]
+            destination = vault / "generated/registry/export.json"
+            export_main(args)
+            exported = destination.read_bytes()
+            self.assertIn(b"raw/old.pdf", exported)
+
+            # Before this guard the export succeeded with R-300 pointing at
+            # raw/new.pdf, the second shard without R-301, and the check passed.
+            shards = {
+                "one field again": entry("#### R-300", "old") + "- storage_path: `raw/new.pdf`\n",
+                "a second entry's fields under an indented heading line": (
+                    entry("#### R-300", "old") + entry("  ### R-301: new item", "new")
+                ),
+            }
+            for label, body in shards.items():
+                with self.subTest(shard=label):
+                    write_shard(body)
+                    with self.assertRaisesRegex(ValueError, "R-300 gives a field more than once: .*storage_path"):
+                        export_main(args)
+                    self.assertEqual(destination.read_bytes(), exported)
+                    checked = invoke_cli_main(export_main, [*args, "--check"])
+                    self.assertEqual(checked.exit_code, 1)
+                    report = json.loads(checked.stdout)
+                    self.assertEqual(report["check_status"], "candidate_unavailable")
+                    self.assertIn("storage_path", report["reason"])
+                    self.assertEqual(destination.read_bytes(), exported)
+
     def test_export_preserves_unusable_previous_history(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir)
