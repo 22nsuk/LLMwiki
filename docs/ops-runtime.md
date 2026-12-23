@@ -320,13 +320,12 @@ be read from it: a byte order mark or blank line before the opening `---`,
 whitespace after a delimiter, a missing closing delimiter, or invalid YAML. The
 report row then carries empty `metadata`; repair the header by hand before
 normalizing. An opening `---` indented by four or more spaces or a tab is an
-indented code block, not a header, so that file is normalized as body text. So
-is a file whose first line holds other whitespace, such as a no-break space:
-only spaces and tabs make a blank line, and the `---` under it is a heading.
-On the opening delimiter's own line, a character that does not show counts as
-whitespace, before or after the `---`: a no-break space, another Unicode space,
-or a zero-width or direction mark there is reported as `unreadable_frontmatter`
-too.
+indented code block, not a header, so that file is normalized as body text. A
+character that does not show counts as whitespace here: a no-break space,
+another Unicode space, or a zero-width or direction mark. A line above the
+opening `---` that holds only such characters is a blank line, and such a
+character before or after the `---` on its own line does not make it text, so
+both files are reported as `unreadable_frontmatter` too.
 Duplicate or colliding YAML keys are the exception to the per-file report: the
 command stops with an error before it writes any source file or the report,
 in report-only mode as well, so fix the keys and rerun. A numeric `published`

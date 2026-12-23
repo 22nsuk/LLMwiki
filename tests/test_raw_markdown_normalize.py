@@ -876,6 +876,10 @@ bad � text
             "zero-width space after opening delimiter": "---\u200b\n" + block[4:] + body,
             "left-to-right mark after opening delimiter": "---\u200e\n" + block[4:] + body,
             "no-break space before opening delimiter": "\u00a0" + block + body,
+            "line of no-break space above the block": "\u00a0\n" + block + body,
+            "line of form feed above the block": "\f\n" + block + body,
+            "line of zero-width space above the block": "\u200b\n" + block + body,
+            "blank line, then a line of ideographic space": "\n\u3000\n" + block + body,
             "space after closing delimiter": block[:-4] + "---  \n" + body,
             "no closing delimiter": block[:-4] + body,
             "unquoted colon in title": block.replace('"Recorded Title"', "Recorded: Title") + body,
@@ -947,14 +951,34 @@ bad � text
                 self.assertEqual(metadata["title"], "Article about headers")
                 self.assertEqual(written_body.lstrip("\n"), text.lstrip("\n"))
 
-    def test_a_first_line_of_other_whitespace_is_text_not_a_blank_line(self) -> None:
-        # Only spaces and tabs make a blank line. Under a line that holds a
-        # no-break space, "---" is a heading underline, not a delimiter.
+    def test_a_line_that_shows_nothing_above_the_opening_dashes_is_a_blank_line(self) -> None:
+        # A line holding only a no-break space looks blank, so the "---" under
+        # it opens like frontmatter, as it does under a line of spaces. Without
+        # a block to read the file is left as it is and goes to manual review.
         rest = "---\n\nBody text from https://example.com/article\n"
         cases = {
             "no-break space": "\u00a0\n" + rest,
             "form feed": "\f\n" + rest,
             "ideographic space after a blank line": "\n\u3000\n" + rest,
+            "spaces and a tab": " \t\n" + rest,
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temp_dir:
+                vault = Path(temp_dir)
+                path = vault / "sample.md"
+                path.write_bytes(text.encode("utf-8"))
+
+                result = apply_raw_markdown_normalization(vault, path)
+
+                self.assertFalse(result.changed)
+                self.assertEqual(result.manual_review_reasons[0], "unreadable_frontmatter")
+                self.assertEqual(path.read_bytes(), text.encode("utf-8"))
+
+    def test_text_above_the_opening_dashes_keeps_them_from_being_a_delimiter(self) -> None:
+        rest = "---\n\nBody text from https://example.com/article\n"
+        cases = {
+            "word": "Intro\n" + rest,
+            "word after a line of no-break space": "\u00a0\nIntro\n" + rest,
         }
         for name, text in cases.items():
             with self.subTest(case=name), tempfile.TemporaryDirectory() as temp_dir:

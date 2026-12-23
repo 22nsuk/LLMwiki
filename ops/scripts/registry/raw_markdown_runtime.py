@@ -33,9 +33,9 @@ FRONTMATTER_END = re.compile(r"^---(?:\n|\Z)", re.MULTILINE)
 _UNSEEN_FORMAT = r"\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff"
 _UNSEEN = rf"(?:[^\S\n]|[{_UNSEEN_FORMAT}])"
 _UNSEEN_NOT_INDENTATION = rf"(?:[^\S \t\n]|[{_UNSEEN_FORMAT}])"
-# Blank lines may come first; a blank line holds only spaces and tabs, so a
-# line of other whitespace (a no-break space, say) is text and the "---" under
-# it is a heading underline. Four columns of indentation make the line an
+# Lines that show nothing may come first: a line holding only a no-break
+# space, say, looks blank to a person, and writing a new header above the block
+# under it would leave two. Four columns of indentation make the line an
 # indented code block, which is body text and not a frontmatter delimiter.
 # On the delimiter's own line, characters that do not show may stand before or
 # after the "---": the block still reads as frontmatter to a person, and the
@@ -43,7 +43,7 @@ _UNSEEN_NOT_INDENTATION = rf"(?:[^\S \t\n]|[{_UNSEEN_FORMAT}])"
 # mark is taken off, so the mark cannot pass for such a character in front of
 # an indented code block.
 FRONTMATTER_LIKE_START_RE = re.compile(
-    rf"\A(?:[ \t]*\n)* {{0,3}}(?:{_UNSEEN_NOT_INDENTATION}{_UNSEEN}*)?---{_UNSEEN}*(?:\n|\Z)"
+    rf"\A(?:{_UNSEEN}*\n)* {{0,3}}(?:{_UNSEEN_NOT_INDENTATION}{_UNSEEN}*)?---{_UNSEEN}*(?:\n|\Z)"
 )
 # The numeric formats the date converter reads month-first.
 MONTH_FIRST_NUMERIC_DATE_FORMATS = ("%m/%d/%Y", "%m-%d-%Y")
