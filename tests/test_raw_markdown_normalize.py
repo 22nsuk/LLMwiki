@@ -871,6 +871,11 @@ bad � text
             "leading blank line": "\n" + block + body,
             "whitespace-only line, then three spaces before the delimiter": " \t\n   " + block + body,
             "space after opening delimiter": "--- \n" + block[4:] + body,
+            "no-break space after opening delimiter": "---\u00a0\n" + block[4:] + body,
+            "space and ideographic space after opening delimiter": "--- \u3000\n" + block[4:] + body,
+            "zero-width space after opening delimiter": "---\u200b\n" + block[4:] + body,
+            "left-to-right mark after opening delimiter": "---\u200e\n" + block[4:] + body,
+            "no-break space before opening delimiter": "\u00a0" + block + body,
             "space after closing delimiter": block[:-4] + "---  \n" + body,
             "no closing delimiter": block[:-4] + body,
             "unquoted colon in title": block.replace('"Recorded Title"', "Recorded: Title") + body,
@@ -963,6 +968,28 @@ bad � text
                 self.assertEqual(metadata["source"], "https://example.com/article")
                 self.assertIn(rest, written_body)
 
+    def test_text_that_shows_after_the_opening_dashes_is_not_a_delimiter(self) -> None:
+        rest = "\nBody text from https://example.com/article\n"
+        cases = {
+            "word after a space": "--- draft\n" + rest,
+            "word after a no-break space": "---\u00a0draft\n" + rest,
+            "four dashes": "----\n" + rest,
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temp_dir:
+                vault = Path(temp_dir)
+                path = vault / "sample.md"
+                path.write_text(text, encoding="utf-8")
+
+                result = apply_raw_markdown_normalization(vault, path)
+
+                self.assertTrue(result.changed)
+                self.assertNotIn("unreadable_frontmatter", result.manual_review_reasons)
+                present, metadata, written_body = split_frontmatter(path.read_text(encoding="utf-8"))
+                self.assertTrue(present)
+                self.assertEqual(metadata["source"], "https://example.com/article")
+                self.assertIn(text, written_body)
+
     def test_ambiguous_numeric_dates_are_kept_and_flagged(self) -> None:
         from tests.minimal_vault_runtime import seed_minimal_vault
 
@@ -1004,6 +1031,42 @@ bad � text
                     self.assertEqual(row["metadata"]["published"], expected)
                     self.assertNotIn("ambiguous_date", row["manual_review_reasons"])
                     self.assertEqual(split_frontmatter(path.read_text(encoding="utf-8"))[1]["published"], expected)
+
+    def test_ambiguous_date_keeps_its_recorded_value_with_outer_whitespace(self) -> None:
+        from tests.minimal_vault_runtime import seed_minimal_vault
+
+        title = 'title: "Article"\n'
+        source = 'source: "https://example.com/article"\n'
+        body = "---\n\n# Article\n\nBody.\n"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            path = vault / "article.md"
+            for recorded in (" 05/01/2024 ", "\u00a005/01/2024\u00a0", "  5-1-2024\t"):
+                dates = f"published: {json.dumps(recorded)}\ncreated: unknown\n"
+                with self.subTest(recorded=recorded, header="complete"):
+                    text = f"---\n{title}{source}{dates}{body}"
+                    path.write_text(text, encoding="utf-8")
+
+                    row = build_report(vault, path, write=True, context=fixed_context())["results"][0]
+
+                    self.assertEqual(path.read_text(encoding="utf-8"), text)
+                    self.assertFalse(row["changed"])
+                    self.assertEqual(row["metadata"]["published"], recorded)
+                    self.assertIn("ambiguous_date", row["manual_review_reasons"])
+
+                # Without a title the header is written again, for the title.
+                with self.subTest(recorded=recorded, header="rewritten for the title"):
+                    path.write_text(f"---\n{source}{dates}{body}", encoding="utf-8")
+
+                    row = build_report(vault, path, write=True, context=fixed_context())["results"][0]
+
+                    self.assertTrue(row["changed"])
+                    self.assertEqual(row["metadata"]["published"], recorded)
+                    self.assertIn("ambiguous_date", row["manual_review_reasons"])
+                    written = split_frontmatter(path.read_text(encoding="utf-8"))[1]
+                    self.assertEqual(written["title"], "Article")
+                    self.assertEqual(written["published"], recorded)
 
     def test_build_report_in_write_mode_writes_changes(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

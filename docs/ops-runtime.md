@@ -323,11 +323,16 @@ normalizing. An opening `---` indented by four or more spaces or a tab is an
 indented code block, not a header, so that file is normalized as body text. So
 is a file whose first line holds other whitespace, such as a no-break space:
 only spaces and tabs make a blank line, and the `---` under it is a heading.
+On the opening delimiter's own line, a character that does not show counts as
+whitespace, before or after the `---`: a no-break space, another Unicode space,
+or a zero-width or direction mark there is reported as `unreadable_frontmatter`
+too.
 Duplicate or colliding YAML keys are the exception to the per-file report: the
 command stops with an error before it writes any source file or the report,
 in report-only mode as well, so fix the keys and rerun. A numeric `published`
 or `created` value whose day-first and month-first readings differ, such as
-`05/01/2024`, is kept as recorded and reported as `ambiguous_date`.
+`05/01/2024`, is kept as recorded, whitespace around it included, and reported
+as `ambiguous_date`.
 
 Markdown capture review runs through the existing normalization report, wiki
 lint and intake source-quality report. `raw_markdown_normalize` adds

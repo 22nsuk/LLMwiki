@@ -27,11 +27,22 @@ from ops.scripts.registry.raw_capture_review_runtime import (
 RAW_NORMALIZATION_RECOVERY_PATH = Path("ops/operator/raw-normalization-recovery")
 
 FRONTMATTER_END = re.compile(r"^---(?:\n|\Z)", re.MULTILINE)
+# What shows nothing on a line: Unicode whitespace other than the line break,
+# and the format characters without a glyph (soft hyphen, zero-width and
+# direction marks, byte order mark).
+_UNSEEN_FORMAT = r"\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff"
+_UNSEEN = rf"(?:[^\S\n]|[{_UNSEEN_FORMAT}])"
+_UNSEEN_NOT_INDENTATION = rf"(?:[^\S \t\n]|[{_UNSEEN_FORMAT}])"
 # Blank lines may come first; a blank line holds only spaces and tabs, so a
 # line of other whitespace (a no-break space, say) is text and the "---" under
 # it is a heading underline. Four columns of indentation make the line an
 # indented code block, which is body text and not a frontmatter delimiter.
-FRONTMATTER_LIKE_START_RE = re.compile(r"\A\ufeff?(?:[ \t]*\n)* {0,3}---[ \t]*(?:\n|\Z)")
+# On the delimiter's own line, characters that do not show may stand before or
+# after the "---": the block still reads as frontmatter to a person, and the
+# parser cannot read it.
+FRONTMATTER_LIKE_START_RE = re.compile(
+    rf"\A\ufeff?(?:[ \t]*\n)* {{0,3}}(?:{_UNSEEN_NOT_INDENTATION}{_UNSEEN}*)?---{_UNSEEN}*(?:\n|\Z)"
+)
 # The numeric formats the date converter reads month-first.
 MONTH_FIRST_NUMERIC_DATE_FORMATS = ("%m/%d/%Y", "%m-%d-%Y")
 FRONTMATTER_FIELD_ORDER = [
@@ -520,10 +531,11 @@ def _is_ambiguous_numeric_date(value: Any) -> bool:
 def _existing_date(value: Any) -> dt.date | str | None:
     if isinstance(value, dt.date):
         return value
+    if _is_ambiguous_numeric_date(value):
+        # Rewriting it as ISO would record one of the two readings as fact. The
+        # trimmed text only decides the question; the recorded value is kept.
+        return str(value)
     text = _string_value(value)
-    if _is_ambiguous_numeric_date(text):
-        # Rewriting it as ISO would record one of the two readings as fact.
-        return text
     return _parse_date_to_iso(text) or text
 
 
