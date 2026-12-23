@@ -207,6 +207,58 @@ class RawRegistryRuntimeTest(unittest.TestCase):
         self.assertEqual([entry["registry_id"] for entry in entries], ["R-200"])
         self.assertEqual(entries[0]["title"], "#### Quoted heading inside a field\n")
 
+    def test_indented_heading_text_under_an_open_entry_is_rejected_instead_of_read_as_a_comment(self) -> None:
+        old_fields = "- storage_path: `raw/old.pdf`\n- status: registered-not-ingested\n"
+        new_fields = "- storage_path: `raw/new.pdf`\n- status: registered-not-ingested\n"
+        block_string = "- title: |\n    Text of the title\n"
+        cases = {
+            "two spaces": (old_fields, "  #### R-201: new item"),
+            "four spaces": (old_fields, "    #### R-201: new item"),
+            "lowercase id": (old_fields, "  #### r-201"),
+            "no text": (old_fields, "  ####"),
+            "first line of the entry": ("", "  #### R-201: new item"),
+            "outdented from a block string": (old_fields + block_string, "  #### R-201: new item"),
+        }
+        for label, (fields, line) in cases.items():
+            with self.subTest(line=label), tempfile.TemporaryDirectory() as temp_dir:
+                page = Path(temp_dir) / "registry.md"
+                page.write_text(
+                    f"# registry\n\n## Registered raw sources\n#### R-200\n{fields}{line}\n{new_fields}",
+                    encoding="utf-8",
+                )
+
+                # Read as a YAML comment, the line let the fields under it
+                # replace R-200's values, and R-201 was never registered.
+                with self.assertRaises(RawRegistryInvalidContinuationLineError) as ctx:
+                    parse_raw_registry_page(page)
+
+                self.assertEqual(ctx.exception.registry_id, "R-200")
+                self.assertEqual(ctx.exception.line, line)
+
+    def test_block_string_text_and_an_indented_entry_heading_are_not_taken_for_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            page = Path(temp_dir) / "registry.md"
+            page.write_text(
+                "# registry\n\n"
+                "## Registered raw sources\n"
+                "#### R-200\n"
+                "- storage_path: `raw/a.pdf`\n"
+                "- title: |\n"
+                "    First line\n"
+                "    #### R-999: text of the title\n"
+                "- status: registered-not-ingested\n"
+                "  #### R-201\n"
+                "- storage_path: `raw/b.pdf`\n"
+                "- status: registered-not-ingested\n",
+                encoding="utf-8",
+            )
+
+            entries = parse_raw_registry_page(page)
+
+        self.assertEqual([entry["registry_id"] for entry in entries], ["R-200", "R-201"])
+        self.assertEqual(entries[0]["title"], "First line\n#### R-999: text of the title\n")
+        self.assertEqual([entry["storage_path"] for entry in entries], ["raw/a.pdf", "raw/b.pdf"])
+
     def test_path_aliases_and_content_sha256_are_normalized(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             page = Path(temp_dir) / "registry.md"

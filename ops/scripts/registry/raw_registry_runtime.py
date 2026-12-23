@@ -25,7 +25,11 @@ from ops.scripts.core.registry_exceptions_runtime import (
     RawRegistryYamlParseError,
     raw_registry_exception_detail,
 )
-from ops.scripts.core.yaml_runtime import parse_simple_yaml, read_frontmatter_block
+from ops.scripts.core.yaml_runtime import (
+    parse_simple_yaml,
+    read_frontmatter_block,
+    yaml_ignores_line,
+)
 
 ENTRY_ID_RE = re.compile(r"^####\s+([A-Z]-\d+(?:-[A-Z]-\d+)?)\s*$")
 ENTRY_HEADING_LEVEL_RE = re.compile(r"^####(?!#)")
@@ -515,6 +519,7 @@ def parse_registry_entry_lines(registry_id: str, entry_lines: list[str]) -> dict
         raise RawRegistryEntryNoFieldsError(registry_id)
 
     yaml_lines: list[str] = []
+    heading_shaped: list[int] = []
     for line in entry_lines:
         if not line.strip():
             yaml_lines.append("")
@@ -534,12 +539,20 @@ def parse_registry_entry_lines(registry_id: str, entry_lines: list[str]) -> dict
                 f"  - {json.dumps(normalize_field(line[4:].strip()), ensure_ascii=False)}"
             )
             continue
+        if ENTRY_HEADING_LEVEL_RE.match(line.strip()):
+            heading_shaped.append(len(yaml_lines))
         yaml_lines.append(line)
 
     try:
         entry = parse_simple_yaml("\n".join(yaml_lines))
     except ValueError as exc:
         raise RawRegistryYamlParseError(registry_id, str(exc)) from exc
+    for index in heading_shaped:
+        if yaml_ignores_line(yaml_lines, index):
+            # Indented, the line is a YAML comment. Skipping it would hand the
+            # fields under it to this entry, replace this entry's values and
+            # drop the registration the line was meant to open.
+            raise RawRegistryInvalidContinuationLineError(registry_id, yaml_lines[index])
     if "storage_path" in entry:
         entry["storage_path"] = normalize_registry_locator(entry["storage_path"])
     if "display_path" in entry:

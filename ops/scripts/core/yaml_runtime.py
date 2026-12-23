@@ -139,6 +139,19 @@ def parse_simple_yaml(text: str, *, for_rewrite: bool = False) -> dict[str, Any]
     return data
 
 
+def yaml_ignores_line(lines: list[str], index: int) -> bool:
+    """Tell whether YAML reads ``lines[index]`` as a comment.
+
+    A comment carries no data, so the text parses to the same value without
+    the line. A line of a block string is text, and the value changes.
+    """
+    remaining = [*lines[:index], *lines[index + 1 :]]
+    try:
+        return parse_simple_yaml("\n".join(remaining)) == parse_simple_yaml("\n".join(lines))
+    except (ValueError, yaml.YAMLError):
+        return False
+
+
 FRONTMATTER_DELIMITER = "---"
 
 

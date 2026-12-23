@@ -19,6 +19,7 @@ from ops.scripts.core.policy_runtime import (
     write_local_corpus_policy,
 )
 from ops.scripts.core.registry_exceptions_runtime import (
+    RawRegistryInvalidContinuationLineError,
     RawRegistryInvalidEntryHeadingError,
 )
 from ops.scripts.core.runtime_context import RuntimeContext
@@ -415,6 +416,57 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
             report = json.loads(checked.stdout)
             self.assertEqual(report["check_status"], "candidate_unavailable")
             self.assertIn("R-201: Synthetic title", report["reason"])
+
+    def test_export_rejects_indented_heading_text_instead_of_rewriting_the_entry_above(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            relative = "system/system-raw-registry/wiki/new-test-shard.md"
+
+            def entry(heading: str, name: str) -> str:
+                return (
+                    f"{heading}\n"
+                    f"- storage_path: `raw/{name}.pdf`\n"
+                    f"- display_path: `raw/{name}.pdf`\n"
+                    f"- title: *Synthetic entry {name}*\n"
+                    "- type: news-snapshot\n- corpus: wiki\n"
+                    f"- target_page: `source--{name}`\n- status: registered-not-ingested\n"
+                )
+
+            def write_shard(body: str) -> None:
+                shard = vault / relative
+                shard.parent.mkdir(parents=True, exist_ok=True)
+                shard.write_text(
+                    _new_shard_page(relative).replace(
+                        "## Registered raw sources\n- none", f"## Registered raw sources\n{body}",
+                    ),
+                    encoding="utf-8",
+                )
+
+            for name in ("old", "new"):
+                (vault / f"raw/{name}.pdf").write_bytes(name.encode())
+            write_shard(entry("#### R-300", "old"))
+            write_policy(vault, DEFAULT_POLICY_PATH)
+            args = ["--vault", str(vault), "--out", "generated/registry/export.json"]
+            destination = vault / "generated/registry/export.json"
+            export_main(args)
+            exported = destination.read_bytes()
+            self.assertIn(b"raw/old.pdf", exported)
+
+            # Before this guard the export succeeded, R-300 pointed at
+            # raw/new.pdf, R-301 was absent, and the check passed.
+            write_shard(entry("#### R-300", "old") + entry("  #### R-301: new item", "new"))
+            with self.assertRaises(RawRegistryInvalidContinuationLineError) as ctx:
+                export_main(args)
+            self.assertEqual(ctx.exception.registry_id, "R-300")
+            self.assertEqual(ctx.exception.line, "  #### R-301: new item")
+            self.assertEqual(destination.read_bytes(), exported)
+            checked = invoke_cli_main(export_main, [*args, "--check"])
+            self.assertEqual(checked.exit_code, 1)
+            report = json.loads(checked.stdout)
+            self.assertEqual(report["check_status"], "candidate_unavailable")
+            self.assertIn("R-301: new item", report["reason"])
+            self.assertEqual(destination.read_bytes(), exported)
 
     def test_unreadable_shard_with_entries_is_rejected_instead_of_skipped(self) -> None:
         relative = "system/system-raw-registry/wiki/new-test-shard.md"

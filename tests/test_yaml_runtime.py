@@ -11,6 +11,7 @@ from ops.scripts.core.yaml_runtime import (
     YamlKeyCollision,
     dump_simple_yaml,
     parse_simple_yaml,
+    yaml_ignores_line,
 )
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -39,6 +40,20 @@ class YamlRuntimeTest(unittest.TestCase):
         data = parse_simple_yaml(text)
         self.assertEqual(data["note"], "line one\nline two\n")
         self.assertEqual(data["aliases"], ["alpha", "beta"])
+
+    def test_yaml_ignores_line_tells_a_comment_from_block_string_text(self) -> None:
+        lines = [
+            "title: |",
+            "    #### text of the title",
+            "  #### a comment: outdented from the text, it ends the block string",
+            'status: "kept"',
+        ]
+
+        self.assertFalse(yaml_ignores_line(lines, 1))
+        self.assertTrue(yaml_ignores_line(lines, 2))
+        self.assertFalse(yaml_ignores_line(lines, 3))
+        # Text that does not parse has no comments to tell apart.
+        self.assertFalse(yaml_ignores_line(["broken: [", "# comment"], 1))
 
     def test_timestamp_tags_and_date_like_strings_survive_both_readers(self) -> None:
         data = {"values": ["2025-12-03", dt.date(2025, 12, 3), dt.datetime(2025, 12, 3, tzinfo=dt.UTC)]}
