@@ -928,6 +928,9 @@ bad � text
             "four spaces": "    " + code_block.format(indent="    ") + rest,
             "tab": "\t" + code_block.format(indent="\t") + rest,
             "blank line, then four spaces": "\n    " + code_block.format(indent="    ") + rest,
+            # The mark is not part of the first line, so the indentation counts.
+            "byte order mark, then four spaces": "\ufeff    " + code_block.format(indent="    ") + rest,
+            "byte order mark, then tab": "\ufeff\t" + code_block.format(indent="\t") + rest,
         }
         for name, text in cases.items():
             with self.subTest(case=name), tempfile.TemporaryDirectory() as temp_dir:
@@ -1042,7 +1045,15 @@ bad � text
             vault = Path(temp_dir)
             seed_minimal_vault(vault)
             path = vault / "article.md"
-            for recorded in (" 05/01/2024 ", "\u00a005/01/2024\u00a0", "  5-1-2024\t"):
+            # U+0085 is a line break to a YAML reader: written bare, it comes
+            # back as a space, so the value read again is what is compared.
+            for recorded in (
+                " 05/01/2024 ",
+                "\u00a005/01/2024\u00a0",
+                "  5-1-2024\t",
+                "\u008505/01/2024\u0085",
+                "\u202805/01/2024\u2029",
+            ):
                 dates = f"published: {json.dumps(recorded)}\ncreated: unknown\n"
                 with self.subTest(recorded=recorded, header="complete"):
                     text = f"---\n{title}{source}{dates}{body}"

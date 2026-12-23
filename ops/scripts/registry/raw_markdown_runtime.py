@@ -39,9 +39,11 @@ _UNSEEN_NOT_INDENTATION = rf"(?:[^\S \t\n]|[{_UNSEEN_FORMAT}])"
 # indented code block, which is body text and not a frontmatter delimiter.
 # On the delimiter's own line, characters that do not show may stand before or
 # after the "---": the block still reads as frontmatter to a person, and the
-# parser cannot read it.
+# parser cannot read it. The pattern is matched after the file's byte order
+# mark is taken off, so the mark cannot pass for such a character in front of
+# an indented code block.
 FRONTMATTER_LIKE_START_RE = re.compile(
-    rf"\A\ufeff?(?:[ \t]*\n)* {{0,3}}(?:{_UNSEEN_NOT_INDENTATION}{_UNSEEN}*)?---{_UNSEEN}*(?:\n|\Z)"
+    rf"\A(?:[ \t]*\n)* {{0,3}}(?:{_UNSEEN_NOT_INDENTATION}{_UNSEEN}*)?---{_UNSEEN}*(?:\n|\Z)"
 )
 # The numeric formats the date converter reads month-first.
 MONTH_FIRST_NUMERIC_DATE_FORMATS = ("%m/%d/%Y", "%m-%d-%Y")
@@ -807,7 +809,7 @@ def normalize_raw_markdown_file(vault: Path, path: Path) -> RawMarkdownNormaliza
     quality = _quality_report(vault, document, cleaned_body, removed_noise_classes)
     # The file opens like frontmatter, but no block could be read from it.
     unreadable_frontmatter = not document.frontmatter_present and bool(
-        FRONTMATTER_LIKE_START_RE.match(_normalized_newlines(document.text))
+        FRONTMATTER_LIKE_START_RE.match(_normalized_newlines(document.text).removeprefix("\ufeff"))
     )
 
     manual_review_reasons: list[str] = []
