@@ -235,6 +235,35 @@ class RawRegistryRuntimeTest(unittest.TestCase):
                 self.assertEqual(ctx.exception.registry_id, "R-200")
                 self.assertEqual(ctx.exception.line, line)
 
+    def test_heading_text_after_a_block_string_is_rejected_whatever_follows_it(self) -> None:
+        # Without the heading line, the comment under it would continue the
+        # block string. Whether the heading line is text must not be decided
+        # by parsing the entry again without it.
+        cases = {
+            "comment at the text's indentation": "    # editor note\n",
+            "deeper comment": "        # editor note\n",
+            "blank line, then a comment": "\n    # editor note\n",
+            "second heading-shaped comment": "    #### R-202: another item\n",
+        }
+        for label, under in cases.items():
+            with self.subTest(under=label), tempfile.TemporaryDirectory() as temp_dir:
+                page = Path(temp_dir) / "registry.md"
+                page.write_text(
+                    "# registry\n\n## Registered raw sources\n#### R-200\n"
+                    "- storage_path: `raw/old.pdf`\n- status: registered-not-ingested\n"
+                    "- path_aliases: |\n    raw/old-alias.pdf\n"
+                    "  #### R-201: new item\n"
+                    f"{under}"
+                    "- storage_path: `raw/new.pdf`\n- status: registered-not-ingested\n",
+                    encoding="utf-8",
+                )
+
+                with self.assertRaises(RawRegistryInvalidContinuationLineError) as ctx:
+                    parse_raw_registry_page(page)
+
+                self.assertEqual(ctx.exception.registry_id, "R-200")
+                self.assertEqual(ctx.exception.line, "  #### R-201: new item")
+
     def test_block_string_text_and_an_indented_entry_heading_are_not_taken_for_comments(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             page = Path(temp_dir) / "registry.md"
@@ -246,6 +275,7 @@ class RawRegistryRuntimeTest(unittest.TestCase):
                 "- title: |\n"
                 "    First line\n"
                 "    #### R-999: text of the title\n"
+                "    # text as well\n"
                 "- status: registered-not-ingested\n"
                 "  #### R-201\n"
                 "- storage_path: `raw/b.pdf`\n"
@@ -256,7 +286,7 @@ class RawRegistryRuntimeTest(unittest.TestCase):
             entries = parse_raw_registry_page(page)
 
         self.assertEqual([entry["registry_id"] for entry in entries], ["R-200", "R-201"])
-        self.assertEqual(entries[0]["title"], "First line\n#### R-999: text of the title\n")
+        self.assertEqual(entries[0]["title"], "First line\n#### R-999: text of the title\n# text as well\n")
         self.assertEqual([entry["storage_path"] for entry in entries], ["raw/a.pdf", "raw/b.pdf"])
 
     def test_path_aliases_and_content_sha256_are_normalized(self) -> None:

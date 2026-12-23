@@ -139,17 +139,20 @@ def parse_simple_yaml(text: str, *, for_rewrite: bool = False) -> dict[str, Any]
     return data
 
 
-def yaml_ignores_line(lines: list[str], index: int) -> bool:
-    """Tell whether YAML reads ``lines[index]`` as a comment.
+def yaml_line_is_scalar_text(lines: list[str], index: int) -> bool:
+    """Tell whether ``lines[index]`` lies inside a scalar that began before it.
 
-    A comment carries no data, so the text parses to the same value without
-    the line. A line of a block string is text, and the value changes.
+    Such a line is text of that scalar whatever it looks like: a line of a
+    block string, or a later line of a quoted one. The scanner's own token
+    positions decide it, so the lines after it cannot change the answer.
     """
-    remaining = [*lines[:index], *lines[index + 1 :]]
-    try:
-        return parse_simple_yaml("\n".join(remaining)) == parse_simple_yaml("\n".join(lines))
-    except (ValueError, yaml.YAMLError):
-        return False
+    line = lines[index]
+    offset = sum(len(earlier) + 1 for earlier in lines[:index]) + len(line) - len(line.lstrip())
+    return any(
+        token.start_mark.index < offset < token.end_mark.index
+        for token in yaml.scan("\n".join(lines), Loader=yaml.SafeLoader)
+        if isinstance(token, yaml.ScalarToken)
+    )
 
 
 FRONTMATTER_DELIMITER = "---"

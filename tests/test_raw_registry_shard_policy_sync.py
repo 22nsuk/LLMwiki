@@ -455,18 +455,29 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
 
             # Before this guard the export succeeded, R-300 pointed at
             # raw/new.pdf, R-301 was absent, and the check passed.
-            write_shard(entry("#### R-300", "old") + entry("  #### R-301: new item", "new"))
-            with self.assertRaises(RawRegistryInvalidContinuationLineError) as ctx:
-                export_main(args)
-            self.assertEqual(ctx.exception.registry_id, "R-300")
-            self.assertEqual(ctx.exception.line, "  #### R-301: new item")
-            self.assertEqual(destination.read_bytes(), exported)
-            checked = invoke_cli_main(export_main, [*args, "--check"])
-            self.assertEqual(checked.exit_code, 1)
-            report = json.loads(checked.stdout)
-            self.assertEqual(report["check_status"], "candidate_unavailable")
-            self.assertIn("R-301: new item", report["reason"])
-            self.assertEqual(destination.read_bytes(), exported)
+            block_string = "- path_aliases: |\n    raw/old-alias.pdf\n"
+            shards = {
+                "after a field": entry("#### R-300", "old") + entry("  #### R-301: new item", "new"),
+                "after a block string, with a comment under it": (
+                    entry("#### R-300", "old")
+                    + block_string
+                    + entry("  #### R-301: new item\n    # editor note", "new")
+                ),
+            }
+            for label, body in shards.items():
+                with self.subTest(shard=label):
+                    write_shard(body)
+                    with self.assertRaises(RawRegistryInvalidContinuationLineError) as ctx:
+                        export_main(args)
+                    self.assertEqual(ctx.exception.registry_id, "R-300")
+                    self.assertEqual(ctx.exception.line, "  #### R-301: new item")
+                    self.assertEqual(destination.read_bytes(), exported)
+                    checked = invoke_cli_main(export_main, [*args, "--check"])
+                    self.assertEqual(checked.exit_code, 1)
+                    report = json.loads(checked.stdout)
+                    self.assertEqual(report["check_status"], "candidate_unavailable")
+                    self.assertIn("R-301: new item", report["reason"])
+                    self.assertEqual(destination.read_bytes(), exported)
 
     def test_unreadable_shard_with_entries_is_rejected_instead_of_skipped(self) -> None:
         relative = "system/system-raw-registry/wiki/new-test-shard.md"

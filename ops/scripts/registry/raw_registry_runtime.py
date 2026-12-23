@@ -28,7 +28,7 @@ from ops.scripts.core.registry_exceptions_runtime import (
 from ops.scripts.core.yaml_runtime import (
     parse_simple_yaml,
     read_frontmatter_block,
-    yaml_ignores_line,
+    yaml_line_is_scalar_text,
 )
 
 ENTRY_ID_RE = re.compile(r"^####\s+([A-Z]-\d+(?:-[A-Z]-\d+)?)\s*$")
@@ -548,10 +548,10 @@ def parse_registry_entry_lines(registry_id: str, entry_lines: list[str]) -> dict
     except ValueError as exc:
         raise RawRegistryYamlParseError(registry_id, str(exc)) from exc
     for index in heading_shaped:
-        if yaml_ignores_line(yaml_lines, index):
-            # Indented, the line is a YAML comment. Skipping it would hand the
-            # fields under it to this entry, replace this entry's values and
-            # drop the registration the line was meant to open.
+        if not yaml_line_is_scalar_text(yaml_lines, index):
+            # Outside a scalar, the indented line is a YAML comment. Skipping
+            # it would hand the fields under it to this entry, replace this
+            # entry's values and drop the registration the line was meant to open.
             raise RawRegistryInvalidContinuationLineError(registry_id, yaml_lines[index])
     if "storage_path" in entry:
         entry["storage_path"] = normalize_registry_locator(entry["storage_path"])
