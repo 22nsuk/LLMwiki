@@ -563,6 +563,13 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
                 "\ufeff" + page.replace("\n---\n\n# ", "\n\n# ", 1),
                 "frontmatter that cannot be read",
             ),
+            "byte order mark, block not closed, quoted keys": (
+                "\ufeff"
+                + page.replace("page_type:", '"page_type":')
+                .replace("special_role:", '"special_role":')
+                .replace("\n---\n\n# ", "\n\n# ", 1),
+                "frontmatter that cannot be read",
+            ),
         }
         for label, (content, message) in cases.items():
             with self.subTest(shard=label), tempfile.TemporaryDirectory() as temp_dir:
@@ -595,6 +602,67 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
                 report = json.loads(checked.stdout)
                 self.assertEqual(report["check_status"], "candidate_unavailable")
                 self.assertIn(relative, report["reason"])
+
+    def test_frontmatter_that_yaml_cannot_read_says_shard_only_in_its_own_lines(self) -> None:
+        relative = "system/system-raw-registry/wiki/new-test-shard.md"
+        # The heading carries extra text, so the entry scan does not know it.
+        page = _new_shard_page(relative).replace(
+            "## Registered raw sources\n- none",
+            "## Registered raw sources\n#### R-201: new item\n- storage_path: `raw/new-test-entry.pdf`",
+        )
+        header = "\n".join(page.split("\n---\n")[0].splitlines()[1:])
+        rest = page.split("\n---\n", 1)[1]
+        quoted = header.replace("page_type:", '"page_type":').replace("special_role:", '"special_role":')
+        shards = {
+            "quoted keys, block not closed": f"\ufeff---\n{quoted}\n{rest}",
+            "quoted keys, block not closed, under a blank line": f"\n---\n{quoted}\n{rest}",
+            "single-quoted key, block not closed": f"\ufeff---\n'special_role': 'raw-registry-shard'\n{rest}",
+            "key with a comment after its value, block not closed": (
+                f"\ufeff---\npage_type: registry-shard  # role\n{rest}"
+            ),
+            "quoted keys beside a line that YAML cannot read": (
+                "\ufeff---\n" + quoted.replace('corpus: "system"', 'corpus: "system') + f"\n---\n{rest}"
+            ),
+        }
+        body = "\n# working note\n\n- plain text\n"
+        example = "\n```yaml\npage_type: registry-shard\nspecial_role: raw-registry-shard\n```\n"
+        notes = {
+            # The role is only named in the body, below the candidate header.
+            "rules around text, YAML example in the body": f"\ufeff---\ntext\n---\n{body}{example}",
+            "rules around text under a blank line, YAML example in the body": f"\n---\ntext\n---\n{body}{example}",
+            "rules around text, example line outside a code block": (
+                f"\ufeff---\ntext\n---\n{body}page_type: registry-shard\n"
+            ),
+            "one rule, YAML example in the body": f"\ufeff---\n{body}{example}",
+            # A key of another key's value is not the page's role.
+            "role key nested in a block that YAML cannot read": (
+                f"\ufeff---\nexample:\n  page_type: registry-shard\nbroken: [\n---\n{body}"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            write_policy(vault, DEFAULT_POLICY_PATH)
+            shard = vault / relative
+            shard.parent.mkdir(parents=True, exist_ok=True)
+            for label, content in shards.items():
+                with self.subTest(shard=label):
+                    shard.write_text(content, encoding="utf-8")
+
+                    with self.assertRaisesRegex(ValueError, "frontmatter that cannot be read") as ctx:
+                        build_report(vault, context=fixed_context())
+                    self.assertIn(relative, str(ctx.exception))
+            shard.unlink()
+
+            note = shard.with_name("working-note.md")
+            for label, content in notes.items():
+                with self.subTest(note=label):
+                    note.write_text(content, encoding="utf-8")
+
+                    report = build_report(vault, context=fixed_context())
+
+                    self.assertEqual(report["status"], "pass")
+                    self.assertEqual(report["summary"]["drift_count"], 0)
 
     def test_notes_without_entries_under_the_shard_root_are_still_ignored(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
