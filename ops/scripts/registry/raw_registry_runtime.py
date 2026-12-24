@@ -18,6 +18,7 @@ from ops.scripts.core.registry_exceptions_runtime import (
     RawRegistryLegacyCompactEntryError,
     RawRegistryPageReadError,
     RawRegistryRawFileReadError,
+    RawRegistryRepeatedFieldError,
     RawRegistryRuntimeError,
     RawRegistryYamlParseError,
     raw_registry_exception_detail,
@@ -510,6 +511,7 @@ def parse_registry_entry_lines(registry_id: str, entry_lines: list[str]) -> dict
     if not entry_lines:
         raise RawRegistryEntryNoFieldsError(registry_id)
 
+    fields: list[str] = []
     yaml_lines: list[str] = []
     for line in entry_lines:
         if not line.strip():
@@ -522,6 +524,8 @@ def parse_registry_entry_lines(registry_id: str, entry_lines: list[str]) -> dict
                 yaml_lines.append(_field_fragment(line))
             except RawRegistryInvalidFieldLineError as exc:
                 raise RawRegistryInvalidFieldLineError(registry_id, exc.line) from exc
+            if not yaml_lines[-1].startswith("#"):  # YAML reads that one as a comment
+                fields.append(yaml_lines[-1].partition(":")[0])
             continue
         if not line.startswith("  "):
             raise RawRegistryInvalidContinuationLineError(registry_id, line)
@@ -544,6 +548,12 @@ def parse_registry_entry_lines(registry_id: str, entry_lines: list[str]) -> dict
         entry["path_aliases"] = registry_entry_path_aliases(entry)
     if "content_sha256" in entry:
         entry["content_sha256"] = normalize_content_sha256(entry["content_sha256"])
+    repeated = sorted({field for field in fields if fields.count(field) > 1})
+    if repeated:
+        # YAML kept the last value of each and dropped the others without a
+        # word. Checked last: a field usually repeats because a malformed line
+        # let another entry's fields in, and that line is then reported first.
+        raise RawRegistryRepeatedFieldError(registry_id, repeated)
     entry["registry_id"] = registry_id
     return entry
 
