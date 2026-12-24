@@ -8,8 +8,19 @@ from pathlib import Path
 from ops.scripts.core.policy_runtime import load_policy
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
-from ops.scripts.mechanism.mechanism_assess import build_report, normalize_targets
-from tests.minimal_vault_runtime import POLICY_PATH, SCHEMA_PATHS, set_policy_value
+from ops.scripts.mechanism.mechanism_assess import (
+    INTERFACE_SCRIPTS,
+    build_report,
+    dependency_impact_score,
+    normalize_targets,
+    verification_cost_evidence,
+)
+from tests.minimal_vault_runtime import (
+    POLICY_PATH,
+    REPO_ROOT,
+    SCHEMA_PATHS,
+    set_policy_value,
+)
 
 MECHANISM_SCHEMA_PATH = SCHEMA_PATHS["mechanism-assessment-report.schema.json"]
 
@@ -466,6 +477,21 @@ class MechanismAssessTest(unittest.TestCase):
                     for entry in report["complexity_profile"]["risk_flag_evidence"]
                 )
             )
+
+    def test_interface_scripts_exist_and_score_above_an_ordinary_script(self) -> None:
+        ordinary = "ops/scripts/eval/wiki_manifest.py"
+        self.assertTrue((REPO_ROOT / ordinary).is_file())
+        ordinary_score = dependency_impact_score([ordinary])
+
+        for rel_path in sorted(INTERFACE_SCRIPTS):
+            with self.subTest(rel_path=rel_path):
+                # A moved script would otherwise fall back to the ordinary score.
+                self.assertTrue((REPO_ROOT / rel_path).is_file())
+                self.assertGreater(dependency_impact_score([rel_path]), ordinary_score)
+                self.assertIn(
+                    "contract_surface",
+                    verification_cost_evidence(1, 1, 1, [], [rel_path])["reasons"],
+                )
 
     def test_verification_cost_uses_case_density_not_only_test_file_count(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
