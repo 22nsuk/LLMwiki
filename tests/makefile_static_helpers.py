@@ -70,8 +70,14 @@ def _pytest_collect_nodeid_path_counts(stdout: str) -> dict[str, int]:
     return counts
 
 
-def _pytest_collect_marker_expression(mark_expr: str) -> subprocess.CompletedProcess[str]:
+def _pytest_collect_marker_expression(
+    mark_expr: str,
+    *paths: str,
+) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
+    # Options from outside, such as -k, would narrow the collected inventory.
+    env.pop("PYTEST_ADDOPTS", None)
+    env.pop("PYTEST_PLUGINS", None)
     env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
 
@@ -86,6 +92,7 @@ def _pytest_collect_marker_expression(mark_expr: str) -> subprocess.CompletedPro
             "no:cacheprovider",
             "-m",
             mark_expr,
+            *paths,
         ],
         cwd=REPO_ROOT,
         env=env,
