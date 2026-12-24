@@ -41,6 +41,10 @@ class WikiDumper(yaml.SafeDumper):
         # date-looking strings, so both WikiLoader and standard YAML readers agree.
         if tag == "tag:yaml.org,2002:timestamp":
             style = "'"
+        elif "\x85" in value:
+            # PyYAML writes U+0085 into a quoted scalar as a bare line break,
+            # and a reader folds that into a space. Double quotes escape it.
+            style = '"'
         return super().represent_scalar(tag, value, style)
 
 
