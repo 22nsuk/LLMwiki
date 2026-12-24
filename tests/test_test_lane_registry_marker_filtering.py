@@ -5,6 +5,8 @@ from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import pytest
+
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
 from ops.scripts.test.generate_test_mk_selectors import PACK_VARIABLES
 from ops.scripts.test.test_lane_registry_runtime import (
@@ -18,8 +20,10 @@ from ops.scripts.test.test_lane_registry_runtime import (
     pack_mark_expr,
     pack_selection_mode,
     pack_selectors,
+    persistent_lanes,
     pytest_marker_docs,
 )
+from tests.makefile_static_helpers import _pytest_collect_marker_expression
 
 
 class TestLaneRegistryMarkerFilteringTests(unittest.TestCase):
@@ -119,6 +123,31 @@ class TestLaneRegistryMarkerFilteringTests(unittest.TestCase):
             with self.subTest(pack_id=pack_id):
                 self.assertEqual(pack_selection_mode(registry, pack_id), "marker_expression")
                 self.assertEqual(pack_mark_expr(registry, pack_id), pack_id)
+
+    def test_every_test_runs_in_a_pull_request_tier(self) -> None:
+        registry = load_registry(Path())
+        # Pull requests run report_contract_core in place of the full
+        # report_contract lane; every other lane runs as registered.
+        pull_request_exprs = [
+            pack_mark_expr(registry, "fast"),
+            pack_mark_expr(registry, "report_contract_core"),
+            *(
+                lane["selection"]["pytest_mark_expr"]
+                for lane in persistent_lanes(registry)
+                if lane["lane_id"] != "report_contract"
+            ),
+        ]
+
+        uncovered = _pytest_collect_marker_expression(
+            " and ".join(f"not ({expr})" for expr in pull_request_exprs)
+        )
+
+        self.assertEqual(
+            uncovered.returncode,
+            pytest.ExitCode.NO_TESTS_COLLECTED,
+            "tests outside every pull-request tier:\n"
+            f"{uncovered.stdout}\n{uncovered.stderr}",
+        )
 
     def test_generated_selector_projection_packs_are_marker_owned(self) -> None:
         registry = load_registry(Path())

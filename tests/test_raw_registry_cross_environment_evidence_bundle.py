@@ -31,7 +31,7 @@ from ops.scripts.registry.raw_registry_preflight import (
 from tests.cli_test_runtime import invoke_cli_main
 from tests.minimal_vault_runtime import seed_minimal_vault
 
-pytestmark = pytest.mark.report_contract
+pytestmark = [pytest.mark.report_contract, pytest.mark.report_contract_core]
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

@@ -634,6 +634,10 @@ The `report-contract` CI tier uses `make test-report-contract-core` on pull
 requests to keep review latency bounded. The full `make test-report-contract-all`
 sweep remains a checkpoint-grade lane for workflow dispatch, release branch
 pushes, tag pushes, and the release workflow before release artifacts are built.
+A test marked only `report_contract` would therefore skip every pull request.
+Add `report_contract_core` unless another pull-request tier already selects it;
+`tests/test_test_lane_registry_marker_filtering.py` fails for any test outside
+all of them.
 
 The CI report-contract job temporarily has a separate, larger budget and a
 shorter test-step limit to leave time for diagnostic upload. The executable
