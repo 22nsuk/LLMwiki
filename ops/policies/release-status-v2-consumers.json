@@ -44,7 +44,7 @@
         "status_v2.status_axes.release_authority_status",
         "status_v2.blocker_reason_ids"
       ],
-      "legacy_status_allowed": "release_readiness_state_fallback_only"
+      "legacy_status_allowed": "top_level_pass_required"
     },
     {
       "path": "ops/scripts/release/operator_release_summary.py",
