@@ -478,20 +478,33 @@ class MechanismAssessTest(unittest.TestCase):
                 )
             )
 
-    def test_interface_scripts_exist_and_score_above_an_ordinary_script(self) -> None:
+    def test_contract_scripts_score_as_interface_changes(self) -> None:
         ordinary = "ops/scripts/eval/wiki_manifest.py"
         self.assertTrue((REPO_ROOT / ordinary).is_file())
         ordinary_score = dependency_impact_score([ordinary])
 
-        for rel_path in sorted(INTERFACE_SCRIPTS):
+        # Named here, not read from INTERFACE_SCRIPTS, so that dropping one
+        # from the list fails as well as moving the file.
+        for rel_path in (
+            "ops/scripts/eval/wiki_eval.py",
+            "ops/scripts/eval/wiki_lint.py",
+            "ops/scripts/mechanism/promotion_gate.py",
+        ):
             with self.subTest(rel_path=rel_path):
-                # A moved script would otherwise fall back to the ordinary score.
                 self.assertTrue((REPO_ROOT / rel_path).is_file())
                 self.assertGreater(dependency_impact_score([rel_path]), ordinary_score)
                 self.assertIn(
                     "contract_surface",
                     verification_cost_evidence(1, 1, 1, [], [rel_path])["reasons"],
                 )
+
+    def test_every_interface_script_exists(self) -> None:
+        missing = sorted(
+            rel_path
+            for rel_path in INTERFACE_SCRIPTS
+            if not (REPO_ROOT / rel_path).is_file()
+        )
+        self.assertEqual(missing, [])
 
     def test_verification_cost_uses_case_density_not_only_test_file_count(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
