@@ -113,6 +113,23 @@ class RawRegistryYamlParseError(RawRegistryEntryParseError):
         super().__init__(registry_id, f"failed to parse raw registry entry {registry_id}: {reason}")
 
 
+class RawRegistryRepeatedFieldError(RawRegistryEntryParseError):
+    diagnostic_type = "raw_registry_repeated_field"
+
+    def __init__(self, registry_id: str, fields: list[str]) -> None:
+        self.fields = fields
+        super().__init__(
+            registry_id,
+            f"raw registry entry {registry_id} gives a field more than once: {', '.join(fields)}; "
+            "only its last value would be kept",
+        )
+
+    def diagnostic_detail(self) -> dict:
+        detail = super().diagnostic_detail()
+        detail["fields"] = self.fields
+        return detail
+
+
 class RawRegistryInvalidPathAliasesError(RawRegistryParseError):
     diagnostic_type = "raw_registry_invalid_path_aliases"
 
