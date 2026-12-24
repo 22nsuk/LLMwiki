@@ -53,6 +53,12 @@ class RawRegistryRuntimeTest(unittest.TestCase):
                 entry + "  # R-201 goes here\n- storage_path: `raw/new.pdf`\n",
                 ["storage_path"],
             ),
+            # The commented-out lines are no fields; the line between them is.
+            "between commented-out lines": (
+                entry
+                + "- # storage_path: `raw/a.pdf`\n- storage_path: `raw/new.pdf`\n- # storage_path: `raw/b.pdf`\n",
+                ["storage_path"],
+            ),
         }
         for label, (text, fields) in pages.items():
             with self.subTest(page=label), tempfile.TemporaryDirectory() as temp_dir:
@@ -86,6 +92,14 @@ class RawRegistryRuntimeTest(unittest.TestCase):
                 1,
                 {"domains": ["alpha", "alpha"]},
             ),
+            # YAML reads a field line that opens with "#" as a comment, so
+            # nothing is kept from it and nothing is dropped.
+            "commented-out field lines": (
+                entry + "- # storage_path: `raw/a.pdf`\n- # storage_path: `raw/b.pdf`\n",
+                1,
+                {},
+            ),
+            "the same comment line twice": (entry + "- # checked: by hand\n- # checked: by hand\n", 1, {}),
         }
         for label, (text, count, extra) in pages.items():
             with self.subTest(page=label), tempfile.TemporaryDirectory() as temp_dir:
@@ -98,6 +112,7 @@ class RawRegistryRuntimeTest(unittest.TestCase):
                 self.assertEqual(entries[0]["registry_id"], "R-200")
                 self.assertEqual(entries[0]["storage_path"], "raw/old.pdf")
                 self.assertEqual(entries[0]["title"], "Old")
+                self.assertEqual([key for key in entries[0] if key.startswith("#")], [])
                 for key, value in extra.items():
                     self.assertEqual(entries[0][key], value)
 

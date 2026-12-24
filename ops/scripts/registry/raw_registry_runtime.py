@@ -524,7 +524,8 @@ def parse_registry_entry_lines(registry_id: str, entry_lines: list[str]) -> dict
                 yaml_lines.append(_field_fragment(line))
             except RawRegistryInvalidFieldLineError as exc:
                 raise RawRegistryInvalidFieldLineError(registry_id, exc.line) from exc
-            fields.append(yaml_lines[-1].partition(":")[0])
+            if not yaml_lines[-1].startswith("#"):  # YAML reads that one as a comment
+                fields.append(yaml_lines[-1].partition(":")[0])
             continue
         if not line.startswith("  "):
             raise RawRegistryInvalidContinuationLineError(registry_id, line)
