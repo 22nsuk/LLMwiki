@@ -11,6 +11,7 @@ from ops.scripts.core.yaml_runtime import (
     YamlKeyCollision,
     dump_simple_yaml,
     parse_simple_yaml,
+    yaml_line_is_scalar_text,
 )
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -39,6 +40,31 @@ class YamlRuntimeTest(unittest.TestCase):
         data = parse_simple_yaml(text)
         self.assertEqual(data["note"], "line one\nline two\n")
         self.assertEqual(data["aliases"], ["alpha", "beta"])
+
+    def test_yaml_line_is_scalar_text_goes_by_where_the_scalar_ends(self) -> None:
+        lines = [
+            "title: |",
+            "    #### text of the title",
+            "  #### a comment: outdented from the text, it ends the block string",
+            "    # a comment too, although it sits at the text's indentation",
+            'status: "kept',
+            '  #### text of the quoted status"',
+        ]
+
+        self.assertTrue(yaml_line_is_scalar_text(lines, 1))
+        self.assertFalse(yaml_line_is_scalar_text(lines, 2))
+        self.assertFalse(yaml_line_is_scalar_text(lines, 3))
+        self.assertTrue(yaml_line_is_scalar_text(lines, 5))
+        # Without line 2, line 3 would be text of the title. The answer for
+        # line 2 must not depend on that.
+        self.assertEqual(
+            parse_simple_yaml("\n".join(lines)),
+            {"title": "#### text of the title\n", "status": "kept #### text of the quoted status"},
+        )
+        self.assertEqual(
+            parse_simple_yaml("\n".join([*lines[:2], *lines[3:]]))["title"],
+            "#### text of the title\n# a comment too, although it sits at the text's indentation\n",
+        )
 
     def test_timestamp_tags_and_date_like_strings_survive_both_readers(self) -> None:
         data = {"values": ["2025-12-03", dt.date(2025, 12, 3), dt.datetime(2025, 12, 3, tzinfo=dt.UTC)]}

@@ -10,28 +10,12 @@ from ops.scripts.registry.raw_registry_runtime import (
 
 from .policy_runtime import report_path
 from .source_page_naming_runtime import source_slug_validation_detail
-from .yaml_runtime import parse_simple_yaml
-
-FRONTMATTER_DELIMITER = "---"
+from .yaml_runtime import read_frontmatter_block
 
 
 def parse_frontmatter(text: str) -> dict | None:
-    lines = text.splitlines()
-    if not lines or lines[0].strip() != FRONTMATTER_DELIMITER:
-        return None
-
-    for index in range(1, len(lines)):
-        if lines[index].strip() != FRONTMATTER_DELIMITER:
-            continue
-        payload = "\n".join(lines[1:index]).strip()
-        if not payload:
-            return {}
-        data = parse_simple_yaml(payload)
-        if not isinstance(data, dict):
-            raise ValueError("frontmatter root must be a mapping")
-        return data
-
-    raise ValueError("unterminated frontmatter block")
+    block = read_frontmatter_block(text.splitlines())
+    return None if block is None else block[0]
 
 
 def _type_matches(value: Any, expected_type: str) -> bool:

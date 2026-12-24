@@ -5,6 +5,8 @@ import json
 import re
 from pathlib import Path
 
+import yaml
+
 from ops.scripts.core.path_portability_runtime import infozip_c_locale_escape_path
 from ops.scripts.core.path_runtime import normalize_repo_path_text
 from ops.scripts.core.registry_exceptions_runtime import (
@@ -13,6 +15,7 @@ from ops.scripts.core.registry_exceptions_runtime import (
     RawRegistryExportReadError,
     RawRegistryExportShapeError,
     RawRegistryInvalidContinuationLineError,
+    RawRegistryInvalidEntryHeadingError,
     RawRegistryInvalidFieldLineError,
     RawRegistryInvalidPathAliasesError,
     RawRegistryLegacyCompactEntryError,
@@ -23,9 +26,14 @@ from ops.scripts.core.registry_exceptions_runtime import (
     RawRegistryYamlParseError,
     raw_registry_exception_detail,
 )
-from ops.scripts.core.yaml_runtime import parse_simple_yaml
+from ops.scripts.core.yaml_runtime import (
+    parse_simple_yaml,
+    read_frontmatter_block,
+    yaml_line_is_scalar_text,
+)
 
 ENTRY_ID_RE = re.compile(r"^####\s+([A-Z]-\d+(?:-[A-Z]-\d+)?)\s*$")
+ENTRY_HEADING_LEVEL_RE = re.compile(r"^####(?!#)")
 FIELD_LINE_RE = re.compile(r"^- ([^:]+):\s*(.*)$")
 SUMMARY_COUNT_RE = re.compile(r"^- ([^:]+):\s*`?(\d+)`?\s*$")
 PATH_ALIAS_RESOLUTION_MODE = (
@@ -513,6 +521,7 @@ def parse_registry_entry_lines(registry_id: str, entry_lines: list[str]) -> dict
 
     fields: list[str] = []
     yaml_lines: list[str] = []
+    heading_shaped: list[int] = []
     for line in entry_lines:
         if not line.strip():
             yaml_lines.append("")
@@ -534,12 +543,20 @@ def parse_registry_entry_lines(registry_id: str, entry_lines: list[str]) -> dict
                 f"  - {json.dumps(normalize_field(line[4:].strip()), ensure_ascii=False)}"
             )
             continue
+        if ENTRY_HEADING_LEVEL_RE.match(line.strip()):
+            heading_shaped.append(len(yaml_lines))
         yaml_lines.append(line)
 
     try:
         entry = parse_simple_yaml("\n".join(yaml_lines))
     except ValueError as exc:
         raise RawRegistryYamlParseError(registry_id, str(exc)) from exc
+    for index in heading_shaped:
+        if not yaml_line_is_scalar_text(yaml_lines, index):
+            # Outside a scalar, the indented line is a YAML comment. Skipping
+            # it would hand the fields under it to this entry, replace this
+            # entry's values and drop the registration the line was meant to open.
+            raise RawRegistryInvalidContinuationLineError(registry_id, yaml_lines[index])
     if "storage_path" in entry:
         entry["storage_path"] = normalize_registry_locator(entry["storage_path"])
     if "display_path" in entry:
@@ -616,11 +633,26 @@ def load_registry_source_trace_resolution_map(vault: Path, registry_contract: di
     return load_registry_source_trace_resolution_state(vault, registry_contract)["resolution_map"]
 
 
+def frontmatter_line_count(lines: list[str]) -> int:
+    """Count the leading lines that the frontmatter parser reads as a mapping.
+
+    Returns 0 when the page does not open with one, so a page whose header is
+    missing or damaged is still checked from its first line.
+    """
+    try:
+        block = read_frontmatter_block(lines)
+    except (ValueError, yaml.YAMLError):
+        return 0
+    return 0 if block is None else block[1]
+
+
 def parse_raw_registry_page(page_path: Path) -> list[dict]:
     try:
         lines = page_path.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError) as exc:
         raise RawRegistryPageReadError(page_path, operation="read", reason=str(exc)) from exc
+    # A "####" line inside the frontmatter is a YAML comment, not a heading.
+    frontmatter_lines = frontmatter_line_count(lines)
     entries: list[dict] = []
     current_registry_id: str | None = None
     current_entry_lines: list[str] = []
@@ -653,6 +685,14 @@ def parse_raw_registry_page(page_path: Path) -> list[dict]:
             continue
 
         if current_registry_id is None:
+            if line_number > frontmatter_lines and ENTRY_HEADING_LEVEL_RE.match(line.strip()):
+                # Skipping this line would also skip the fields under it and
+                # drop the registration without a diagnostic.
+                raise RawRegistryInvalidEntryHeadingError(
+                    page_path,
+                    line_number=line_number,
+                    line=line.strip(),
+                )
             continue
 
         if not line.strip():

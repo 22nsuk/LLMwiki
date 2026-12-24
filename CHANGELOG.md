@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Raw registry parsing rejects a `####` heading that is not exactly one registry
+  ID instead of skipping the entry under it, and shard discovery rejects a file
+  under the shard root that holds registry entries but is not a readable shard.
+  So is a shard whose frontmatter stands behind blank lines or characters that
+  show nothing, such as a byte order mark, whatever its entries look like.
+  A file that opens that way with a block the frontmatter parser cannot read is
+  rejected as well, shard or not, as the parser rejects it without them.
+  Indented under an open entry, such a line is rejected too instead of being
+  read as a YAML comment, which let the fields under it replace that entry's
+  values. Text of a block string is not affected.
 - Raw Markdown normalization preserves article text around cookie notices, YAML
   value types and leading code indentation. Intake reports fingerprint the exact
   matrix bytes they evaluated.

@@ -141,3 +141,48 @@ def parse_simple_yaml(text: str, *, for_rewrite: bool = False) -> dict[str, Any]
     if not isinstance(data, dict):
         raise ValueError("yaml root must be a mapping")
     return data
+
+
+def yaml_line_is_scalar_text(lines: list[str], index: int) -> bool:
+    """Tell whether ``lines[index]`` lies inside a scalar that began before it.
+
+    Such a line is text of that scalar whatever it looks like: a line of a
+    block string, or a later line of a quoted one. The scanner's own token
+    positions decide it, so the lines after it cannot change the answer.
+    """
+    line = lines[index]
+    offset = sum(len(earlier) + 1 for earlier in lines[:index]) + len(line) - len(line.lstrip())
+    return any(
+        token.start_mark.index < offset < token.end_mark.index
+        for token in yaml.scan("\n".join(lines), Loader=yaml.SafeLoader)
+        if isinstance(token, yaml.ScalarToken)
+    )
+
+
+FRONTMATTER_DELIMITER = "---"
+
+
+def read_frontmatter_block(lines: list[str]) -> tuple[dict[str, Any], int] | None:
+    """Read the frontmatter mapping that opens ``lines``.
+
+    Returns the mapping and the number of lines the block takes, closing
+    delimiter included, or None when the first line is not a delimiter. Raises
+    ValueError or a YAML error when the block is not closed or is not a mapping.
+    Every reader of a page's frontmatter goes through here, so they agree on
+    where the block ends.
+    """
+    if not lines or lines[0].strip() != FRONTMATTER_DELIMITER:
+        return None
+
+    for index in range(1, len(lines)):
+        if lines[index].strip() != FRONTMATTER_DELIMITER:
+            continue
+        payload = "\n".join(lines[1:index]).strip()
+        if not payload:
+            return {}, index + 1
+        data = parse_simple_yaml(payload)
+        if not isinstance(data, dict):
+            raise ValueError("frontmatter root must be a mapping")
+        return data, index + 1
+
+    raise ValueError("unterminated frontmatter block")

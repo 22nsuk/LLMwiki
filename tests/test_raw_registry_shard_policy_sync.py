@@ -11,12 +11,17 @@ import unittest
 from pathlib import Path
 
 import pytest
+import yaml
 
 from ops.scripts.core.policy_runtime import (
     DEFAULT_POLICY_PATH,
     LOCAL_CORPUS_POLICY_PATH,
     load_policy,
     write_local_corpus_policy,
+)
+from ops.scripts.core.registry_exceptions_runtime import (
+    RawRegistryInvalidContinuationLineError,
+    RawRegistryInvalidEntryHeadingError,
 )
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
@@ -375,6 +380,443 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
                 )
                 checked = invoke_cli_main(export_main, [*args, *flags, "--check"])
                 self.assertEqual(checked.exit_code, 0)
+
+    def test_export_rejects_entry_heading_with_extra_text_instead_of_dropping_it(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            relative = "system/system-raw-registry/wiki/new-test-shard.md"
+            entry = (
+                "#### R-201: Synthetic title\n"
+                "- storage_path: `raw/new-test-entry.pdf`\n"
+                "- display_path: `raw/new-test-entry.pdf`\n"
+                "- title: *Synthetic entry*\n"
+                "- type: news-snapshot\n- corpus: wiki\n"
+                "- target_page: `source--new-test-entry`\n- status: registered-not-ingested"
+            )
+            shard = vault / relative
+            shard.parent.mkdir(parents=True, exist_ok=True)
+            shard.write_text(
+                _new_shard_page(relative).replace(
+                    "## Registered raw sources\n- none", f"## Registered raw sources\n{entry}",
+                ),
+                encoding="utf-8",
+            )
+            (vault / "raw/new-test-entry.pdf").write_bytes(b"synthetic entry")
+            write_policy(vault, DEFAULT_POLICY_PATH)
+
+            # Before this guard the export succeeded with R-100 only.
+            args = ["--vault", str(vault), "--out", "generated/registry/export.json"]
+            destination = vault / "generated/registry/export.json"
+            with self.assertRaises(RawRegistryInvalidEntryHeadingError) as ctx:
+                export_main(args)
+            self.assertEqual(ctx.exception.line, "#### R-201: Synthetic title")
+            self.assertFalse(destination.exists())
+            checked = invoke_cli_main(export_main, [*args, "--check"])
+            self.assertEqual(checked.exit_code, 1)
+            report = json.loads(checked.stdout)
+            self.assertEqual(report["check_status"], "candidate_unavailable")
+            self.assertIn("R-201: Synthetic title", report["reason"])
+
+    def test_export_rejects_indented_heading_text_instead_of_rewriting_the_entry_above(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            relative = "system/system-raw-registry/wiki/new-test-shard.md"
+
+            def entry(heading: str, name: str) -> str:
+                return (
+                    f"{heading}\n"
+                    f"- storage_path: `raw/{name}.pdf`\n"
+                    f"- display_path: `raw/{name}.pdf`\n"
+                    f"- title: *Synthetic entry {name}*\n"
+                    "- type: news-snapshot\n- corpus: wiki\n"
+                    f"- target_page: `source--{name}`\n- status: registered-not-ingested\n"
+                )
+
+            def write_shard(body: str) -> None:
+                shard = vault / relative
+                shard.parent.mkdir(parents=True, exist_ok=True)
+                shard.write_text(
+                    _new_shard_page(relative).replace(
+                        "## Registered raw sources\n- none", f"## Registered raw sources\n{body}",
+                    ),
+                    encoding="utf-8",
+                )
+
+            for name in ("old", "new"):
+                (vault / f"raw/{name}.pdf").write_bytes(name.encode())
+            write_shard(entry("#### R-300", "old"))
+            write_policy(vault, DEFAULT_POLICY_PATH)
+            args = ["--vault", str(vault), "--out", "generated/registry/export.json"]
+            destination = vault / "generated/registry/export.json"
+            export_main(args)
+            exported = destination.read_bytes()
+            self.assertIn(b"raw/old.pdf", exported)
+
+            # Before this guard the export succeeded, R-300 pointed at
+            # raw/new.pdf, R-301 was absent, and the check passed.
+            block_string = "- path_aliases: |\n    raw/old-alias.pdf\n"
+            shards = {
+                "after a field": entry("#### R-300", "old") + entry("  #### R-301: new item", "new"),
+                "after a block string, with a comment under it": (
+                    entry("#### R-300", "old")
+                    + block_string
+                    + entry("  #### R-301: new item\n    # editor note", "new")
+                ),
+            }
+            for label, body in shards.items():
+                with self.subTest(shard=label):
+                    write_shard(body)
+                    with self.assertRaises(RawRegistryInvalidContinuationLineError) as ctx:
+                        export_main(args)
+                    self.assertEqual(ctx.exception.registry_id, "R-300")
+                    self.assertEqual(ctx.exception.line, "  #### R-301: new item")
+                    self.assertEqual(destination.read_bytes(), exported)
+                    checked = invoke_cli_main(export_main, [*args, "--check"])
+                    self.assertEqual(checked.exit_code, 1)
+                    report = json.loads(checked.stdout)
+                    self.assertEqual(report["check_status"], "candidate_unavailable")
+                    self.assertIn("R-301: new item", report["reason"])
+                    self.assertEqual(destination.read_bytes(), exported)
+
+    def test_unreadable_shard_with_entries_is_rejected_instead_of_skipped(self) -> None:
+        relative = "system/system-raw-registry/wiki/new-test-shard.md"
+        entry = (
+            "#### R-201\n"
+            "- storage_path: `raw/new-test-entry.pdf`\n"
+            "- display_path: `raw/new-test-entry.pdf`\n"
+            "- title: *Synthetic entry*\n"
+            "- type: news-snapshot\n- corpus: wiki\n"
+            "- target_page: `source--new-test-entry`\n- status: registered-not-ingested"
+        )
+        page = _new_shard_page(relative).replace(
+            "## Registered raw sources\n- none", f"## Registered raw sources\n{entry}",
+        )
+        without_markers = page.replace('special_role: "raw-registry-shard"\n', "").replace(
+            'page_type: "registry-shard"\n', "",
+        )
+        cases = {
+            "byte order mark": ("\ufeff" + page, "byte order mark"),
+            "leading blank line": ("\n" + page, "not a readable shard"),
+            "no shard markers": (without_markers, "not a readable shard"),
+        }
+        for label, (content, message) in cases.items():
+            with self.subTest(shard=label), tempfile.TemporaryDirectory() as temp_dir:
+                vault = Path(temp_dir)
+                seed_minimal_vault(vault)
+                overlay = write_policy(vault, DEFAULT_POLICY_PATH)
+                overlay_bytes = overlay.read_bytes()
+                shard = vault / relative
+                shard.parent.mkdir(parents=True, exist_ok=True)
+                shard.write_text(content, encoding="utf-8")
+                (vault / "raw/new-test-entry.pdf").write_bytes(b"synthetic entry")
+
+                # Before this guard the file was skipped: sync passed, export
+                # passed, and R-201 was missing from both without a diagnostic.
+                with self.assertRaisesRegex(ValueError, message) as ctx:
+                    build_report(vault, context=fixed_context())
+                self.assertIn(relative, str(ctx.exception))
+                with self.assertRaisesRegex(ValueError, message):
+                    write_policy(vault, DEFAULT_POLICY_PATH)
+                self.assertEqual(overlay.read_bytes(), overlay_bytes)
+
+                args = ["--vault", str(vault), "--out", "generated/registry/export.json"]
+                destination = vault / "generated/registry/export.json"
+                with self.assertRaisesRegex(ValueError, message):
+                    export_main(args)
+                self.assertFalse(destination.exists())
+                checked = invoke_cli_main(export_main, [*args, "--check"])
+                self.assertEqual(checked.exit_code, 1)
+                report = json.loads(checked.stdout)
+                self.assertEqual(report["check_status"], "candidate_unavailable")
+                self.assertIn(relative, report["reason"])
+
+    def test_shard_behind_unseen_characters_is_rejected_whatever_its_entries_look_like(self) -> None:
+        relative = "system/system-raw-registry/wiki/new-test-shard.md"
+        empty = _new_shard_page(relative)
+        # The heading carries extra text, so the entry scan does not know it.
+        page = empty.replace(
+            "## Registered raw sources\n- none",
+            "## Registered raw sources\n#### R-201: new item\n"
+            "- storage_path: `raw/new-test-entry.pdf`\n"
+            "- display_path: `raw/new-test-entry.pdf`\n"
+            "- title: *Synthetic entry*\n"
+            "- type: news-snapshot\n- corpus: wiki\n"
+            "- target_page: `source--new-test-entry`\n- status: registered-not-ingested",
+        )
+        self.assertNotEqual(page, empty)
+        cases = {
+            "byte order mark": ("\ufeff" + page, "byte order mark"),
+            "blank line": ("\n" + page, "has shard frontmatter"),
+            "line of no-break space": ("\u00a0\n" + page, "has shard frontmatter"),
+            "zero-width space before the delimiter": ("\u200b" + page, "has shard frontmatter"),
+            "zero-width space after the delimiter": (
+                page.replace("---\n", "---\u200b\n", 1),
+                "has shard frontmatter",
+            ),
+            "zero-width space inside the delimiter": (
+                page.replace("---\n", "-\u200b--\n", 1),
+                "has shard frontmatter",
+            ),
+            "byte order mark, no entries": ("\ufeff" + empty, "has shard frontmatter"),
+            "byte order mark, block not closed": (
+                "\ufeff" + page.replace("\n---\n\n# ", "\n\n# ", 1),
+                "frontmatter that cannot be read",
+            ),
+            "byte order mark, block not closed, quoted keys": (
+                "\ufeff"
+                + page.replace("page_type:", '"page_type":')
+                .replace("special_role:", '"special_role":')
+                .replace("\n---\n\n# ", "\n\n# ", 1),
+                "frontmatter that cannot be read",
+            ),
+            "byte order mark, block not closed, blank line above the role keys": (
+                "\ufeff" + page.replace("\npage_type:", "\n\npage_type:").replace("\n---\n\n# ", "\n\n# ", 1),
+                "frontmatter that cannot be read",
+            ),
+        }
+        for label, (content, message) in cases.items():
+            with self.subTest(shard=label), tempfile.TemporaryDirectory() as temp_dir:
+                vault = Path(temp_dir)
+                seed_minimal_vault(vault)
+                overlay = write_policy(vault, DEFAULT_POLICY_PATH)
+                overlay_bytes = overlay.read_bytes()
+                shard = vault / relative
+                shard.parent.mkdir(parents=True, exist_ok=True)
+                shard.write_text(content, encoding="utf-8")
+                (vault / "raw/new-test-entry.pdf").write_bytes(b"synthetic entry")
+
+                # Before this guard the file was left out: sync passed, export
+                # passed, the check matched, and R-201 was in none of them.
+                with self.assertRaisesRegex(ValueError, message) as ctx:
+                    build_report(vault, context=fixed_context())
+                self.assertIn("not a readable shard", str(ctx.exception))
+                self.assertIn(relative, str(ctx.exception))
+                with self.assertRaisesRegex(ValueError, message):
+                    write_policy(vault, DEFAULT_POLICY_PATH)
+                self.assertEqual(overlay.read_bytes(), overlay_bytes)
+
+                args = ["--vault", str(vault), "--out", "generated/registry/export.json"]
+                destination = vault / "generated/registry/export.json"
+                with self.assertRaisesRegex(ValueError, message):
+                    export_main(args)
+                self.assertFalse(destination.exists())
+                checked = invoke_cli_main(export_main, [*args, "--check"])
+                self.assertEqual(checked.exit_code, 1)
+                report = json.loads(checked.stdout)
+                self.assertEqual(report["check_status"], "candidate_unavailable")
+                self.assertIn(relative, report["reason"])
+
+    def test_hidden_frontmatter_that_cannot_be_read_is_refused_whatever_its_lines_say(self) -> None:
+        relative = "system/system-raw-registry/wiki/new-test-shard.md"
+        # The heading carries extra text, so the entry scan does not know it.
+        page = _new_shard_page(relative).replace(
+            "## Registered raw sources\n- none",
+            "## Registered raw sources\n#### R-201: new item\n- storage_path: `raw/new-test-entry.pdf`",
+        )
+        header = "\n".join(page.split("\n---\n")[0].splitlines()[1:])
+        rest = page.split("\n---\n", 1)[1]
+        quoted = header.replace("page_type:", '"page_type":').replace("special_role:", '"special_role":')
+        body = "\n# working note\n\n- plain text\n"
+        example = "\n```yaml\npage_type: registry-shard\nspecial_role: raw-registry-shard\n```\n"
+        # Damaged shards and notes that open with a Markdown rule. No rule over
+        # the text of a block that is not read tells the two apart: each one
+        # that was tried took a file of one group for the other.
+        unreadable = {
+            "shard, block not closed, quoted keys": f"\ufeff---\n{quoted}\n{rest}",
+            "shard, block not closed, quoted keys, under a blank line": f"\n---\n{quoted}\n{rest}",
+            "shard, block not closed, blank line above the role keys": (
+                "\ufeff---\n" + header.replace("\npage_type:", "\n\npage_type:") + f"\n{rest}"
+            ),
+            "shard, block not closed, comment above the role keys": f"\ufeff---\n# raw registry shard\n{header}\n{rest}",
+            "shard, closed block with a line that YAML cannot read": (
+                "\ufeff---\n" + quoted.replace('corpus: "system"', 'corpus: "system') + f"\n---\n{rest}"
+            ),
+            "note, one rule": f"\n---\n{body}",
+            "note, rules around text": f"\ufeff---\ntext\n---\n{body}",
+            "note, rules around text, YAML example in the body": f"\n---\ntext\n---\n{body}{example}",
+            "note, rule, heading, YAML example, later rule": f"\n---\n# Working note\n{example}\n---\n{body}",
+            "note, rules around an example line outside a code block": (
+                f"\n---\nShard header fields (for reference)\n\npage_type: registry-shard\n\n---\n{body}"
+            ),
+        }
+        # Files the frontmatter parser does read, or that open with no delimiter.
+        notes = {
+            "rule, heading, later rule: an empty block": f"\n---\n# Working note\n---\n{body}{example}",
+            "note frontmatter behind a byte order mark, YAML example in the body": (
+                f'\ufeff---\ntitle: "Working note"\n---\n{body}{example}'
+            ),
+            "text above the rules, YAML example between them": f"Working note\n\n---\n{example}\n---\n{body}",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            write_policy(vault, DEFAULT_POLICY_PATH)
+            target = vault / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            for label, content in unreadable.items():
+                with self.subTest(file=label):
+                    target.write_text(content, encoding="utf-8")
+
+                    with self.assertRaisesRegex(ValueError, "frontmatter that cannot be read") as ctx:
+                        build_report(vault, context=fixed_context())
+                    self.assertIn(relative, str(ctx.exception))
+
+                    # Without the characters above its delimiter the frontmatter
+                    # parser refuses the same file itself.
+                    target.write_text(content.lstrip("\ufeff\n"), encoding="utf-8")
+                    with self.assertRaises((ValueError, yaml.YAMLError)):
+                        build_report(vault, context=fixed_context())
+
+            for label, content in notes.items():
+                with self.subTest(note=label):
+                    target.write_text(content, encoding="utf-8")
+
+                    report = build_report(vault, context=fixed_context())
+
+                    self.assertEqual(report["status"], "pass")
+                    self.assertEqual(report["summary"]["drift_count"], 0)
+
+            # A refused note stops the commands by name and nothing is written.
+            # With text above the dashes it is a note again.
+            refused = unreadable["note, rule, heading, YAML example, later rule"]
+            target.write_text(refused, encoding="utf-8")
+            args = ["--vault", str(vault), "--out", "generated/registry/export.json"]
+            destination = vault / "generated/registry/export.json"
+            with self.assertRaisesRegex(ValueError, "put text above the dashes"):
+                export_main(args)
+            self.assertFalse(destination.exists())
+            checked = invoke_cli_main(export_main, [*args, "--check"])
+            self.assertEqual(checked.exit_code, 1)
+            report = json.loads(checked.stdout)
+            self.assertEqual(report["check_status"], "candidate_unavailable")
+            self.assertIn(relative, report["reason"])
+
+            target.write_text(f"Working note\n{refused}", encoding="utf-8")
+            export_main(args)
+            checked = invoke_cli_main(export_main, [*args, "--check"])
+            self.assertEqual(checked.exit_code, 0)
+            self.assertEqual(json.loads(checked.stdout)["check_status"], "match")
+
+    def test_notes_without_entries_under_the_shard_root_are_still_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            write_policy(vault, DEFAULT_POLICY_PATH)
+            note = vault / "system/system-raw-registry/wiki/working-note.md"
+            note.parent.mkdir(parents=True, exist_ok=True)
+            body = "# working note\n\n#### Not a registry ID\n- plain text\n"
+            notes = {
+                "no frontmatter": body,
+                "note frontmatter behind a byte order mark": (
+                    f'\ufeff---\ntitle: "Working note"\npage_type: "note"\n---\n\n{body}'
+                ),
+                "text above a shard header": f"draft\n{_new_shard_page(note.relative_to(vault).as_posix())}{body}",
+            }
+            for label, content in notes.items():
+                with self.subTest(note=label):
+                    note.write_text(content, encoding="utf-8")
+
+                    report = build_report(vault, context=fixed_context())
+
+                    self.assertEqual(report["status"], "pass")
+                    self.assertEqual(report["summary"]["drift_count"], 0)
+
+    def test_note_that_opens_with_a_markdown_rule_does_not_stop_sync_or_export(self) -> None:
+        body = "\n# working note\n\n#### Not a registry ID\n- plain text\n"
+        entry = "#### K-9\n- storage_path: `raw/new-test-entry.pdf`\n- status: registered-not-ingested\n"
+        notes = {
+            # Spacing between the dashes is not spacing around a delimiter.
+            "rule with spaces": f"- - -\n{body}",
+            "rule with spaces under a blank line": f"\n- - -\n{body}",
+            "rule with spaces behind a byte order mark": f"\ufeff- - -\n{body}",
+            "rules with spaces around text": f"- - -\ntext\n- - -\n{body}",
+            "rule with tabs": f"-\t-\t-\n{body}",
+            "rule with no-break spaces": f"-\u00a0-\u00a0-\n{body}",
+            # Dashes under a first line of text open nothing.
+            "rule of dashes under a line of text": f"Working note\n\n---\n{body}",
+            "rules of dashes around text under a line of text": f"Working note\n\n---\ntext\n---\n{body}",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            overlay = write_policy(vault, DEFAULT_POLICY_PATH)
+            overlay_bytes = overlay.read_bytes()
+            note = vault / "system/system-raw-registry/wiki/working-note.md"
+            note.parent.mkdir(parents=True, exist_ok=True)
+            for label, content in notes.items():
+                with self.subTest(note=label):
+                    note.write_text(content, encoding="utf-8")
+                    report = build_report(vault, context=fixed_context())
+                    self.assertEqual(report["status"], "pass")
+                    self.assertEqual(report["summary"]["drift_count"], 0)
+
+                    # An entry under the rule is still not passed over.
+                    note.write_text(f"{content}\n{entry}", encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "holds registry entries"):
+                        build_report(vault, context=fixed_context())
+
+            # With such a note in place the three commands run through.
+            note.write_text(notes["rule with spaces"], encoding="utf-8")
+            write_policy(vault, DEFAULT_POLICY_PATH)
+            self.assertEqual(overlay.read_bytes(), overlay_bytes)
+            args = ["--vault", str(vault), "--out", "generated/registry/export.json"]
+            export_main(args)
+            checked = invoke_cli_main(export_main, [*args, "--check"])
+            self.assertEqual(checked.exit_code, 0)
+            self.assertEqual(json.loads(checked.stdout)["check_status"], "match")
+
+    def test_frontmatter_comment_in_a_note_is_not_a_registry_entry(self) -> None:
+        frontmatter = '---\ntitle: "Working note"\n#### K-9\npage_type: "note"\n---\n'
+        entry = "#### K-9\n- storage_path: `raw/new-test-entry.pdf`\n- status: registered-not-ingested\n"
+        # The same header behind characters that show nothing is the header of
+        # the same note: its comment is no entry there either.
+        headers = {
+            "read as it stands": frontmatter,
+            "behind a byte order mark": f"\ufeff{frontmatter}",
+            "under a blank line": f"\n{frontmatter}",
+            "under a line of no-break space": f"\u00a0\n{frontmatter}",
+            "zero-width space after the delimiter": frontmatter.replace("---\n", "---\u200b\n", 1),
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            write_policy(vault, DEFAULT_POLICY_PATH)
+            note = vault / "system/system-raw-registry/wiki/working-note.md"
+            note.parent.mkdir(parents=True, exist_ok=True)
+            for label, header in headers.items():
+                with self.subTest(header=label):
+                    note.write_text(f"{header}\n# working note\n- plain text\n", encoding="utf-8")
+
+                    report = build_report(vault, context=fixed_context())
+
+                    self.assertEqual(report["status"], "pass")
+                    self.assertEqual(report["summary"]["drift_count"], 0)
+
+                    # The same note with an entry in its body is still
+                    # rejected, also right under the header.
+                    for body in (f"\n# working note\n\n{entry}", entry):
+                        note.write_text(f"{header}{body}", encoding="utf-8")
+                        with self.assertRaisesRegex(ValueError, "holds registry entries"):
+                            build_report(vault, context=fixed_context())
+
+    def test_frontmatter_comment_under_an_indented_first_key_is_not_a_registry_entry(self) -> None:
+        # Discovery reads this header as a mapping, so the entry scan has to
+        # leave the same lines out.
+        frontmatter = '---\n  title: "Working note"\n#### K-9\npage_type: "note"\n---\n'
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            write_policy(vault, DEFAULT_POLICY_PATH)
+            note = vault / "system/system-raw-registry/wiki/working-note.md"
+            note.parent.mkdir(parents=True, exist_ok=True)
+            note.write_text(f"{frontmatter}\n# working note\n- plain text\n", encoding="utf-8")
+
+            report = build_report(vault, context=fixed_context())
+
+        self.assertEqual(report["status"], "pass")
+        self.assertEqual(report["summary"]["drift_count"], 0)
 
     def test_export_retirement_requires_exact_ids_and_prior_digest(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
