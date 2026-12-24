@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import re
 import sys
 import unicodedata
 from pathlib import Path
@@ -29,7 +30,10 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         write_local_corpus_policy,
     )
     from ops.scripts.core.runtime_context import RuntimeContext
-    from ops.scripts.core.yaml_runtime import FRONTMATTER_DELIMITER
+    from ops.scripts.core.yaml_runtime import (
+        FRONTMATTER_DELIMITER,
+        read_frontmatter_block,
+    )
     from ops.scripts.registry.raw_registry_runtime import (
         ENTRY_ID_RE,
         frontmatter_line_count,
@@ -52,7 +56,10 @@ else:
         write_local_corpus_policy,
     )
     from ops.scripts.core.runtime_context import RuntimeContext
-    from ops.scripts.core.yaml_runtime import FRONTMATTER_DELIMITER
+    from ops.scripts.core.yaml_runtime import (
+        FRONTMATTER_DELIMITER,
+        read_frontmatter_block,
+    )
     from ops.scripts.registry.raw_registry_runtime import (
         ENTRY_ID_RE,
         frontmatter_line_count,
@@ -65,6 +72,12 @@ PRODUCER = "ops.scripts.raw_registry_shard_policy_sync"
 SCHEMA_PATH = "ops/schemas/raw-registry-shard-policy-sync-report.schema.json"
 SOURCE_COMMAND = "python -m ops.scripts.registry.raw_registry_shard_policy_sync"
 RAW_REGISTRY_SHARD_ROOT = "system/system-raw-registry"
+# A frontmatter line that gives a page the shard role, read as text for a
+# block that YAML cannot read.
+SHARD_ROLE_LINE_RE = re.compile(
+    r"""^\s*(?:special_role\s*:\s*["']?raw-registry-shard|page_type\s*:\s*["']?registry-shard)\b""",
+    re.MULTILINE,
+)
 RAW_REGISTRY_SHARD_FRONTMATTER = {
     "page_type": "registry-shard",
     "corpus": "system",
@@ -104,12 +117,12 @@ def _unreadable_shard_error(vault: Path, path: Path, text: str, problem: str, re
     )
 
 
-def _require_no_registry_entries(vault: Path, path: Path, text: str) -> None:
+def _require_no_registry_entries(vault: Path, path: Path, text: str, frontmatter_lines: int) -> None:
     # Skipping a file that holds entries would leave its registrations out of
-    # the policy and the export without any diagnostic. Readable frontmatter is
-    # left out of the scan: a "####" line there is a YAML comment.
-    lines = text.splitlines()
-    body = lines[frontmatter_line_count(lines) :]
+    # the policy and the export without any diagnostic. The lines of readable
+    # frontmatter are left out of the scan: a "####" line there is a YAML
+    # comment.
+    body = text.splitlines()[frontmatter_lines:]
     if any(ENTRY_ID_RE.match(line.strip()) for line in body):
         raise _unreadable_shard_error(
             vault,
@@ -120,29 +133,44 @@ def _require_no_registry_entries(vault: Path, path: Path, text: str) -> None:
         )
 
 
-def _shows_nothing(char: str) -> bool:
-    return char.isspace() or unicodedata.category(char) in {"Cc", "Cf"}
+def _shown(line: str) -> str:
+    """Return what a line shows.
+
+    Control and format characters, such as a byte order mark or a zero-width
+    space, take no room and are left out wherever they stand. Spacing is only
+    trimmed at the ends: "- - -" is a Markdown rule, not the delimiter "---".
+    """
+    return "".join(
+        char for char in line if char.isspace() or unicodedata.category(char) not in {"Cc", "Cf"}
+    ).strip()
 
 
-def _frontmatter_behind_unseen_characters(text: str) -> dict[str, Any] | None:
+def _frontmatter_behind_unseen_characters(text: str) -> tuple[dict[str, Any], int] | None:
     """Read the frontmatter that only characters which show nothing keep unread.
 
     Blank lines above the opening delimiter are passed over, and so are
-    whitespace, control and format characters on its own line, such as a byte
-    order mark or a zero-width space. Returns None when the first line that
-    shows anything is not a delimiter.
+    spacing around it and control and format characters on its own line, such
+    as a byte order mark or a zero-width space. Returns the mapping and the
+    number of lines down to its closing delimiter, or None when the first line
+    that shows anything is not a delimiter.
     """
     lines = text.splitlines()
     for index, line in enumerate(lines):
-        shown = "".join(char for char in line if not _shows_nothing(char))
+        shown = _shown(line)
         if shown == FRONTMATTER_DELIMITER:
-            return parse_frontmatter("\n".join([FRONTMATTER_DELIMITER, *lines[index + 1 :]]))
+            block = read_frontmatter_block([shown, *lines[index + 1 :]])
+            return None if block is None else (block[0], index + block[1])
         if shown:
             break
     return None
 
 
-def _require_no_hidden_shard_frontmatter(vault: Path, path: Path, text: str) -> None:
+def _require_no_hidden_shard_frontmatter(vault: Path, path: Path, text: str) -> int:
+    """Refuse a shard whose frontmatter is not read.
+
+    A file that passes is a note. Returns the number of lines its frontmatter
+    takes behind the characters that kept it unread, 0 when it has none.
+    """
     # A shard whose frontmatter is not read is left out of the policy and the
     # export together with every entry in it. The entry scan cannot stand in
     # for this check: it only knows well-formed entry headings, and a shard
@@ -151,6 +179,10 @@ def _require_no_hidden_shard_frontmatter(vault: Path, path: Path, text: str) -> 
     try:
         hidden = _frontmatter_behind_unseen_characters(text)
     except (ValueError, yaml.YAMLError) as exc:
+        if not SHARD_ROLE_LINE_RE.search(text):
+            # Dashes that open no readable block, in a file that nowhere says
+            # it is a shard: a note that starts with a Markdown rule.
+            return 0
         reason = (str(exc).splitlines() or [type(exc).__name__])[0]
         raise _unreadable_shard_error(
             vault,
@@ -160,8 +192,9 @@ def _require_no_hidden_shard_frontmatter(vault: Path, path: Path, text: str) -> 
             f"repair the frontmatter and {repair}",
         ) from exc
     if hidden is None:
-        return
-    if hidden.get("special_role") == "raw-registry-shard" or hidden.get("page_type") == "registry-shard":
+        return 0
+    frontmatter, frontmatter_lines = hidden
+    if frontmatter.get("special_role") == "raw-registry-shard" or frontmatter.get("page_type") == "registry-shard":
         raise _unreadable_shard_error(
             vault,
             path,
@@ -169,6 +202,7 @@ def _require_no_hidden_shard_frontmatter(vault: Path, path: Path, text: str) -> 
             "has shard frontmatter but is not a readable shard",
             repair,
         )
+    return frontmatter_lines
 
 
 def discover_raw_registry_shards(vault: Path) -> list[dict[str, Any]]:
@@ -181,8 +215,8 @@ def discover_raw_registry_shards(vault: Path) -> list[dict[str, Any]]:
         text = path.read_text(encoding="utf-8")
         frontmatter = parse_frontmatter(text)
         if not isinstance(frontmatter, dict):
-            _require_no_hidden_shard_frontmatter(vault, path, text)
-            _require_no_registry_entries(vault, path, text)
+            hidden_lines = _require_no_hidden_shard_frontmatter(vault, path, text)
+            _require_no_registry_entries(vault, path, text, hidden_lines)
             continue
         if frontmatter.get("special_role") != "raw-registry-shard":
             if frontmatter.get("page_type") == "registry-shard":
@@ -190,7 +224,7 @@ def discover_raw_registry_shards(vault: Path) -> list[dict[str, Any]]:
                     "raw registry shard has invalid special_role: "
                     f"{path.relative_to(vault).as_posix()}; restore the shard frontmatter"
                 )
-            _require_no_registry_entries(vault, path, text)
+            _require_no_registry_entries(vault, path, text, frontmatter_line_count(text.splitlines()))
             continue
         relative_path = report_path(vault, path)
         discovered.append(

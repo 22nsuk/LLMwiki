@@ -554,6 +554,10 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
                 page.replace("---\n", "---\u200b\n", 1),
                 "has shard frontmatter",
             ),
+            "zero-width space inside the delimiter": (
+                page.replace("---\n", "-\u200b--\n", 1),
+                "has shard frontmatter",
+            ),
             "byte order mark, no entries": ("\ufeff" + empty, "has shard frontmatter"),
             "byte order mark, block not closed": (
                 "\ufeff" + page.replace("\n---\n\n# ", "\n\n# ", 1),
@@ -616,26 +620,83 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
                     self.assertEqual(report["status"], "pass")
                     self.assertEqual(report["summary"]["drift_count"], 0)
 
+    def test_note_that_opens_with_a_markdown_rule_does_not_stop_sync_or_export(self) -> None:
+        body = "\n# working note\n\n#### Not a registry ID\n- plain text\n"
+        entry = "#### K-9\n- storage_path: `raw/new-test-entry.pdf`\n- status: registered-not-ingested\n"
+        notes = {
+            # Spacing between the dashes is not spacing around a delimiter.
+            "rule with spaces": f"- - -\n{body}",
+            "rule with spaces under a blank line": f"\n- - -\n{body}",
+            "rule with spaces behind a byte order mark": f"\ufeff- - -\n{body}",
+            "rules with spaces around text": f"- - -\ntext\n- - -\n{body}",
+            "rule with tabs": f"-\t-\t-\n{body}",
+            "rule with no-break spaces": f"-\u00a0-\u00a0-\n{body}",
+            # Dashes that open no readable block, in a file that is no shard.
+            "rule of dashes under a blank line": f"\n---\n{body}",
+            "rules of dashes around text behind a byte order mark": f"\ufeff---\ntext\n---\n{body}",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            overlay = write_policy(vault, DEFAULT_POLICY_PATH)
+            overlay_bytes = overlay.read_bytes()
+            note = vault / "system/system-raw-registry/wiki/working-note.md"
+            note.parent.mkdir(parents=True, exist_ok=True)
+            for label, content in notes.items():
+                with self.subTest(note=label):
+                    note.write_text(content, encoding="utf-8")
+                    report = build_report(vault, context=fixed_context())
+                    self.assertEqual(report["status"], "pass")
+                    self.assertEqual(report["summary"]["drift_count"], 0)
+
+                    # An entry under the rule is still not passed over.
+                    note.write_text(f"{content}\n{entry}", encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "holds registry entries"):
+                        build_report(vault, context=fixed_context())
+
+            # With such a note in place the three commands run through.
+            note.write_text(notes["rule with spaces"], encoding="utf-8")
+            write_policy(vault, DEFAULT_POLICY_PATH)
+            self.assertEqual(overlay.read_bytes(), overlay_bytes)
+            args = ["--vault", str(vault), "--out", "generated/registry/export.json"]
+            export_main(args)
+            checked = invoke_cli_main(export_main, [*args, "--check"])
+            self.assertEqual(checked.exit_code, 0)
+            self.assertEqual(json.loads(checked.stdout)["check_status"], "match")
+
     def test_frontmatter_comment_in_a_note_is_not_a_registry_entry(self) -> None:
         frontmatter = '---\ntitle: "Working note"\n#### K-9\npage_type: "note"\n---\n'
         entry = "#### K-9\n- storage_path: `raw/new-test-entry.pdf`\n- status: registered-not-ingested\n"
+        # The same header behind characters that show nothing is the header of
+        # the same note: its comment is no entry there either.
+        headers = {
+            "read as it stands": frontmatter,
+            "behind a byte order mark": f"\ufeff{frontmatter}",
+            "under a blank line": f"\n{frontmatter}",
+            "under a line of no-break space": f"\u00a0\n{frontmatter}",
+            "zero-width space after the delimiter": frontmatter.replace("---\n", "---\u200b\n", 1),
+        }
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir)
             seed_minimal_vault(vault)
             write_policy(vault, DEFAULT_POLICY_PATH)
             note = vault / "system/system-raw-registry/wiki/working-note.md"
             note.parent.mkdir(parents=True, exist_ok=True)
-            note.write_text(f"{frontmatter}\n# working note\n- plain text\n", encoding="utf-8")
+            for label, header in headers.items():
+                with self.subTest(header=label):
+                    note.write_text(f"{header}\n# working note\n- plain text\n", encoding="utf-8")
 
-            report = build_report(vault, context=fixed_context())
+                    report = build_report(vault, context=fixed_context())
 
-            self.assertEqual(report["status"], "pass")
-            self.assertEqual(report["summary"]["drift_count"], 0)
+                    self.assertEqual(report["status"], "pass")
+                    self.assertEqual(report["summary"]["drift_count"], 0)
 
-            # The same note with an entry in its body is still rejected.
-            note.write_text(f"{frontmatter}\n# working note\n\n{entry}", encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "not a readable shard"):
-                build_report(vault, context=fixed_context())
+                    # The same note with an entry in its body is still
+                    # rejected, also right under the header.
+                    for body in (f"\n# working note\n\n{entry}", entry):
+                        note.write_text(f"{header}{body}", encoding="utf-8")
+                        with self.assertRaisesRegex(ValueError, "holds registry entries"):
+                            build_report(vault, context=fixed_context())
 
     def test_frontmatter_comment_under_an_indented_first_key_is_not_a_registry_entry(self) -> None:
         # Discovery reads this header as a mapping, so the entry scan has to
