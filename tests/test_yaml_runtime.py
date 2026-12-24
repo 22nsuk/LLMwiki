@@ -46,6 +46,16 @@ class YamlRuntimeTest(unittest.TestCase):
         self.assertEqual(parse_simple_yaml(serialized), data)
         self.assertEqual(yaml.safe_load(serialized), data)
 
+    def test_next_line_character_survives_a_dump_and_a_read(self) -> None:
+        # Left as a bare line break inside quotes, U+0085 reads back as a space.
+        for value in ("\u008505/01/2024\u0085", "first\u0085second", "\u0085", "\u0085\u0085x"):
+            with self.subTest(value=value):
+                data = {"published": value, value: ["as a key", value]}
+                serialized = dump_simple_yaml(data)
+                self.assertNotIn("\u0085", serialized)
+                self.assertEqual(parse_simple_yaml(serialized), data)
+                self.assertEqual(yaml.safe_load(serialized), data)
+
     def test_rewrite_keeps_typed_keys_and_same_key_merge_overrides(self) -> None:
         text = "base: &base {true: old}\nextra: {<<: *base, true: new, 'true': text}\n"
         self.assertEqual(parse_simple_yaml(text, for_rewrite=True)["extra"], {True: "new", "true": "text"})
