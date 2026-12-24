@@ -31,7 +31,6 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.core.yaml_runtime import (
         FRONTMATTER_DELIMITER,
-        parse_simple_yaml,
         read_frontmatter_block,
     )
     from ops.scripts.registry.raw_registry_runtime import (
@@ -58,7 +57,6 @@ else:
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.core.yaml_runtime import (
         FRONTMATTER_DELIMITER,
-        parse_simple_yaml,
         read_frontmatter_block,
     )
     from ops.scripts.registry.raw_registry_runtime import (
@@ -163,34 +161,13 @@ def _declares_shard(frontmatter: dict[str, Any]) -> bool:
     return frontmatter.get("special_role") == "raw-registry-shard" or frontmatter.get("page_type") == "registry-shard"
 
 
-def _unreadable_frontmatter_declares_shard(lines: list[str]) -> bool:
-    """Tell whether frontmatter that YAML cannot read as a whole says shard.
-
-    ``lines`` start at the opening delimiter. The candidate header runs to the
-    closing delimiter, or to the first blank line when the block is not
-    closed. Each line of it that is not indented is read as YAML on its own,
-    so a key counts whenever YAML reads it as that key, quoted or not, and
-    nothing below the candidate header counts.
-    """
-    end = next((index for index, line in enumerate(lines) if index and line.strip() == FRONTMATTER_DELIMITER), None)
-    if end is None:
-        end = next((index for index, line in enumerate(lines) if not _shown(line)), len(lines))
-    for line in lines[1:end]:
-        if line[:1].isspace():
-            continue
-        try:
-            if _declares_shard(parse_simple_yaml(line)):
-                return True
-        except (ValueError, yaml.YAMLError):
-            continue
-    return False
-
-
 def _require_no_hidden_shard_frontmatter(vault: Path, path: Path, text: str) -> int:
-    """Refuse a shard whose frontmatter is not read.
+    """Refuse a file whose hidden frontmatter is a shard's or cannot be read.
 
-    A file that passes is a note. Returns the number of lines its frontmatter
-    takes behind the characters that kept it unread, 0 when it has none.
+    The frontmatter parser decides, on the file as it reads without the
+    characters that kept its opening delimiter unread. A file that passes is a
+    note. Returns the number of lines its frontmatter takes, those above the
+    delimiter included, 0 when it has none.
     """
     # A shard whose frontmatter is not read is left out of the policy and the
     # export together with every entry in it. The entry scan cannot stand in
@@ -204,17 +181,19 @@ def _require_no_hidden_shard_frontmatter(vault: Path, path: Path, text: str) -> 
     try:
         frontmatter, frontmatter_lines = read_frontmatter_block(lines) or ({}, 0)
     except (ValueError, yaml.YAMLError) as exc:
-        if not _unreadable_frontmatter_declares_shard(lines):
-            # Dashes that open no readable block and no line under them that
-            # says shard: a note that starts with a Markdown rule.
-            return 0
+        # What a block says is only known once the parser reads it. Where it
+        # ends and which of its lines are keys is not: "#" opens a YAML comment
+        # and a Markdown heading, "---" closes a block and draws a rule, and a
+        # blank line stands inside YAML as well as under it. So this file is
+        # not judged by its text. It is refused, as the parser itself refuses
+        # the same file without the unseen characters.
         reason = (str(exc).splitlines() or [type(exc).__name__])[0]
         raise _unreadable_shard_error(
             vault,
             path,
             text,
             f"has frontmatter that cannot be read ({reason}), so it is not a readable shard",
-            f"repair the frontmatter and {repair}",
+            f"repair the frontmatter and {repair}, or put text above the dashes if they are a Markdown rule",
         ) from exc
     if _declares_shard(frontmatter):
         raise _unreadable_shard_error(

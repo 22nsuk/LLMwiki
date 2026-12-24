@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 import pytest
+import yaml
 
 from ops.scripts.core.policy_runtime import (
     DEFAULT_POLICY_PATH,
@@ -570,6 +571,10 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
                 .replace("\n---\n\n# ", "\n\n# ", 1),
                 "frontmatter that cannot be read",
             ),
+            "byte order mark, block not closed, blank line above the role keys": (
+                "\ufeff" + page.replace("\npage_type:", "\n\npage_type:").replace("\n---\n\n# ", "\n\n# ", 1),
+                "frontmatter that cannot be read",
+            ),
         }
         for label, (content, message) in cases.items():
             with self.subTest(shard=label), tempfile.TemporaryDirectory() as temp_dir:
@@ -603,7 +608,7 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
                 self.assertEqual(report["check_status"], "candidate_unavailable")
                 self.assertIn(relative, report["reason"])
 
-    def test_frontmatter_that_yaml_cannot_read_says_shard_only_in_its_own_lines(self) -> None:
+    def test_hidden_frontmatter_that_cannot_be_read_is_refused_whatever_its_lines_say(self) -> None:
         relative = "system/system-raw-registry/wiki/new-test-shard.md"
         # The heading carries extra text, so the entry scan does not know it.
         page = _new_shard_page(relative).replace(
@@ -613,56 +618,86 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
         header = "\n".join(page.split("\n---\n")[0].splitlines()[1:])
         rest = page.split("\n---\n", 1)[1]
         quoted = header.replace("page_type:", '"page_type":').replace("special_role:", '"special_role":')
-        shards = {
-            "quoted keys, block not closed": f"\ufeff---\n{quoted}\n{rest}",
-            "quoted keys, block not closed, under a blank line": f"\n---\n{quoted}\n{rest}",
-            "single-quoted key, block not closed": f"\ufeff---\n'special_role': 'raw-registry-shard'\n{rest}",
-            "key with a comment after its value, block not closed": (
-                f"\ufeff---\npage_type: registry-shard  # role\n{rest}"
-            ),
-            "quoted keys beside a line that YAML cannot read": (
-                "\ufeff---\n" + quoted.replace('corpus: "system"', 'corpus: "system') + f"\n---\n{rest}"
-            ),
-        }
         body = "\n# working note\n\n- plain text\n"
         example = "\n```yaml\npage_type: registry-shard\nspecial_role: raw-registry-shard\n```\n"
+        # Damaged shards and notes that open with a Markdown rule. No rule over
+        # the text of a block that is not read tells the two apart: each one
+        # that was tried took a file of one group for the other.
+        unreadable = {
+            "shard, block not closed, quoted keys": f"\ufeff---\n{quoted}\n{rest}",
+            "shard, block not closed, quoted keys, under a blank line": f"\n---\n{quoted}\n{rest}",
+            "shard, block not closed, blank line above the role keys": (
+                "\ufeff---\n" + header.replace("\npage_type:", "\n\npage_type:") + f"\n{rest}"
+            ),
+            "shard, block not closed, comment above the role keys": f"\ufeff---\n# raw registry shard\n{header}\n{rest}",
+            "shard, closed block with a line that YAML cannot read": (
+                "\ufeff---\n" + quoted.replace('corpus: "system"', 'corpus: "system') + f"\n---\n{rest}"
+            ),
+            "note, one rule": f"\n---\n{body}",
+            "note, rules around text": f"\ufeff---\ntext\n---\n{body}",
+            "note, rules around text, YAML example in the body": f"\n---\ntext\n---\n{body}{example}",
+            "note, rule, heading, YAML example, later rule": f"\n---\n# Working note\n{example}\n---\n{body}",
+            "note, rules around an example line outside a code block": (
+                f"\n---\nShard header fields (for reference)\n\npage_type: registry-shard\n\n---\n{body}"
+            ),
+        }
+        # Files the frontmatter parser does read, or that open with no delimiter.
         notes = {
-            # The role is only named in the body, below the candidate header.
-            "rules around text, YAML example in the body": f"\ufeff---\ntext\n---\n{body}{example}",
-            "rules around text under a blank line, YAML example in the body": f"\n---\ntext\n---\n{body}{example}",
-            "rules around text, example line outside a code block": (
-                f"\ufeff---\ntext\n---\n{body}page_type: registry-shard\n"
+            "rule, heading, later rule: an empty block": f"\n---\n# Working note\n---\n{body}{example}",
+            "note frontmatter behind a byte order mark, YAML example in the body": (
+                f'\ufeff---\ntitle: "Working note"\n---\n{body}{example}'
             ),
-            "one rule, YAML example in the body": f"\ufeff---\n{body}{example}",
-            # A key of another key's value is not the page's role.
-            "role key nested in a block that YAML cannot read": (
-                f"\ufeff---\nexample:\n  page_type: registry-shard\nbroken: [\n---\n{body}"
-            ),
+            "text above the rules, YAML example between them": f"Working note\n\n---\n{example}\n---\n{body}",
         }
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir)
             seed_minimal_vault(vault)
             write_policy(vault, DEFAULT_POLICY_PATH)
-            shard = vault / relative
-            shard.parent.mkdir(parents=True, exist_ok=True)
-            for label, content in shards.items():
-                with self.subTest(shard=label):
-                    shard.write_text(content, encoding="utf-8")
+            target = vault / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            for label, content in unreadable.items():
+                with self.subTest(file=label):
+                    target.write_text(content, encoding="utf-8")
 
                     with self.assertRaisesRegex(ValueError, "frontmatter that cannot be read") as ctx:
                         build_report(vault, context=fixed_context())
                     self.assertIn(relative, str(ctx.exception))
-            shard.unlink()
 
-            note = shard.with_name("working-note.md")
+                    # Without the characters above its delimiter the frontmatter
+                    # parser refuses the same file itself.
+                    target.write_text(content.lstrip("\ufeff\n"), encoding="utf-8")
+                    with self.assertRaises((ValueError, yaml.YAMLError)):
+                        build_report(vault, context=fixed_context())
+
             for label, content in notes.items():
                 with self.subTest(note=label):
-                    note.write_text(content, encoding="utf-8")
+                    target.write_text(content, encoding="utf-8")
 
                     report = build_report(vault, context=fixed_context())
 
                     self.assertEqual(report["status"], "pass")
                     self.assertEqual(report["summary"]["drift_count"], 0)
+
+            # A refused note stops the commands by name and nothing is written.
+            # With text above the dashes it is a note again.
+            refused = unreadable["note, rule, heading, YAML example, later rule"]
+            target.write_text(refused, encoding="utf-8")
+            args = ["--vault", str(vault), "--out", "generated/registry/export.json"]
+            destination = vault / "generated/registry/export.json"
+            with self.assertRaisesRegex(ValueError, "put text above the dashes"):
+                export_main(args)
+            self.assertFalse(destination.exists())
+            checked = invoke_cli_main(export_main, [*args, "--check"])
+            self.assertEqual(checked.exit_code, 1)
+            report = json.loads(checked.stdout)
+            self.assertEqual(report["check_status"], "candidate_unavailable")
+            self.assertIn(relative, report["reason"])
+
+            target.write_text(f"Working note\n{refused}", encoding="utf-8")
+            export_main(args)
+            checked = invoke_cli_main(export_main, [*args, "--check"])
+            self.assertEqual(checked.exit_code, 0)
+            self.assertEqual(json.loads(checked.stdout)["check_status"], "match")
 
     def test_notes_without_entries_under_the_shard_root_are_still_ignored(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -699,9 +734,9 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
             "rules with spaces around text": f"- - -\ntext\n- - -\n{body}",
             "rule with tabs": f"-\t-\t-\n{body}",
             "rule with no-break spaces": f"-\u00a0-\u00a0-\n{body}",
-            # Dashes that open no readable block, in a file that is no shard.
-            "rule of dashes under a blank line": f"\n---\n{body}",
-            "rules of dashes around text behind a byte order mark": f"\ufeff---\ntext\n---\n{body}",
+            # Dashes under a first line of text open nothing.
+            "rule of dashes under a line of text": f"Working note\n\n---\n{body}",
+            "rules of dashes around text under a line of text": f"Working note\n\n---\ntext\n---\n{body}",
         }
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir)
