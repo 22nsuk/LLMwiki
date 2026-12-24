@@ -71,54 +71,6 @@ def _load_report(vault: Path, path_value: str) -> tuple[dict[str, Any], dict[str
     return payload, diagnostics
 
 
-def _blocker(
-    *,
-    blocker_id: str,
-    source: str,
-    field_path: str,
-    observed: Any,
-    expected: str,
-    summary: str,
-    recommended_next_step: str,
-) -> dict[str, Any]:
-    return {
-        "id": blocker_id,
-        "source": source,
-        "field_path": field_path,
-        "observed": str(observed),
-        "expected": expected,
-        "summary": summary,
-        "recommended_next_step": recommended_next_step,
-    }
-
-
-def _require(
-    blockers: list[dict[str, Any]],
-    *,
-    passed: bool,
-    blocker_id: str,
-    source: str,
-    field_path: str,
-    observed: Any,
-    expected: str,
-    summary: str,
-    recommended_next_step: str,
-) -> None:
-    if passed:
-        return
-    blockers.append(
-        _blocker(
-            blocker_id=blocker_id,
-            source=source,
-            field_path=field_path,
-            observed=observed,
-            expected=expected,
-            summary=summary,
-            recommended_next_step=recommended_next_step,
-        )
-    )
-
-
 def _identity_current(identity: dict[str, Any], fingerprint: str) -> bool:
     return str(identity.get("source_tree_fingerprint", "")).strip() == fingerprint
 

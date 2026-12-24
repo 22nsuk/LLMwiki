@@ -94,9 +94,7 @@ from ops.scripts.test.test_execution_derivation_runtime import (
 )
 from ops.scripts.test.test_execution_deselection_runtime import (
     deselection_lifecycle as _deselection_lifecycle,
-    load_deselection_policy as _load_deselection_policy,
     load_deselection_policy_payload as _load_deselection_policy_payload,
-    parse_utc_timestamp as _parse_utc_timestamp,
     pytest_stdout_deselected_count as _pytest_stdout_deselected_count,
     structured_deselected_tests,
 )
@@ -111,7 +109,6 @@ from ops.scripts.test.test_execution_evidence_runtime import (
     write_failed_nodeids_artifact,
 )
 from ops.scripts.test.test_execution_reuse_runtime import (
-    REUSE_MISMATCH_CODES,
     REUSE_MISMATCH_COMMAND_IDENTITY,
     REUSE_MISMATCH_INTERPRETER_TOOLCHAIN,
     REUSE_MISMATCH_MISSING_SUMMARY,
@@ -122,24 +119,13 @@ from ops.scripts.test.test_execution_reuse_runtime import (
     reuse_preflight_diagnostics,
 )
 from ops.scripts.test.test_execution_selection_runtime import (
-    FULL_SUITE_COMMAND,
-    FULL_SUITE_SCOPES,
-    FULL_SUITE_SHARD_PREFIX,
-    RELEASE_BUILDER_FULL_SCOPES,
-    REPORT_CONTRACT_SUMMARY_SUITE,
     apply_toolchain_contract_to_coverage as _apply_toolchain_contract_to_coverage,
-    pytest_args as _pytest_args,
-    pytest_collect_modifiers as _pytest_collect_modifiers,
-    pytest_collection_filter_args as _pytest_collection_filter_args,
-    pytest_deselected_nodeids as _pytest_deselected_nodeids,
     pytest_selector_args as _pytest_selector_args,
     suite_coverage as _suite_coverage,
-    suite_scope_for_key as _suite_scope_for_key,
     without_full_suite_coverage,
 )
 
 _REUSE_COMPAT_EXPORTS = (
-    REUSE_MISMATCH_CODES,
     REUSE_MISMATCH_COMMAND_IDENTITY,
     REUSE_MISMATCH_INTERPRETER_TOOLCHAIN,
     REUSE_MISMATCH_MISSING_SUMMARY,
@@ -154,25 +140,13 @@ _COMMAND_COMPAT_EXPORTS = (
     semantic_command,
 )
 _SELECTION_COMPAT_EXPORTS = (
-    FULL_SUITE_COMMAND,
-    FULL_SUITE_SCOPES,
-    FULL_SUITE_SHARD_PREFIX,
-    RELEASE_BUILDER_FULL_SCOPES,
-    REPORT_CONTRACT_SUMMARY_SUITE,
     _apply_toolchain_contract_to_coverage,
-    _pytest_args,
-    _pytest_collection_filter_args,
-    _pytest_collect_modifiers,
-    _pytest_deselected_nodeids,
     _pytest_selector_args,
     _suite_coverage,
-    _suite_scope_for_key,
 )
 _DESELECTION_COMPAT_EXPORTS = (
     _deselection_lifecycle,
-    _load_deselection_policy,
     _load_deselection_policy_payload,
-    _parse_utc_timestamp,
     _pytest_stdout_deselected_count,
     structured_deselected_tests,
 )
@@ -927,30 +901,6 @@ def _stable_reuse_source(vault: Path, path: Path) -> Iterator[dict[str, Any]]:
         raise _UnavailableReuseSource(type(exc).__name__) from exc
     if current_sha256 != sha256:
         raise _UnavailableReuseSource("summary bytes changed during collection")
-
-
-def reusable_summary_diagnostics_for_path(
-    vault: Path,
-    path_value: str | Path,
-    *,
-    command: list[str],
-    suite: str,
-    collect_nodeids: bool,
-    collect_nodeid_digest: dict[str, Any] | None,
-    deselection_policy_path: str | None = None,
-    collect_timeout_seconds: int = DEFAULT_COLLECT_TIMEOUT_SECONDS,
-) -> dict[str, Any]:
-    path = vault / path_value
-    try:
-        with _stable_reuse_source(vault, path) as existing:
-            diagnostics = reuse_currentness_diagnostics(
-                existing, vault=vault, command=command, suite=suite, collect_nodeids=collect_nodeids,
-                collect_nodeid_digest=collect_nodeid_digest, deselection_policy_path=deselection_policy_path,
-                collect_timeout_seconds=collect_timeout_seconds,
-            )
-    except _UnavailableReuseSource as exc:
-        diagnostics = _unavailable_reuse_diagnostics(vault, str(exc))
-    return {**diagnostics, "path": report_path(vault, path)}
 
 
 def reusable_summary_is_current(

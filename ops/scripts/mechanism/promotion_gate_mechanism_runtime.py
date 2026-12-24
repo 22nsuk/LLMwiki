@@ -7,10 +7,6 @@ from typing import Any
 from .promotion_gate_mechanism_finalize_runtime import (
     finalize_mechanism_promotion_report,
 )
-from .promotion_gate_mechanism_report_runtime import (
-    MechanismPromotionReportAssemblyRequest,
-    assemble_mechanism_promotion_report as _assemble_mechanism_promotion_report,
-)
 from .promotion_gate_mechanism_rule_registry_runtime import (
     build_mechanism_rule_registry as _build_mechanism_rule_registry,
 )
@@ -94,14 +90,6 @@ def build_mechanism_rule_registry(
         state=state,
         auto_improve_run=auto_improve_run,
     )
-
-
-def assemble_mechanism_promotion_report(
-    *args: Any,
-    request: MechanismPromotionReportAssemblyRequest | None = None,
-    **kwargs: Any,
-) -> dict:
-    return _assemble_mechanism_promotion_report(*args, request=request, **kwargs)
 
 
 def mechanism_class_report(

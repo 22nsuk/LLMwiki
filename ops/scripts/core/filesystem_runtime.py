@@ -238,38 +238,6 @@ def atomic_multi_write(updates: Sequence[AtomicTextUpdateSpec]) -> None:
             _cleanup_staged_file(update.staged_path)
 
 
-def stage_replace_file(source_path: Path, destination_path: Path) -> None:
-    destination_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, staged_path = tempfile.mkstemp(
-        prefix=f".{destination_path.name}.",
-        suffix=".tmp",
-        dir=destination_path.parent,
-    )
-    os.close(fd)
-    staged = Path(staged_path)
-    backup_path: Path | None = None
-    try:
-        shutil.copy2(source_path, staged)
-        if destination_path.exists():
-            fd, backup_tmp = tempfile.mkstemp(
-                prefix=f".{destination_path.name}.",
-                suffix=".bak",
-                dir=destination_path.parent,
-            )
-            os.close(fd)
-            backup_path = Path(backup_tmp)
-            shutil.copy2(destination_path, backup_path)
-        _replace_path(staged, destination_path)
-    except OSError as exc:
-        if backup_path is not None and backup_path.exists():
-            with suppress(OSError):
-                _replace_path(backup_path, destination_path)
-        raise FilesystemTransactionError(str(exc)) from exc
-    finally:
-        _cleanup_staged_file(staged)
-        _cleanup_staged_file(backup_path)
-
-
 def _remove_empty_parent_dirs(path: Path, *, stop_at: Path) -> None:
     current = path.parent
     resolved_stop = stop_at.resolve()
@@ -784,15 +752,6 @@ def _prepare_manifest_apply_items(
             }
         )
     return prepared
-
-
-def _apply_prepared_manifest_items(
-    prepared: Sequence[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], list[Path]]:
-    applied: list[dict[str, Any]] = []
-    deleted_live_paths: list[Path] = []
-    _apply_prepared_manifest_items_in_place(prepared, applied, deleted_live_paths)
-    return applied, deleted_live_paths
 
 
 def _apply_prepared_manifest_items_in_place(

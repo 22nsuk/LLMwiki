@@ -191,39 +191,6 @@ def _behavior_delta_path(telemetry: dict[str, Any], promotion_report: dict[str, 
     return ""
 
 
-def _secondary_axes_from_text(value: str) -> list[str]:
-    if "selected_axes=" not in value:
-        return []
-    tail = value.split("selected_axes=", 1)[1].strip()
-    if tail.startswith("[") and "]" in tail:
-        tail = tail[1:tail.index("]")]
-    else:
-        tail = tail.split(",", 1)[0].strip()
-    tail = tail.strip("[](){}")
-    return [
-        item.strip().strip("'\"")
-        for item in tail.split(",")
-        if item.strip().strip("'\"")
-    ]
-
-
-def _promotion_secondary_improvement(promotion_report: dict[str, Any]) -> tuple[bool, list[str]]:
-    axes = _string_list(promotion_report.get("secondary_improvement_axes"))
-    strict = bool(promotion_report.get("strict_secondary_improvement_present"))
-    checks = promotion_report.get("checks", [])
-    if isinstance(checks, list):
-        for check in checks:
-            if not isinstance(check, dict) or check.get("id") != "equal_score_secondary_eligibility":
-                continue
-            detail = str(check.get("detail", ""))
-            inferred_axes = _secondary_axes_from_text(detail)
-            if inferred_axes and not axes:
-                axes = inferred_axes
-            if "selected_any_improvement=true" in detail:
-                strict = True
-    return strict, axes
-
-
 def _legacy_reconstruction_by_run(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     rows = payload.get("run_reconstructions", [])
     if not isinstance(rows, list):

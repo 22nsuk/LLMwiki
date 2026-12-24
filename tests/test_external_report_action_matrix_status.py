@@ -1380,7 +1380,7 @@ class ExternalReportActionMatrixStatusTests(ExternalReportActionMatrixTestBase):
             "ops/scripts/mechanism/auto_improve_readiness_release_authority_runtime.py": (
                 "machine_release_allowed_from_status_view\nclean_required_preflight_passes\n"
             ),
-            "ops/scripts/release/external_report_lifecycle_runtime.py": (
+            "ops/scripts/release/external_report_release_verification_runtime.py": (
                 "release_authority_reports_verified\ncurrent_release_manifest_pass\n"
             ),
             "ops/scripts/release/release_authority_inventory.py": "release_artifact_revision\n",

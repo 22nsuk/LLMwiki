@@ -3,19 +3,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from ops.scripts.core.release_authority_state_runtime import (
-    current_release_manifest_pass,
-    release_authority_reports_verified,
-    release_status_v2_view_with_readiness_fallback,
-)
-
 from .external_report_action_catalog import (
     ACTION_CATALOG,
     ALL_EVIDENCE_OR_PLANNED_ACTION_IDS,
     IMPLEMENTED_ARTIFACT_ACTIONS,
     ROADMAP_SOURCE_ONLY_ACTION_IDS,
-    SOURCE_REVISION_RELEASE_AUTHORITY_REPORTS,
-    SPRINT_PRIORITIES,
 )
 from .external_report_action_lifecycle_runtime import (
     ACTION_LIFECYCLE_CURRENTLY_VALID,
@@ -29,42 +21,19 @@ from .external_report_action_lifecycle_runtime import (
     external_report_action_lifecycle_summary,
 )
 from .external_report_inventory_runtime import (
-    ARCHIVE_STATUS_RE,
-    BINARY_REPORT_EXTENSIONS,
-    COVERAGE_MARKER_PATTERNS,
-    NARRATIVE_REPORT_EXTENSIONS,
-    REFERENCE_MANIFEST,
-    REFERENCE_MANIFEST_EXTENSIONS,
-    REPORT_EXTENSIONS,
-    SUPERSEDED_BY_RE,
     active_reference_report_paths,
     active_report_paths,
-    archived_report_count,
     archived_report_paths,
     as_dict,
-    as_int,
     as_list,
-    content_sha256,
-    coverage_markers,
-    is_binary_report_path,
     load_json_object,
-    matched_actions,
-    priority_counts,
-    reference_manifest_alignment,
-    report_text,
-    report_type_for_path,
-    unmatched_recommendation_count,
 )
 from .external_report_lifecycle_maintainability_runtime import (
     maintainability_hotspot_refactor_backlog_reason_ids,
-    maintainability_hotspot_refactor_backlog_status,
 )
-from .external_report_lifecycle_operator_runtime import operator_entrypoint_index_status
 from .external_report_lifecycle_profile_runtime import (
     archived_report_action_basis_records,
-    content_lifecycle_inventory,
     coverage_action_basis,
-    coverage_archive_decision_code,
     coverage_with_action_basis,
     lifecycle_decision,
     report_coverage_item,
@@ -73,45 +42,12 @@ from .external_report_lifecycle_profile_runtime import (
 from .external_report_lifecycle_status_decision_runtime import (
     COUNT_STATUS_RESOLVERS,
     STATUS_RESOLVERS,
-    active_report_manifest_freshness_status,
     artifact_freshness_performance_observability_reason_ids,
-    artifact_freshness_performance_observability_status,
-    auto_improve_goal_contract_input_status,
-    codex_goal_adapter_status,
-    codex_goal_prompt_generator_status,
     collaboration_governance_surface_reason_ids,
-    collaboration_governance_surface_status,
-    command_heartbeat_observability_status,
-    external_report_lifecycle_status,
-    generated_artifact_tracking_policy_status,
-    git_worktree_goal_guard_status,
     github_governance_live_drift_verification_reason_ids,
-    github_governance_live_drift_verification_status,
-    github_native_security_automation_status,
-    goal_contract_schema_status,
-    goal_execution_runtime_certificate_status,
-    goal_executor_backoff_observability_status,
-    goal_run_status_audit_resume_status,
-    goal_runtime_transient_cleanup_gate_status,
-    operator_only_external_report_binary_status,
-    public_export_negative_assertions_status,
     release_lane_mutability_split_status,
-    release_mechanism_service_layer_extraction_status,
-    release_source_ready_deindex_hardening_status,
-    repo_boundary_history_hygiene_status,
-    repository_surface_entrypoint_documentation_status,
     roadmap_source_only_status,
-    ruff_strict_preview_import_order_status,
-    sealed_preflight_canonicalization_status,
-    sealed_summary_vocabulary_demotion_status,
-    selected_contract_currentness_gate_status,
-    selector_marker_scope_parity_status,
-    single_source_status,
-    source_revision_unknown_canonical_reports_status,
-    strict_preview_all_target_audit_status,
     supply_chain_external_verification_reason_ids,
-    supply_chain_external_verification_status,
-    uv_lock_canonical_policy_status,
 )
 from .external_report_lifecycle_status_loader_runtime import (
     goal_runtime_certificate_noncertifiable_closed_failure as _goal_runtime_certificate_noncertifiable_closed_failure,
@@ -119,10 +55,7 @@ from .external_report_lifecycle_status_loader_runtime import (
     implemented_artifact_report as _implemented_artifact_report,
 )
 from .external_report_release_verification_runtime import (
-    ARCHIVED_REPORT_ACTION_TRACE_OBSERVATION_ID,
     RELEASE_VERIFIED_ACTION_RESOLVERS,
-    REVIEW_BUNDLE_FULL_VAULT_HYGIENE_OBSERVATION_ID,
-    CountStatusResolver,
     _dedupe_reason_ids,
     _evidence_reason_ids,
     _reason_token,
@@ -130,16 +63,10 @@ from .external_report_release_verification_runtime import (
     archive_reconciliation_observation_inventory,
     archive_reconciliation_observation_paths,
     archive_reconciliation_observation_reason_ids,
-    full_suite_evidence_currentness_verified,
     matrix_deferred_release_verified_action_paths,
     matrix_deferred_release_verified_paths,
     matrix_observable_release_verified_action_reason_ids,
-    promotion_truth_ladder_verified,
-    release_evidence_bundle_and_attestation_verified,
-    release_run_verified,
     release_verified_action_reason_ids,
-    release_verified_action_status,
-    source_package_distribution_binding_verified,
 )
 
 _ACTION_LIFECYCLE_COMPAT_EXPORTS = (
@@ -158,125 +85,43 @@ _ACTION_CATALOG_COMPAT_EXPORTS = (
     ALL_EVIDENCE_OR_PLANNED_ACTION_IDS,
     IMPLEMENTED_ARTIFACT_ACTIONS,
     ROADMAP_SOURCE_ONLY_ACTION_IDS,
-    SOURCE_REVISION_RELEASE_AUTHORITY_REPORTS,
-    SPRINT_PRIORITIES,
 )
 _INVENTORY_COMPAT_EXPORTS = (
-    ARCHIVE_STATUS_RE,
-    BINARY_REPORT_EXTENSIONS,
-    COVERAGE_MARKER_PATTERNS,
-    NARRATIVE_REPORT_EXTENSIONS,
-    REFERENCE_MANIFEST,
-    REFERENCE_MANIFEST_EXTENSIONS,
-    REPORT_EXTENSIONS,
-    SUPERSEDED_BY_RE,
     active_reference_report_paths,
     active_report_paths,
-    archived_report_count,
     archived_report_paths,
     as_dict,
-    as_int,
     as_list,
-    content_sha256,
-    coverage_markers,
-    is_binary_report_path,
     load_json_object,
-    matched_actions,
-    priority_counts,
-    reference_manifest_alignment,
-    report_type_for_path,
-    report_text,
-    unmatched_recommendation_count,
 )
 _PROFILE_COMPAT_EXPORTS = (
     archived_report_action_basis_records,
-    content_lifecycle_inventory,
     coverage_action_basis,
-    coverage_archive_decision_code,
     coverage_with_action_basis,
     lifecycle_decision,
     report_coverage_item,
     report_lifecycle_profiles,
 )
 _RELEASE_VERIFICATION_COMPAT_EXPORTS = (
-    release_status_v2_view_with_readiness_fallback,
-    ARCHIVED_REPORT_ACTION_TRACE_OBSERVATION_ID,
     RELEASE_VERIFIED_ACTION_RESOLVERS,
-    REVIEW_BUNDLE_FULL_VAULT_HYGIENE_OBSERVATION_ID,
-    CountStatusResolver,
     archive_reconciliation_observation_inventory,
     archive_reconciliation_observation_paths,
     archive_reconciliation_observation_reason_ids,
-    full_suite_evidence_currentness_verified,
     matrix_deferred_release_verified_action_paths,
     matrix_deferred_release_verified_paths,
     matrix_observable_release_verified_action_reason_ids,
-    promotion_truth_ladder_verified,
-    release_evidence_bundle_and_attestation_verified,
-    release_run_verified,
     release_verified_action_reason_ids,
-    release_verified_action_status,
-    source_package_distribution_binding_verified,
 )
 _STATUS_DECISION_COMPAT_EXPORTS = (
     COUNT_STATUS_RESOLVERS,
     STATUS_RESOLVERS,
-    active_report_manifest_freshness_status,
     artifact_freshness_performance_observability_reason_ids,
-    artifact_freshness_performance_observability_status,
-    auto_improve_goal_contract_input_status,
-    codex_goal_adapter_status,
-    codex_goal_prompt_generator_status,
     collaboration_governance_surface_reason_ids,
-    collaboration_governance_surface_status,
-    command_heartbeat_observability_status,
-    external_report_lifecycle_status,
-    generated_artifact_tracking_policy_status,
-    git_worktree_goal_guard_status,
     github_governance_live_drift_verification_reason_ids,
-    github_governance_live_drift_verification_status,
-    github_native_security_automation_status,
-    goal_contract_schema_status,
-    goal_execution_runtime_certificate_status,
-    goal_executor_backoff_observability_status,
-    goal_run_status_audit_resume_status,
-    goal_runtime_transient_cleanup_gate_status,
-    maintainability_hotspot_refactor_backlog_status,
-    operator_entrypoint_index_status,
-    operator_only_external_report_binary_status,
-    public_export_negative_assertions_status,
     release_lane_mutability_split_status,
-    release_mechanism_service_layer_extraction_status,
-    release_source_ready_deindex_hardening_status,
-    repo_boundary_history_hygiene_status,
-    repository_surface_entrypoint_documentation_status,
     roadmap_source_only_status,
-    ruff_strict_preview_import_order_status,
-    sealed_preflight_canonicalization_status,
-    sealed_summary_vocabulary_demotion_status,
-    selector_marker_scope_parity_status,
-    selected_contract_currentness_gate_status,
-    single_source_status,
-    source_revision_unknown_canonical_reports_status,
-    strict_preview_all_target_audit_status,
     supply_chain_external_verification_reason_ids,
-    supply_chain_external_verification_status,
-    uv_lock_canonical_policy_status,
 )
-
-
-def external_report_release_authority_reports_verified(vault: Path) -> bool:
-    closeout = load_json_object(vault / "ops/reports/release-closeout-summary.json")
-    dashboard = load_json_object(vault / "ops/reports/release-evidence-dashboard.json")
-    return release_authority_reports_verified(closeout=closeout, dashboard=dashboard)
-
-
-def external_report_current_release_manifest_pass(
-    vault: Path,
-    rel_path: str,
-    artifact_kind: str,
-) -> bool:
-    return current_release_manifest_pass(vault, rel_path, artifact_kind)
 
 
 def collect_action_evidence(

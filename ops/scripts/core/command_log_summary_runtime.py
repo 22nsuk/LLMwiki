@@ -28,10 +28,6 @@ USAGE_LIMIT_RE = re.compile(
 )
 
 
-def run_rel(run_id: str, filename: str) -> str:
-    return f"runs/{run_id}/{filename}"
-
-
 def _run_root_rel(run_id: str, run_root_rel: str | None = None) -> str:
     root = str(run_root_rel or "").strip().strip("/")
     return root or f"runs/{run_id}"

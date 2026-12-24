@@ -265,20 +265,6 @@ def lint_comparison_tuple(report: dict) -> tuple[int, int, int, int]:
     )
 
 
-def structural_metrics(report: dict) -> dict:
-    return report["structural_metrics"]
-
-
-def structural_metric_tuple(report: dict) -> tuple[int, int, int, int]:
-    metrics = structural_metrics(report)
-    return (
-        metrics["nonempty_line_count_total"],
-        metrics["python_function_count"],
-        metrics["python_branch_node_count"],
-        metrics["markdown_heading_count"],
-    )
-
-
 def total_structural_metrics(report: dict) -> dict:
     return report.get("total_structural_metrics", report["structural_metrics"])
 

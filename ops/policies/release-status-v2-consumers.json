@@ -36,7 +36,7 @@
       "legacy_status_allowed": "fallback_only"
     },
     {
-      "path": "ops/scripts/release/external_report_lifecycle_runtime.py",
+      "path": "ops/scripts/release/external_report_release_verification_runtime.py",
       "consumer_role": "external report release-run verification",
       "migration_status": "v2_primary_with_legacy_fallback",
       "status_v2_helper": "release_status_v2_view_with_readiness_fallback",

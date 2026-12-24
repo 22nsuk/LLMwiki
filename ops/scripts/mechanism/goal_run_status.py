@@ -25,7 +25,6 @@ from ops.scripts.core.runtime_context import RuntimeContext
 from .auto_improve_session_completion_runtime import completion_class_for_session
 from .goal_contract_digest_runtime import semantic_goal_contract_digest
 from .goal_run_status_artifacts_runtime import (
-    build_status_markdown as _build_status_markdown,
     write_run_artifacts as _write_run_artifacts,
 )
 from .goal_runtime_certificate import (
@@ -871,10 +870,6 @@ def write_report(vault: Path, report: Mapping[str, Any], out_path: str | None = 
             trailing_newline=True,
         )
     )
-
-
-def build_status_markdown(report: Mapping[str, Any]) -> str:
-    return _build_status_markdown(report)
 
 
 def write_run_artifacts(

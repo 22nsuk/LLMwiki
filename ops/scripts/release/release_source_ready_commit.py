@@ -13,7 +13,6 @@ from ops.scripts.core.path_classification_runtime import (
     LOCAL_ONLY_PRIVATE_INVENTORY_PATHS,
     SOURCE_CONTRACT_CATEGORIES,
     classify_path,
-    matches_prefix_or_root,
     normalize_repo_path,
 )
 from ops.scripts.core.request_coercion_runtime import coerce_request_or_kwargs
@@ -31,7 +30,6 @@ RELEASE_CLOSEOUT_SUMMARY = "ops/reports/release-closeout-summary.json"
 ARTIFACT_FRESHNESS_REPORT = "ops/reports/artifact-freshness-report.json"
 
 _normalize_repo_path = normalize_repo_path
-_matches_prefix_or_root = matches_prefix_or_root
 DURABLE_PRIVATE_IGNORED_STATUS_PREFIXES = (
     "AGENTS.local.md",
     "external-reports/",

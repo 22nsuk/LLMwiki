@@ -62,11 +62,6 @@ def load_intake_matrix_snapshot(matrix_path: Path) -> tuple[dict[str, Any], str]
     return matrix, text
 
 
-def load_intake_matrix(matrix_path: Path) -> dict[str, Any]:
-    matrix, _ = load_intake_matrix_snapshot(matrix_path)
-    return matrix
-
-
 @dataclass(frozen=True)
 class IntakeFile:
     status: str

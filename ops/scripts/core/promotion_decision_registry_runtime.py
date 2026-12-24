@@ -133,12 +133,6 @@ def decision_ledger_event_type(decision: str) -> str:
     return str(decision_config(decision)["ledger_event_type"])
 
 
-def terminal_promotion_decisions() -> frozenset[str]:
-    return frozenset(
-        decision for decision in PROMOTION_DECISION_VALUES if decision_is_terminal(decision)
-    )
-
-
 def finalizable_promotion_decisions() -> frozenset[str]:
     return frozenset(
         decision
@@ -147,7 +141,6 @@ def finalizable_promotion_decisions() -> frozenset[str]:
     )
 
 
-TERMINAL_DECISIONS = terminal_promotion_decisions()
 FINALIZABLE_DECISIONS = finalizable_promotion_decisions()
 
 

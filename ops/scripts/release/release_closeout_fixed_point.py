@@ -344,11 +344,6 @@ def _downstream_closed_writer_targets(
     return [target for target in writer_targets if target in selected]
 
 
-def fixed_point_execution_targets_from_policy(vault: Path) -> list[str]:
-    runtime = _policy_runtime(vault)
-    return _execution_targets(runtime.writer_targets, runtime=runtime)
-
-
 def fixed_point_writer_specs_from_policy(vault: Path) -> list[dict[str, Any]]:
     policy = _load_finalizer_policy(vault)
     return _writer_specs(policy)

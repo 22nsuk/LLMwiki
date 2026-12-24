@@ -755,10 +755,6 @@ RELEASE_VERIFIED_ACTION_RESOLVERS: dict[str, Callable[[Path], bool]] = {
 }
 
 
-def release_run_verified(vault: Path) -> bool:
-    return all(verifier(vault) for verifier in RELEASE_VERIFIED_ACTION_RESOLVERS.values())
-
-
 def release_verified_action_status(
     vault: Path,
     existing_count: int,

@@ -32,7 +32,6 @@ RUNTIME_CODEHEALTH_TIME_GUARD_PATHS = (
     REPO_ROOT / "ops" / "scripts" / "eval" / "lint_uplift_plan.py",
     REPO_ROOT / "ops" / "scripts" / "eval" / "structural_complexity_budget.py",
     REPO_ROOT / "ops" / "scripts" / "eval" / "type_uplift_plan.py",
-    REPO_ROOT / "ops" / "scripts" / "eval" / "uplift_promotion_runtime.py",
     REPO_ROOT / "ops" / "scripts" / "mechanism" / "auto_improve_readiness_runtime.py",
     REPO_ROOT
     / "ops"

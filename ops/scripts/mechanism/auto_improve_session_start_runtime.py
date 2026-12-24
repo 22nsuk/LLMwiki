@@ -167,10 +167,6 @@ def _apply_resume_budget_overrides(
     }
 
 
-def _canonical_json_digest(payload: Mapping[str, Any]) -> str:
-    return semantic_goal_contract_digest(payload)
-
-
 def _positive_contract_int(payload: Mapping[str, Any], key: str, *, context: str) -> int:
     value = payload.get(key)
     if not isinstance(value, int) or isinstance(value, bool) or value < 1:

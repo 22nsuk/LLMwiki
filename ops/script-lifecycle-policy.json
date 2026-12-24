@@ -26,15 +26,6 @@
       "replacement": "python -m ops.scripts._compatibility_alias_policy"
     },
     {
-      "canonical_module": "ops.scripts.core._compatibility_alias_import_codemod",
-      "console_scripts": [],
-      "install_state": "not_installed",
-      "lifecycle": "helper",
-      "rationale": "Generated from ops_scripts_scan; lifecycle and replacement may be overridden.",
-      "removal_ready": false,
-      "replacement": "python -m ops.scripts.core._compatibility_alias_import_codemod"
-    },
-    {
       "canonical_module": "ops.scripts.core.anti_slop_admission_runtime",
       "console_scripts": [],
       "install_state": "not_installed",
@@ -800,15 +791,6 @@
       "replacement": "python -m ops.scripts.core.release_risk_state_runtime"
     },
     {
-      "canonical_module": "ops.scripts.core.report_bucket_runtime",
-      "console_scripts": [],
-      "install_state": "not_installed",
-      "lifecycle": "helper",
-      "rationale": "Generated from ops_scripts_scan; lifecycle and replacement may be overridden.",
-      "removal_ready": false,
-      "replacement": "python -m ops.scripts.core.report_bucket_runtime"
-    },
-    {
       "canonical_module": "ops.scripts.core.request_coercion_runtime",
       "console_scripts": [],
       "install_state": "not_installed",
@@ -888,15 +870,6 @@
       "rationale": "Generated from ops_scripts_scan; lifecycle and replacement may be overridden.",
       "removal_ready": false,
       "replacement": "python -m ops.scripts.core.schema_runtime"
-    },
-    {
-      "canonical_module": "ops.scripts.core.script_bootstrap_runtime",
-      "console_scripts": [],
-      "install_state": "not_installed",
-      "lifecycle": "helper",
-      "rationale": "Generated from ops_scripts_scan; lifecycle and replacement may be overridden.",
-      "removal_ready": false,
-      "replacement": "python -m ops.scripts.core.script_bootstrap_runtime"
     },
     {
       "canonical_module": "ops.scripts.core.script_lifecycle_policy",
@@ -996,15 +969,6 @@
       "rationale": "Generated from ops_scripts_scan; lifecycle and replacement may be overridden.",
       "removal_ready": false,
       "replacement": "python -m ops.scripts.core.source_tree_fingerprint_runtime"
-    },
-    {
-      "canonical_module": "ops.scripts.core.stale_report_resolution_runtime",
-      "console_scripts": [],
-      "install_state": "not_installed",
-      "lifecycle": "helper",
-      "rationale": "Generated from ops_scripts_scan; lifecycle and replacement may be overridden.",
-      "removal_ready": false,
-      "replacement": "python -m ops.scripts.core.stale_report_resolution_runtime"
     },
     {
       "canonical_module": "ops.scripts.core.starter_bundle_runtime",
@@ -1185,15 +1149,6 @@
       "rationale": "Generated from makefile_module_invocations, ops_scripts_scan, script_output_surfaces; lifecycle and replacement may be overridden.",
       "removal_ready": false,
       "replacement": "make type-uplift-plan"
-    },
-    {
-      "canonical_module": "ops.scripts.eval.uplift_promotion_runtime",
-      "console_scripts": [],
-      "install_state": "not_installed",
-      "lifecycle": "helper",
-      "rationale": "Generated from ops_scripts_scan; lifecycle and replacement may be overridden.",
-      "removal_ready": false,
-      "replacement": "python -m ops.scripts.eval.uplift_promotion_runtime"
     },
     {
       "canonical_module": "ops.scripts.eval.warning_budget",

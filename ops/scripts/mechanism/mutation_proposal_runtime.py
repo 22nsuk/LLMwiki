@@ -83,10 +83,6 @@ class _MutationDiagnosticsAssembly:
     diagnostics: dict
 
 
-def _priority_sort_key(proposal: MutationProposal) -> tuple[int, str]:
-    return (-proposal.priority, proposal.proposal_id)
-
-
 def _proposal_target_paths(proposal: MutationProposal) -> list[str]:
     return list(
         dict.fromkeys(

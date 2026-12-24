@@ -48,7 +48,6 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     from ops.scripts.release.external_report_lifecycle_runtime import (
         action_statuses,
         archived_report_action_basis_records,
-        content_lifecycle_inventory,
         lifecycle_decision,
         report_lifecycle_profiles,
     )
@@ -68,7 +67,6 @@ else:
     from ops.scripts.release.external_report_lifecycle_runtime import (
         action_statuses,
         archived_report_action_basis_records,
-        content_lifecycle_inventory,
         lifecycle_decision,
         report_lifecycle_profiles,
     )
@@ -242,24 +240,6 @@ def _external_root_report_records(vault: Path) -> list[dict[str, str]]:
         }
         for path in sorted(paths)
     ]
-
-
-def _external_report_inventory(
-    vault: Path,
-    *,
-    status_by_action: dict[str, str] | None = None,
-    archived_report_basis: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    statuses = status_by_action or _external_report_lifecycle_statuses(vault)
-    archived_basis = archived_report_basis
-    if archived_basis is None:
-        archived_basis = archived_report_action_basis_records(vault, statuses)
-    return {
-        "root_records": _external_root_report_records(vault),
-        "content_lifecycle_profiles": content_lifecycle_inventory(vault),
-        "archived_report_action_basis": archived_basis,
-        "archive_file_count": len(archived_basis),
-    }
 
 
 def _action_matrix_basis_state(vault: Path) -> dict[str, Any]:

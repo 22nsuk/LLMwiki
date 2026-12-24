@@ -78,7 +78,7 @@
       "reason": "Closed by changing the evidence predicates instead of rerunning the same shape: the active-report strategy actions now require canonical repo-boundary, maintainability-backlog, and supply-chain verification evidence before implementation is credited.",
       "evidence_paths": [
         "ops/scripts/release/external_report_lifecycle_runtime.py",
-        "tests/test_external_report_action_matrix.py",
+        "tests/test_external_report_action_matrix_status.py",
         "ops/reports/external-report-action-matrix.json"
       ]
     },

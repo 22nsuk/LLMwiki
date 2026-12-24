@@ -18,9 +18,7 @@ from ops.scripts.core.policy_runtime import load_policy, report_path
 from ops.scripts.core.release_risk_state_runtime import (
     release_blocker_entry,
     release_risk_blocks_clean_lane,
-    release_risk_identity,
     release_risk_list,
-    release_risk_with_effects,
 )
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.source_tree_fingerprint_runtime import (
@@ -174,10 +172,6 @@ def _learning_delta_guard_summary(payload: dict[str, Any], load_status: str) -> 
     }
 
 
-def _risk_identity(risk: dict[str, Any]) -> str:
-    return release_risk_identity(risk)
-
-
 def _blocker_entry(risk: dict[str, Any], *, generated_at: str) -> dict[str, Any]:
     return release_blocker_entry(
         risk,
@@ -193,13 +187,6 @@ def _risk_blocks_clean_lane(risk: dict[str, Any]) -> bool:
         learning_review_blocker_id=LEARNING_REVIEW_BLOCKER_ID,
         learning_signoff_path=LEARNING_SIGNOFF_PATH,
         policy_risk_accepted_by=POLICY_RISK_ACCEPTED_BY,
-    )
-
-
-def _risk_with_effects(risk: dict[str, Any], taxonomy: dict[str, Any]) -> dict[str, Any]:
-    return release_risk_with_effects(
-        risk,
-        release_risk_effects(taxonomy, str(risk.get("code", "")).strip()),
     )
 
 
