@@ -49,20 +49,53 @@ def test_file_digest_states_what_an_unreadable_file_gives(tmp_path: Path) -> Non
         assert sha256_file_or(unreadable, "missing") == "missing"
 
 
+def _own_file_digests(source: str) -> set[str]:
+    """Return the functions that read a file their arguments name and return its hash."""
+    found: set[str] = set()
+    for function in ast.walk(ast.parse(source)):
+        if not isinstance(function, ast.FunctionDef):
+            continue
+        parameters = {node.arg for node in ast.walk(function.args) if isinstance(node, ast.arg)}
+        read: set[str] = set()
+        returns_hash = False
+        for node in ast.walk(function):
+            if isinstance(node, ast.Return):
+                returns_hash = returns_hash or ".hexdigest()" in ast.unparse(node)
+            elif isinstance(node, ast.Call):
+                called = ast.unparse(node.func)
+                if called == "open" or called.endswith((".open", ".read_bytes")):
+                    opened = node.args[0] if called == "open" else node.func
+                    read.update(name.id for name in ast.walk(opened) if isinstance(name, ast.Name))
+        if returns_hash and read & parameters:
+            found.add(function.name)
+    return found
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "return hashlib.sha256(path.read_bytes()).hexdigest()",
+        "return hashlib.sha256((root / path).read_bytes()).hexdigest()",
+        "with path.open('rb') as handle:\n        return hashlib.file_digest(handle, 'sha256').hexdigest()",
+        "digest = hashlib.sha256()\n    with open(path, 'rb') as handle:\n        digest.update(handle.read())\n"
+        "    return digest.hexdigest()",
+    ],
+)
+def test_a_file_digest_is_found_by_what_it_does_and_not_by_its_name(body: str) -> None:
+    assert _own_file_digests(f"def _sha256(path):\n    {body}\n") == {"_sha256"}
+
+
 def test_modules_do_not_define_their_own_file_digest() -> None:
     owners = {
-        path.relative_to(REPO_ROOT).as_posix()
+        f"{path.relative_to(REPO_ROOT).as_posix()}: {name}"
         for path in (REPO_ROOT / "ops" / "scripts").rglob("*.py")
-        for node in ast.parse(path.read_text(encoding="utf-8")).body
-        if isinstance(node, ast.FunctionDef)
-        and node.name.lstrip("_") in {"sha256_file", "file_sha256", "file_digest"}
-        and "hashlib." in ast.unparse(node)
+        for name in _own_file_digests(path.read_text(encoding="utf-8"))
     }
 
     assert owners == {
-        "ops/scripts/core/artifact_binding_runtime.py",
+        "ops/scripts/core/artifact_binding_runtime.py: sha256_file",
         # Raises the registry's own error, which names the raw file.
-        "ops/scripts/registry/raw_registry_runtime.py",
+        "ops/scripts/registry/raw_registry_runtime.py: file_sha256",
     }
 
 

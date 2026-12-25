@@ -195,7 +195,7 @@ def _reconstruction_row(vault: Path, run_id: str, families: list[str]) -> dict[s
     behavior_delta_path = vault / behavior_delta_rel if behavior_delta_rel else None
     behavior_delta_exists = bool(behavior_delta_path and behavior_delta_path.is_file())
     behavior_delta_sha256 = (
-        sha256_file_or(behavior_delta_path, "") if behavior_delta_path else ""
+        sha256_file_or(behavior_delta_path, "") if behavior_delta_path and behavior_delta_exists else ""
     )
     telemetry_digest = str(telemetry.get("behavior_delta_digest", "")).strip()
     telemetry_digest_valid = bool(HEX_SHA256_RE.fullmatch(telemetry_digest))

@@ -18,7 +18,7 @@ from typing import Any
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-    from ops.scripts.core.artifact_binding_runtime import sha256_file_or
+    from ops.scripts.core.artifact_binding_runtime import sha256_file, sha256_file_or
     from ops.scripts.core.artifact_envelope_runtime import (
         local_corpus_policy_is_current,
     )
@@ -67,7 +67,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     )
     from ops.scripts.test.test_execution_summary import parse_pytest_counts
 else:
-    from ops.scripts.core.artifact_binding_runtime import sha256_file_or
+    from ops.scripts.core.artifact_binding_runtime import sha256_file, sha256_file_or
     from ops.scripts.core.artifact_envelope_runtime import (
         local_corpus_policy_is_current,
     )
@@ -324,7 +324,7 @@ def _public_export_source_inputs(vault: Path) -> str:
     # Release manifests deliberately omit some public inputs, including generated
     # registries. Use the exporter's selection and fail if selected bytes cannot be read.
     return _canonical_json_text({
-        relative: hashlib.sha256((vault / relative).read_bytes()).hexdigest()
+        relative: sha256_file(vault / relative)
         for relative in iter_public_files(vault)
     })
 

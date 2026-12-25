@@ -1175,14 +1175,14 @@ def test_public_source_read_failure_cannot_prove_currentness(tmp_path: Path) -> 
     request = PublicCheckRequest(source_history_scan=False)
     report = build_report(tmp_path, request, context=fixed_context(), command_runner=fake_runner)
     summary = write_report(tmp_path, report)
-    original_read = Path.read_bytes
+    original_open = Path.open
 
-    def unreadable(path: Path) -> bytes:
+    def unreadable(path: Path, *args: Any, **kwargs: Any) -> Any:
         if path == source:
             raise PermissionError("synthetic public input read failure")
-        return original_read(path)
+        return original_open(path, *args, **kwargs)
 
-    with patch.object(Path, "read_bytes", unreadable):
+    with patch.object(Path, "open", unreadable):
         diagnostics = reusable_summary_diagnostics(tmp_path, summary, request)
         assert diagnostics["reusable"] is False
         assert diagnostics["reason"] == "public_export_source_unavailable:PermissionError"
