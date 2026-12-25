@@ -40,29 +40,30 @@ SURFACE_ROOTS = ("wiki", "system", "raw", "runs", "ops", "docs")
 
 
 class ReviewSurfaceOutputContractError(ValueError):
-    """Raised when an output would leave ``tmp/`` or replace the other one."""
+    """Raised when an output would leave ``tmp/`` or could replace the other one."""
 
 
 def review_surface_output_paths(vault: Path, *, json_out: str, md_out: str) -> tuple[Path, Path]:
     """Return the files to write, after checking where they really are."""
 
-    def path_under_tmp(label: str, out: str) -> Path:
+    def path_under_tmp(label: str, suffix: str, out: str) -> Path:
         path = resolve_vault_path(vault, out).resolve()
         if vault.resolve() / "tmp" not in path.parents:
             raise ReviewSurfaceOutputContractError(
                 f"review surface {label} must stay under tmp/, not {out!r}: "
                 "it counts the files of the vault it was run in"
             )
+        # Which names mean one file is up to the file system: some ignore case,
+        # some the Unicode form of a letter. With suffixes of their own the two
+        # outputs are two files on every one of them.
+        if path.suffix.lower() != suffix:
+            raise ReviewSurfaceOutputContractError(
+                f"review surface {label} must be a {suffix} file, not {out!r}: "
+                "the JSON and the markdown must not replace each other"
+            )
         return path
 
-    json_path = path_under_tmp("JSON", json_out)
-    md_path = path_under_tmp("markdown", md_out)
-    # Names that differ only in case are one file on macOS and Windows.
-    if str(json_path).casefold() == str(md_path).casefold():
-        raise ReviewSurfaceOutputContractError(
-            f"review surface JSON and markdown need two files, not {json_out!r} and {md_out!r}"
-        )
-    return json_path, md_path
+    return path_under_tmp("JSON", ".json", json_out), path_under_tmp("markdown", ".md", md_out)
 
 
 def _count_paths(vault: Path, relative_prefix: str) -> tuple[int, int]:

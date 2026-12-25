@@ -85,22 +85,25 @@ class RemediationSurfaceTests(unittest.TestCase):
                 (DEFAULT_JSON_OUT, "tmp\\..\\docs\\REVIEW_SCOPE.md"),
                 (DEFAULT_JSON_OUT, "tmp"),
                 (DEFAULT_JSON_OUT, "../scope.md"),
-                (DEFAULT_JSON_OUT, "tmp/linked/scope.md"),
             ),
-            "need two files": (
+            "must be a .json file": (
                 ("tmp/one.md", "tmp/one.md"),
-                ("tmp/one.md", "tmp/sub/../one.md"),
-                ("tmp/one.md", "tmp\\one.md"),
-                ("tmp/one.md", "tmp/One.md"),
+                ("tmp/one.md", "tmp/sub/../One.md"),
+                ("tmp/one", "tmp/two.md"),
+            ),
+            "must be a .md file": (
+                ("tmp/one.json", "tmp/one.json"),
+                ("tmp/one.json", "tmp/one.json."),
             ),
         }
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir) / "vault"
             vault.mkdir()
             seed_minimal_vault(vault)
-            (vault / "docs").mkdir(exist_ok=True)
-            (vault / "tmp").mkdir()
-            (vault / "tmp" / "linked").symlink_to(vault / "docs", target_is_directory=True)
+            # One file to APFS: "e" with an accent, and "e" followed by one.
+            refused["must be a .json file"] += (
+                (str(vault / "tmp" / "\u00e9"), str(vault / "tmp" / "e\u0301")),
+            )
             before = set(vault.rglob("*"))
             for message, cases in refused.items():
                 for json_out, md_out in cases:
@@ -110,6 +113,27 @@ class RemediationSurfaceTests(unittest.TestCase):
                                 ["--vault", str(vault), "--json-out", json_out, "--md-out", md_out]
                             )
                         self.assertEqual(set(vault.rglob("*")), before)
+
+    def test_review_surface_follows_links_before_it_checks_an_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir) / "vault"
+            vault.mkdir()
+            seed_minimal_vault(vault)
+            (vault / "docs").mkdir(exist_ok=True)
+            (vault / "tmp").mkdir()
+            try:
+                (vault / "tmp" / "linked").symlink_to(vault / "docs", target_is_directory=True)
+                (vault / "tmp" / "scope.md").symlink_to(vault / "tmp" / "scope.json")
+            except (NotImplementedError, OSError):
+                self.skipTest("symlinks are not available here")
+            before = set(vault.rglob("*"))
+            for md_out, message in (("tmp/linked/scope.md", "stay under tmp/"), ("tmp/scope.md", "must be a .md file")):
+                with self.subTest(md_out=md_out):
+                    with self.assertRaisesRegex(ReviewSurfaceOutputContractError, message):
+                        review_surface_manifest_main(
+                            ["--vault", str(vault), "--json-out", "tmp/scope.json", "--md-out", md_out]
+                        )
+                    self.assertEqual(set(vault.rglob("*")), before)
 
     def test_system_log_split_writes_events_and_decision_stub(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
