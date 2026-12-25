@@ -337,7 +337,9 @@ Every command reads a page's header by one rule, kept in
 `ops/scripts/core/yaml_runtime.py`: a delimiter is a line with `---` at its
 start and nothing but spaces after it, and the header ends at the first such
 line below the opening one. The fields between them may share an indentation.
-An indentation of the first field alone is ignored when the field holds the same
+A header that PyYAML reads is taken as PyYAML reads it. Only when PyYAML refuses
+it, spacing that no value holds is taken off, and never anything that shows. An
+indentation of the first field alone is ignored when the field holds the same
 without it. A line that holds nothing does not change how a header is read: a
 line that looks blank, even with a tab in it, and a comment. Only a comment
 behind a tab under a field is refused, because it may be meant as text of a `|`

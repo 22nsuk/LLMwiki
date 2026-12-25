@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import tempfile
 import unittest
-from itertools import permutations
+from itertools import combinations_with_replacement, product
 from pathlib import Path
 
 from ops.scripts.core.frontmatter_runtime import (
@@ -16,7 +16,7 @@ from ops.scripts.core.frontmatter_runtime import (
     validate_source_frontmatter_against_registry,
 )
 from ops.scripts.core.policy_runtime import load_policy
-from ops.scripts.core.yaml_runtime import parse_frontmatter_fields
+from ops.scripts.core.yaml_runtime import parse_frontmatter_fields, parse_simple_yaml
 from ops.scripts.eval.wiki_lint import lint
 from ops.scripts.registry.raw_markdown_runtime import split_frontmatter
 from tests.minimal_vault_runtime import REPO_ROOT, seed_minimal_vault
@@ -119,7 +119,7 @@ class FrontmatterRuntimeTest(unittest.TestCase):
             [["title: A: b"], ["source: x"]],
             [["- item"]],
         ]
-        blank = ["", "  ", "\t", " \t ", "\u00a0"]
+        blank = ["  ", "\t", " \t ", "\u00a0"]
         comments = ["# note", "   # note", "\t# note", "# key: value"]
 
         def reading(lines: list[str]) -> object:
@@ -128,16 +128,45 @@ class FrontmatterRuntimeTest(unittest.TestCase):
             except ValueError:
                 return "refused"
 
+        def inserts(place: int) -> list[str]:
+            # Under a field, an indented comment may be text of a block string.
+            return ["", *blank, *(comments if place == 0 else ["# note"])]
+
         for fields in headers:
             expected = reading([line for field in fields for line in field])
-            for place in range(len(fields) + 1):
-                above = [line for field in fields[:place] for line in field]
-                below = [line for field in fields[place:] for line in field]
-                # Under a field, an indented comment may be text of a block string.
-                inserts = [*blank, *(comments if place == 0 else ["# note"])]
-                for inserted in [*([line] for line in inserts), *permutations(inserts, 2)]:
-                    with self.subTest(fields=fields, place=place, inserted=inserted):
-                        self.assertEqual(reading([*above, *inserted, *below]), expected)
+            for one, other in combinations_with_replacement(range(len(fields) + 1), 2):
+                for at_one, at_other in product(inserts(one), inserts(other)):
+                    parts = [*fields[:one], [at_one], *fields[one:other], [at_other], *fields[other:]]
+                    with self.subTest(fields=fields, places=(one, other), inserted=(at_one, at_other)):
+                        self.assertEqual(reading([line for part in parts for line in part]), expected)
+
+    def test_no_field_is_lost_whatever_ends_the_lines(self) -> None:
+        # PyYAML ends a line, and so a comment, at each of these. A page has one line there.
+        breaks = ["\n", "\u2028", "\u2029", "\x85"]
+        above = ["# note", "\t# note", "\u00a0# note: x", "\t", "\u00a0", ""]
+        first = ["title: A", "  title: A", "\ttitle: A", "\u00a0title: A"]
+        second = ["source: x", "  source: x"]
+        read_as_it_stands = repaired = 0
+        for odd, one, title, other, source in product(above, breaks, first, breaks, second):
+            header = f"{odd}{one}{title}{other}{source}"
+            for for_rewrite in (False, True):
+                with self.subTest(header=header, for_rewrite=for_rewrite):
+                    try:
+                        expected = parse_simple_yaml(f"{header}\n", for_rewrite=for_rewrite)
+                    except ValueError:
+                        try:
+                            read = parse_frontmatter_fields(header.split("\n"), for_rewrite=for_rewrite)
+                        except ValueError:
+                            continue
+                        repaired += 1
+                        # To PyYAML a no-break space in front of a name is a part of it.
+                        named = {name.strip(): value for name, value in read.items()}
+                        self.assertEqual((named["title"], named["source"]), ("A", "x"))
+                    else:
+                        read_as_it_stands += 1
+                        read = parse_frontmatter_fields(header.split("\n"), for_rewrite=for_rewrite)
+                        self.assertEqual(read, expected)
+        self.assertTrue(read_as_it_stands and repaired)
 
     def test_a_header_that_cannot_be_read_is_refused_and_never_taken_for_none(self) -> None:
         block = "---\ntitle: A\n---\n"

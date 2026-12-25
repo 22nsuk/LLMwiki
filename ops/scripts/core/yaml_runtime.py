@@ -244,8 +244,9 @@ def frontmatter_closing_line(lines: list[str]) -> int | None:
     raise ValueError("unterminated frontmatter block")
 
 
-def _yaml_text(lines: list[str]) -> str:
-    return "".join(f"{line}\n" for line in lines)
+# A line as PyYAML counts it, with its break. A page has fewer of them: there
+# U+0085, U+2028 and U+2029 are characters of a line.
+_YAML_LINE_RE = re.compile(r"[^\r\n\x85\u2028\u2029]*(?:\r\n|[\r\n\x85\u2028\u2029])")
 
 
 def _parse_fields(fields: list[str], *, for_rewrite: bool = False) -> dict[str, Any]:
@@ -257,17 +258,16 @@ def _parse_fields(fields: list[str], *, for_rewrite: bool = False) -> dict[str, 
     """
     fields = list(fields)
     while True:
-        text = _yaml_text(fields)
         try:
-            return parse_simple_yaml(text, for_rewrite=for_rewrite)
+            return parse_simple_yaml("".join(fields), for_rewrite=for_rewrite)
         except ValueError as exc:
             stops = (getattr(exc.__cause__, name, None) for name in ("problem_mark", "context_mark"))
-            stopped_at = {text.count("\n", 0, mark.index) for mark in stops if mark}
-            odd = [index for index in stopped_at if index < len(fields) and fields[index].strip(" ").isspace()]
+            stopped_at = {mark.line for mark in stops if mark}
+            odd = [index for index in stopped_at if index < len(fields) and fields[index].strip(" \n").isspace()]
             if not odd:
                 raise
             for index in odd:
-                fields[index] = "#"
+                fields[index] = "#\n"
 
 
 def _holds_the_same_at_the_margin(fields: list[str]) -> bool:
@@ -293,30 +293,33 @@ def _holds_the_same_at_the_margin(fields: list[str]) -> bool:
 def parse_frontmatter_fields(lines: list[str], *, for_rewrite: bool = False) -> dict[str, Any]:
     """Read the lines between the delimiters of a frontmatter block.
 
-    PyYAML refuses some headers for spacing that no value holds: in a line that
-    looks blank, and in front of the first field alone. That spacing is taken
-    off, and nothing else: the result may be written back, so each value has to
-    be the one the lines hold.
+    What PyYAML reads is taken as it is. It refuses some headers for spacing that
+    no value holds: in a line that looks blank, in front of a comment above the
+    first field, and in front of the first field alone. Only then that spacing is
+    taken off, and never anything that shows: the result may be written back.
     """
-    # Above the first field no value is open, so blank lines and comments hold nothing.
-    held = (index for index, line in enumerate(lines) if line.strip() and not line.lstrip().startswith("#"))
-    fields = lines[next(held, len(lines)) :]
-    readings = [fields]
-    if fields and fields[0][:1].isspace():
-        # An indentation of the first field alone.
-        readings.append([fields[0].lstrip(), *fields[1:]])
-    refusals: list[ValueError] = []
+    header = _YAML_LINE_RE.findall("".join(f"{line}\n" for line in lines))
+    try:
+        return _parse_fields(header, for_rewrite=for_rewrite)
+    except YamlKeyCollision:
+        raise
+    except ValueError as exc:
+        refusal = exc
+    unindented = [line.lstrip() for line in header]
+    first = next((index for index, line in enumerate(unindented) if line and line[0] != "#"), len(header))
+    above = [line for line in unindented[:first] if line]
+    fields = header[first:]
+    readings = [[*above, *fields]]
+    if fields and fields[0] != unindented[first] and _holds_the_same_at_the_margin(fields):
+        readings.append([*above, unindented[first], *fields[1:]])
     for reading in readings:
         try:
-            read = _parse_fields(reading, for_rewrite=for_rewrite)
+            return _parse_fields(reading, for_rewrite=for_rewrite)
         except YamlKeyCollision:
             raise
-        except ValueError as exc:
-            refusals.append(exc)
+        except ValueError:
             continue
-        if reading is fields or _holds_the_same_at_the_margin(fields):
-            return read
-    raise refusals[0]
+    raise refusal
 
 
 def read_frontmatter_block(lines: list[str]) -> tuple[dict[str, Any], int] | None:
