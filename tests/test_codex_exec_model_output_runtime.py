@@ -15,7 +15,7 @@ from ops.scripts.core.codex_exec_model_output_runtime import (
 from tests.executor_model_output_test_utils import build_valid_model_output_payload
 from tests.minimal_vault_runtime import REPO_ROOT
 
-pytestmark = pytest.mark.report_contract
+pytestmark = [pytest.mark.report_contract, pytest.mark.report_contract_core]
 
 
 class _Request:

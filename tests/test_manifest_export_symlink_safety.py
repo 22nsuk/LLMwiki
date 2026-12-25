@@ -18,7 +18,7 @@ from ops.scripts.eval.wiki_manifest import (
 )
 from ops.scripts.public.export_public_repo import export_public_repo
 
-pytestmark = pytest.mark.report_contract
+pytestmark = [pytest.mark.report_contract, pytest.mark.report_contract_core]
 
 
 def _create_symlink_or_skip(test_case: unittest.TestCase, link: Path, target: Path) -> None:

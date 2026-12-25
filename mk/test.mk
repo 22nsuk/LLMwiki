@@ -111,7 +111,7 @@ runtime-hotspot-smoke:
 	$(PYTHON) -m pytest -q $(RUNTIME_HOTSPOT_SMOKE_TESTS) $(PYTEST_CACHE_ISOLATION_FLAGS) $(PYTEST_SERIAL_FLAGS)
 
 makefile-static-gates:
-	$(PYTHON) -m pytest -q tests/test_derived_surfaces.py tests/test_makefile_static_gates.py tests/test_makefile_auto_improve_goal_static_gates.py tests/test_makefile_fast_smoke_static_gates.py tests/test_makefile_learning_static_gates.py tests/test_makefile_public_registry_supply_chain_gates.py tests/test_makefile_release_evidence_static_gates.py tests/test_makefile_release_orchestration_static_gates.py tests/test_makefile_release_smoke_static_gates.py tests/test_makefile_test_execution_summary_gates.py $(PYTEST_CACHE_ISOLATION_FLAGS) $(PYTEST_SERIAL_FLAGS)
+	$(PYTHON) -m pytest -q tests/test_derived_surfaces.py tests/test_makefile_static_gates.py tests/test_makefile_auto_improve_goal_static_gates.py tests/test_makefile_fast_smoke_static_gates.py tests/test_makefile_learning_static_gates.py tests/test_makefile_public_registry_supply_chain_gates.py tests/test_makefile_release_evidence_static_gates.py tests/test_makefile_release_orchestration_static_gates.py tests/test_makefile_release_smoke_static_gates.py tests/test_makefile_test_execution_summary_gates.py tests/test_test_lane_registry_marker_filtering.py $(PYTEST_CACHE_ISOLATION_FLAGS) $(PYTEST_SERIAL_FLAGS)
 
 test-schema-static-smoke:
 	$(PYTHON) -m pytest -q $(SCHEMA_STATIC_SMOKE_TESTS) $(PYTEST_SERIAL_FLAGS)

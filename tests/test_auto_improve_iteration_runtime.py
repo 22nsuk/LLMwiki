@@ -55,7 +55,7 @@ from ops.scripts.mechanism.mechanism_run_scaffold_templates_runtime import (
 )
 from tests.minimal_vault_runtime import seed_minimal_vault
 
-pytestmark = pytest.mark.report_contract
+pytestmark = [pytest.mark.report_contract, pytest.mark.report_contract_core]
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -201,7 +201,6 @@ class AutoImproveIterationRuntimeTests(unittest.TestCase):
 
         self.assertEqual(candidates, [])
 
-    @pytest.mark.report_contract_core
     def test_run_telemetry_preservation_contract_matches_schema_surface(self) -> None:
         schema = load_schema(
             REPO_ROOT / "ops" / "schemas" / "run-telemetry.schema.json"
