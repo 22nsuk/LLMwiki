@@ -53,9 +53,9 @@ DEPENDENCY_FILES = {
     "package-lock.json",
 }
 INTERFACE_SCRIPTS = {
-    "ops/scripts/promotion_gate.py",
-    "ops/scripts/wiki_lint.py",
-    "ops/scripts/wiki_eval.py",
+    "ops/scripts/eval/wiki_eval.py",
+    "ops/scripts/eval/wiki_lint.py",
+    "ops/scripts/mechanism/promotion_gate.py",
 }
 SECURITY_SURFACE_TOKENS = (
     "security",

@@ -19,6 +19,10 @@
   `unreadable_frontmatter` when its frontmatter block cannot be read, instead of
   adding a second block above it. A day/month-ambiguous numeric `published` or
   `created` value is kept as recorded and reported as `ambiguous_date`.
+- Mechanism assessment again scores changes to `promotion_gate`, `wiki_lint`
+  and `wiki_eval` as interface changes. The list named paths that do not exist,
+  so these changes scored 20 points lower and could be routed one subagent rung
+  lower than intended.
 - Goal session selection honors later changes to promotion history. Pytest
   collection and evidence reuse share the selected launcher and its runtime options.
 - Raw intake promotion rejects page stems that contain path separators, and
