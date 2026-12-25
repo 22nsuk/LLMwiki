@@ -8,7 +8,11 @@ import pytest
 
 from ops.scripts.core.policy_runtime import load_policy
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
+from ops.scripts.mechanism.mutation_proposal_recent_log_overlap_runtime import (
+    RECENT_LOG_OVERLAP_UNBLOCK_TEST_FALLBACKS,
+)
 from ops.scripts.mechanism.mutation_proposal_runtime import build_report
+from tests.minimal_vault_runtime import REPO_ROOT
 from tests.mutation_proposal_test_runtime import (
     fixed_context,
     mechanism_review_report,
@@ -20,6 +24,13 @@ pytestmark = pytest.mark.runtime_hotspot_smoke
 
 
 class MutationProposalRecentLogOverlapTest(unittest.TestCase):
+    def test_recommended_tests_are_files_that_define_tests(self) -> None:
+        for target, test_paths in RECENT_LOG_OVERLAP_UNBLOCK_TEST_FALLBACKS.items():
+            for test_path in test_paths:
+                with self.subTest(target=target, test_path=test_path):
+                    source = (REPO_ROOT / test_path).read_text(encoding="utf-8")
+                    self.assertRegex(source, r"(?m)^\s*def test_")
+
     def test_all_recent_log_overlap_blocked_queue_emits_runnable_rotation_proposal(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir)
@@ -263,7 +274,7 @@ class MutationProposalRecentLogOverlapTest(unittest.TestCase):
                 "def validate_run() -> bool:\n    return True\n",
                 encoding="utf-8",
             )
-            (vault / "tests" / "test_mutation_proposal.py").write_text(
+            (vault / "tests" / "test_mutation_proposal_build_report.py").write_text(
                 "def test_mutation_proposal_runtime() -> None:\n    assert True\n",
                 encoding="utf-8",
             )

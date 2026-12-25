@@ -109,7 +109,7 @@
     {
       "target": "review-surface-manifest",
       "category": "inventory",
-      "purpose": "Generate the tracked review scope doc and ephemeral navigation manifest.",
+      "purpose": "Write the review scope doc and navigation manifest under tmp/.",
       "replacement": "make review-surface-manifest",
       "deprecated_at": null,
       "remove_after": null

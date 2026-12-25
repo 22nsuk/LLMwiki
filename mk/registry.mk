@@ -14,7 +14,10 @@ RAW_REGISTRY_CROSS_ENVIRONMENT_MATRIX_MACOS_OUT ?= ops/reports/raw-registry-cros
 RAW_REGISTRY_CROSS_ENVIRONMENT_EVIDENCE_BUNDLE_OUT ?= ops/reports/raw-registry-cross-environment-evidence-bundle.json
 RAW_REGISTRY_CROSS_ENVIRONMENT_EVIDENCE_BUNDLE_STAGING_OUT ?= tmp/raw-registry-cross-environment-evidence-bundle.candidate.json
 RAW_REGISTRY_CROSS_ENVIRONMENT_EVIDENCE_BUNDLE_DIAGNOSTIC_OUT ?= tmp/raw-registry-cross-environment-evidence-bundle-check.json
-RAW_INTAKE_ABSORPTION_MATRIX ?= runs/run-20260422-raw-intake-registration-and-promotion/absorption/raw-intake-absorption-matrix-2026-04-22.json
+# The matrix of the batch to check. It has no default, so that a run cannot report
+# on an old batch by accident.
+RAW_INTAKE_ABSORPTION_MATRIX ?=
+REQUIRE_RAW_INTAKE_ABSORPTION_MATRIX = @if [ -z "$(strip $(RAW_INTAKE_ABSORPTION_MATRIX))" ]; then echo "RAW_INTAKE_ABSORPTION_MATRIX is required: give the absorption matrix of the batch to check, e.g. make $@ RAW_INTAKE_ABSORPTION_MATRIX=runs/<run-id>/absorption/<matrix>.json" >&2; exit 2; fi
 RAW_INTAKE_ROUTE_PROPOSAL_OUT ?= tmp/raw-intake-route-proposal-report.json
 RAW_INTAKE_SOURCE_QUALITY_OUT ?= tmp/raw-intake-source-quality-report.json
 RAW_INTAKE_SEED_SOURCE_HINTS_OUT ?= tmp/raw-intake-seed-source-hints-report.json
@@ -53,9 +56,11 @@ raw-registry-shard-policy-sync-write:
 	$(PYTHON) -m ops.scripts.registry.raw_registry_shard_policy_sync --vault "$(VAULT)" --out "$(RAW_REGISTRY_SHARD_POLICY_SYNC_OUT)" --write
 
 raw-intake-route-proposal:
+	$(REQUIRE_RAW_INTAKE_ABSORPTION_MATRIX)
 	$(PYTHON) -m ops.scripts.raw_intake_route_proposal --vault "$(VAULT)" --matrix "$(RAW_INTAKE_ABSORPTION_MATRIX)" --out "$(RAW_INTAKE_ROUTE_PROPOSAL_OUT)"
 
 raw-intake-source-quality:
+	$(REQUIRE_RAW_INTAKE_ABSORPTION_MATRIX)
 	$(PYTHON) -m ops.scripts.raw_intake_source_quality --vault "$(VAULT)" --matrix "$(RAW_INTAKE_ABSORPTION_MATRIX)" --out "$(RAW_INTAKE_SOURCE_QUALITY_OUT)" --fail-on-fail
 
 raw-intake-seed-source-hints:
@@ -65,6 +70,7 @@ raw-intake-seed-source-hints-write:
 	$(PYTHON) -m ops.scripts.registry.raw_intake_seed_source_hints --vault "$(VAULT)" --out "$(RAW_INTAKE_SEED_SOURCE_HINTS_OUT)" --write
 
 raw-intake-absorption-closeout:
+	$(REQUIRE_RAW_INTAKE_ABSORPTION_MATRIX)
 	$(PYTHON) -m ops.scripts.raw_intake_route_proposal --vault "$(VAULT)" --matrix "$(RAW_INTAKE_ABSORPTION_MATRIX)" --out "$(RAW_INTAKE_ABSORPTION_CLOSEOUT_OUT)" --mode absorption_closeout --fail-on-fail
 raw-registry-export:
 	$(PYTHON) -m ops.scripts.raw_registry_export --vault "$(VAULT)" --out "$(RAW_REGISTRY_OUT)"

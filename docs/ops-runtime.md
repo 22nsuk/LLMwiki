@@ -244,7 +244,10 @@ does not establish fresh-session recovery cost.
 ## Raw Intake And Registry Maintenance
 
 All three intake modes (`raw-intake-source-quality`, `raw-intake-route-proposal`,
-and `raw-intake-absorption-closeout`) validate the complete matrix before reading
+and `raw-intake-absorption-closeout`) check the batch whose matrix is given, as in
+`make raw-intake-source-quality RAW_INTAKE_ABSORPTION_MATRIX=runs/<run-id>/absorption/<matrix>.json`.
+There is no default matrix: without one the command stops before it checks
+anything. Each mode validates the complete matrix before reading
 raw/source/target files. The installed `raw-intake-absorption-matrix` schema owns
 admission; the input's schema declaration or a vault-local schema cannot relax it.
 Malformed JSON, duplicate JSON keys, nonstandard numeric constants, invalid

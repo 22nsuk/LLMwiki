@@ -156,9 +156,8 @@ and surfaced through `make help`. High-signal targets include `make check`,
 `make system-log-split`.
 Implementation-only Make recipes use the `_internal-*` prefix and are excluded
 from the operator inventory; public wrappers such as `make runtime-hotspot-goldens-check`
-delegate to them. The [review scope manifest](REVIEW_SCOPE.md) is the tracked canonical reviewer inventory; the
-companion JSON under `tmp/review-surface-manifest.json` is intentionally
-ephemeral. [Anti-slop admission rules](anti-slop-admission.md) for new gates and reports
+delegate to them. `make review-surface-manifest` writes its reviewer inventory
+under `tmp/` only. [Anti-slop admission rules](anti-slop-admission.md) for new gates and reports
 live in that document. `ops/script-output-surfaces.json` is
 narrower: it is an AST-derived material output/fallback registry and should
 track only scripts with `--out`/`*-out`, `resolve_output_path`,

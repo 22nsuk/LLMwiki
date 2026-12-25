@@ -81,10 +81,6 @@ else:
 
 
 
-DEFAULT_MATRIX = (
-    "runs/run-20260422-raw-intake-registration-and-promotion/"
-    "absorption/raw-intake-absorption-matrix-2026-04-22.json"
-)
 DEFAULT_OUT = "tmp/raw-intake-source-quality-report.json"
 PRODUCER = "ops.scripts.raw_intake_source_quality"
 SCHEMA_PATH = "ops/schemas/raw-intake-source-quality-report.schema.json"
@@ -254,7 +250,7 @@ def _source_quality_for_entry(
 def build_report(
     vault: Path,
     *,
-    matrix_path: str | Path = DEFAULT_MATRIX,
+    matrix_path: str | Path,
     min_summary_chars: int = 80,
     min_key_points: int = 2,
     min_key_point_chars: int = 80,
@@ -352,7 +348,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Check raw-intake source-only notes with a cleaned lead extractor.",
     )
     parser.add_argument("--vault", default=".")
-    parser.add_argument("--matrix", default=DEFAULT_MATRIX)
+    parser.add_argument(
+        "--matrix",
+        required=True,
+        help="Absorption matrix of the batch to check, relative to the vault.",
+    )
     parser.add_argument("--out", default=DEFAULT_OUT)
     parser.add_argument("--min-summary-chars", type=int, default=80)
     parser.add_argument("--min-key-points", type=int, default=2)

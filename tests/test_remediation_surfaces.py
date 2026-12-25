@@ -9,15 +9,16 @@ import pytest
 
 from ops.scripts.mechanism.system_log_split import migrate_system_log
 from ops.scripts.public.review_surface_manifest import (
-    CANONICAL_MD_OUT,
-    EPHEMERAL_JSON_OUT,
+    DEFAULT_JSON_OUT,
+    DEFAULT_MD_OUT,
     ReviewSurfaceOutputContractError,
     build_manifest,
+    main as review_surface_manifest_main,
     render_markdown,
     validate_review_surface_output_paths,
 )
 from ops.scripts.registry.source_substance_cohort_classify import build_report
-from tests.minimal_vault_runtime import REPO_ROOT, seed_minimal_vault
+from tests.minimal_vault_runtime import seed_minimal_vault
 
 pytestmark = [
     pytest.mark.public,
@@ -37,37 +38,37 @@ class RemediationSurfaceTests(unittest.TestCase):
             manifest = build_manifest(vault)
             self.assertEqual(manifest["status"], "pass")
             self.assertGreaterEqual(manifest["surfaces"]["docs"]["file_count"], 1)
-            contract = manifest["output_contract"]
-            self.assertEqual(contract["canonical_surface"], CANONICAL_MD_OUT)
-            self.assertEqual(contract["ephemeral_surface"], EPHEMERAL_JSON_OUT)
-            markdown = render_markdown(manifest)
-            self.assertIn("## Recommended commands", markdown)
-            self.assertIn("intentionally ephemeral", markdown)
-            self.assertIn(EPHEMERAL_JSON_OUT, markdown)
+            self.assertIn("## Recommended commands", render_markdown(manifest))
 
-    def test_review_surface_output_contract_rejects_noncanonical_paths(self) -> None:
-        with self.assertRaises(ReviewSurfaceOutputContractError):
-            validate_review_surface_output_paths(
-                json_out="ops/reports/review-surface-manifest.json",
-                md_out=CANONICAL_MD_OUT,
-            )
-        with self.assertRaises(ReviewSurfaceOutputContractError):
-            validate_review_surface_output_paths(
-                json_out=EPHEMERAL_JSON_OUT,
-                md_out="docs/other-scope.md",
-            )
-        with self.assertRaises(ReviewSurfaceOutputContractError):
-            validate_review_surface_output_paths(
-                json_out="build/review-surface-manifest.json",
-                md_out=CANONICAL_MD_OUT,
-            )
+    def test_review_surface_outputs_are_written_under_tmp_only(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir) / "vault"
+            vault.mkdir()
+            seed_minimal_vault(vault)
+            before = {path for path in vault.rglob("*") if path.is_file()}
 
-    def test_repo_review_scope_doc_matches_canonical_contract(self) -> None:
-        self.assertTrue((REPO_ROOT / CANONICAL_MD_OUT).is_file())
-        text = (REPO_ROOT / CANONICAL_MD_OUT).read_text(encoding="utf-8")
-        self.assertIn("Canonical full-vault reviewer-facing inventory", text)
-        self.assertIn(EPHEMERAL_JSON_OUT, text)
-        self.assertFalse((REPO_ROOT / "ops/reports/review-surface-manifest.json").exists())
+            self.assertEqual(review_surface_manifest_main(["--vault", str(vault)]), 0)
+
+            written = {path for path in vault.rglob("*") if path.is_file()} - before
+            self.assertEqual(
+                {path.relative_to(vault).as_posix() for path in written},
+                {DEFAULT_JSON_OUT, DEFAULT_MD_OUT},
+            )
+            self.assertTrue(DEFAULT_JSON_OUT.startswith("tmp/"))
+            self.assertTrue(DEFAULT_MD_OUT.startswith("tmp/"))
+
+    def test_review_surface_rejects_output_paths_outside_tmp(self) -> None:
+        for outputs in (
+            {"json_out": "ops/reports/review-surface-manifest.json", "md_out": DEFAULT_MD_OUT},
+            {"json_out": "build/review-surface-manifest.json", "md_out": DEFAULT_MD_OUT},
+            {"json_out": DEFAULT_JSON_OUT, "md_out": "docs/REVIEW_SCOPE.md"},
+            {"json_out": DEFAULT_JSON_OUT, "md_out": "tmp/../docs/REVIEW_SCOPE.md"},
+        ):
+            with (
+                self.subTest(**outputs),
+                self.assertRaises(ReviewSurfaceOutputContractError),
+            ):
+                validate_review_surface_output_paths(**outputs)
 
     def test_system_log_split_writes_events_and_decision_stub(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

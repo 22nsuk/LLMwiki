@@ -365,7 +365,7 @@ ACTION_CATALOG: list[dict[str, Any]] = [
             "ops/scripts/core/cli_surface_inventory.py",
             "tests/test_cli_surface_inventory.py",
         ],
-        "recommended_target": "cli-surface-inventory",
+        "recommended_target": "make-target-inventory-check",
     },
     {
         "action_id": "tools_migration_plan",
@@ -427,7 +427,7 @@ ACTION_CATALOG: list[dict[str, Any]] = [
             "ops/scripts/test/ci_tier_lane_bridge.py",
             "tests/test_ci_tier_lane_bridge.py",
         ],
-        "recommended_target": "ci-tier-lane-bridge",
+        "recommended_target": "test-report-contract-core",
     },
     {
         "action_id": "compatibility_alias_deprecation",
@@ -457,7 +457,7 @@ ACTION_CATALOG: list[dict[str, Any]] = [
             "ops/scripts/public/public_surface_snapshot.py",
             "tests/test_public_surface_snapshot.py",
         ],
-        "recommended_target": "public-surface-snapshot",
+        "recommended_target": "test-public",
     },
     {
         "action_id": "doc_graph_integrity_lint",
@@ -975,7 +975,7 @@ ACTION_CATALOG: list[dict[str, Any]] = [
             ".github/workflows/codeql.yml",
             ".github/workflows/dependency-review.yml",
         ],
-        "recommended_target": "github-security-automation",
+        "recommended_target": "test-report-contract-core",
     },
     {
         "action_id": "maintainability_hotspot_refactor_backlog",
