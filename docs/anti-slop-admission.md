@@ -34,14 +34,16 @@ otherwise:
 - Operator inventory entries require `purpose` and `replacement`; each `target`
   must exist in the Makefile inventory.
 - Every module under `ops/scripts` must be reached from an entry point: a Make
-  recipe, a console script, a workflow step or a file under `tools/`. The check
-  follows imports and modules started by name (`-m`), not tests and not names
-  that only stand in a string. A module that nothing reaches, such as a command
-  run by hand, needs a reason under `kept_without_entry_point` in
-  `ops/script-lifecycle-overrides.json`; what it uses is then covered too. The
-  reason must go when an entry point reaches the module. The `rationale` in the
-  generated policy only names the sources an entry was derived from. It is not
-  evidence that anything uses the module.
+  recipe, a console script, a workflow or composite action step, or a file under
+  `tools/`. The check follows imports and modules started by name (`-m`), not
+  tests and not names that only stand in a string, in the `name:` of a step or
+  in what an `echo` prints. A flat name such as `ops.scripts.<stem>` counts only
+  when it is a registered import alias, because no other can be imported. A
+  module that nothing reaches, such as a command run by hand, needs a reason
+  under `kept_without_entry_point` in `ops/script-lifecycle-overrides.json`; what
+  it uses is then covered too. The reason must go when an entry point reaches the
+  module. The `rationale` in the generated policy only names the sources an entry
+  was derived from. It is not evidence that anything uses the module.
 - `replacement` is required except when `lifecycle` is `public_cli`.
 - Runnable script surfaces discovered from pyproject scripts, Make
   `python -m ops.scripts...` calls, or direct fallback markers must resolve to

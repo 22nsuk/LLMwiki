@@ -16,6 +16,7 @@ from ops.scripts.core.anti_slop_admission_runtime import (
 )
 from ops.scripts.core.gate_effect_vocabulary import GATE_EFFECTS
 from ops.scripts.core.make_target_inventory import build_report
+from ops.scripts.core.makefile_runtime import script_modules_in_shell
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_runtime import load_schema
 from ops.scripts.core.script_reachability_runtime import scan_script_references
@@ -193,14 +194,47 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
             path.write_text(text, encoding="utf-8")
 
     def test_reachability_follows_every_kind_of_entry_point_and_use(self) -> None:
+        flat_names = ("made", "launched")
         files = {
-            "Makefile": "run:\n\t$(PYTHON) -m ops.scripts.made\n",
+            "ops/script-flat-import-aliases.json": json.dumps(
+                {"aliases": [{"canonical_module": f"ops.scripts.core.{name}"} for name in flat_names]}
+            ),
+            "Makefile": (
+                "run:\n"
+                "\t$(PYTHON) -m ops.scripts.made\n"
+                "\t@$(PYTHON) -m ops.scripts.core.made || echo '$(PYTHON) -m ops.scripts.core.printed_by_make'\n"
+                "\t$(PYTHON) -m ops.scripts.unregistered\n"
+            ),
             "pyproject.toml": '[project.scripts]\nwiki = "ops.scripts.core.console:main"\n',
             ".github/workflows/ci.yml": (
-                "      run: python -m ops.scripts.core.workflow_step --out x\n"
+                "name: python -m ops.scripts.core.workflow_name\n"
+                "jobs:\n"
+                "  check:\n"
+                "    name: python -m ops.scripts.core.job_name\n"
+                "    steps:\n"
+                "    - uses: ./.github/actions/setup\n"
                 "      # python -m ops.scripts.core.commented_out\n"
+                "    - name: python -m ops.scripts.core.step_name\n"
+                "      env:\n"
+                "        HINT: python -m ops.scripts.core.step_env\n"
+                "      run: python -m ops.scripts.core.workflow_step --out x\n"
+                "    - run: |\n"
+                "        # python -m ops.scripts.core.commented_out\n"
+                '        echo "python -m ops.scripts.core.printed_by_step"\n'
+                "        python - <<'PY'\n"
+                "        from ops.scripts.core import (\n"
+                "            inline_part,\n"
+                "        )\n"
+                "        PY\n"
+                "  reused:\n"
+                "    uses: ./.github/workflows/other.yml\n"
+            ),
+            ".github/actions/setup/action.yml": (
+                "runs:\n  using: composite\n  steps:\n  - run: python -m ops.scripts.core.action_step\n"
             ),
             "tools/check.py": "from ops.scripts.core import tool_part\n",
+            "tools/nested/__init__.py": "",
+            "tools/nested/check.py": "from ops.scripts.core import nested_tool_part\n",
             "tests/test_x.py": "from ops.scripts.core import only_tested\n",
             "ops/scripts/__init__.py": "",
             "ops/scripts/core/__init__.py": "from . import package_part\n",
@@ -214,10 +248,16 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
             "ops/scripts/core/console.py": "import ops.scripts.release.absolute\n",
             "ops/scripts/release/absolute.py": "",
         }
-        for name in (
-            "workflow_step", "commented_out", "tool_part", "only_tested", "package_part",
-            "lazy", "launched", "copied", "only_named",
-        ):
+        used = (
+            "workflow_step", "action_step", "inline_part", "tool_part", "nested_tool_part",
+            "package_part", "lazy", "launched", "copied",
+        )
+        # The text names these modules, but nothing runs or can import them.
+        unused = {
+            "commented_out", "only_tested", "only_named", "workflow_name", "job_name", "step_name",
+            "step_env", "printed_by_step", "printed_by_make", "unregistered",
+        }
+        for name in (*used, *unused):
             files[f"ops/scripts/core/{name}.py"] = ""
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir)
@@ -225,10 +265,33 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
 
             unreached = scan_script_references(vault).unreached()
 
-        self.assertEqual(
-            unreached,
-            {f"ops.scripts.core.{name}" for name in ("commented_out", "only_tested", "only_named")},
+        self.assertEqual(unreached, {f"ops.scripts.core.{name}" for name in unused})
+
+    def test_a_command_that_is_only_printed_runs_no_module(self) -> None:
+        run = "$(PYTHON) -m ops.scripts.core.a"
+        runs = (
+            f"@{run} --check",
+            f"echo start; {run}",
+            f"printf '%s; ' start && {run}",
+            f'echo "$$({run})"',
+            f"echo `{run}`",
+            f'if {run}; then echo "ok"; fi',
+            f"echo start\n{run}",
         )
+        prints = (
+            f"@echo {run}",
+            f'echo "first; {run}"',
+            f'printf "%s\\n" "{run}"',
+            f"echo $$(date) {run}",
+            f'if true; then echo "{run}"; fi',
+            f"(echo '{run}')",
+        )
+        for command in runs:
+            with self.subTest(runs=command):
+                self.assertEqual(script_modules_in_shell(command), {"ops.scripts.core.a"})
+        for command in prints:
+            with self.subTest(prints=command):
+                self.assertEqual(script_modules_in_shell(command), set())
 
     def test_an_unreached_module_needs_a_reason_and_a_reached_one_must_not_have_one(self) -> None:
         def violations_with(*kept: str) -> list[str]:

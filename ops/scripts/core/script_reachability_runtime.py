@@ -3,16 +3,28 @@
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
+import yaml
+
+from .._compatibility_alias_policy import discover_flat_reexport_targets
 from .makefile_runtime import (
-    SCRIPT_MODULE_RE,
     makefile_script_module_targets,
+    script_modules_in_shell,
     without_shell_comment,
 )
-from .script_lifecycle_policy import canonical_script_module, project_scripts
+from .script_lifecycle_policy import project_scripts
+from .workflow_action_pins import workflow_files
+
+# An import statement in the Python that a step hands to the interpreter.
+INLINE_IMPORT_RE = re.compile(
+    r"^[ \t]*(?:from|import)[ \t]+(ops\.scripts[\w.]*)(?:[ \t]+import[ \t]+(\([^)]*\)|[^\n;]+))?",
+    re.MULTILINE,
+)
 
 
 def _module_name(vault: Path, path: Path) -> str:
@@ -61,14 +73,36 @@ def _referenced_names(path: Path, package: list[str]) -> set[str]:
     return names
 
 
+def _step_commands(document: Any) -> Iterator[str]:
+    """Yield what the steps of a workflow or a composite action run.
+
+    The rest of the file, such as the name of a step, runs nothing.
+    """
+    if not isinstance(document, dict):
+        return
+    for holder in (*(document.get("jobs") or {}).values(), document.get("runs") or {}):
+        for step in holder.get("steps") or []:
+            if "run" in step:
+                yield "\n".join(without_shell_comment(line) for line in str(step["run"]).splitlines())
+
+
+def _names_in_step(command: str) -> set[str]:
+    names = script_modules_in_shell(command)
+    for base, imported in INLINE_IMPORT_RE.findall(command):
+        names.add(base)
+        names.update(f"{base}.{name}" for name in re.findall(r"\w+", imported))
+    return names
+
+
 def _entry_point_names(vault: Path) -> set[str]:
     names = set(makefile_script_module_targets(vault))
     names.update(target.split(":", maxsplit=1)[0].strip() for target in project_scripts(vault).values())
-    for path in sorted((vault / ".github" / "workflows").glob("*.y*ml")):
-        for line in path.read_text(encoding="utf-8").splitlines():
-            names.update(SCRIPT_MODULE_RE.findall(without_shell_comment(line)))
-    for path in sorted((vault / "tools").glob("*.py")):
-        names.update(_referenced_names(path, ["tools"]))
+    for path in workflow_files(vault):
+        with path.open(encoding="utf-8") as stream:
+            for command in _step_commands(yaml.safe_load(stream)):
+                names.update(_names_in_step(command))
+    for path in sorted((vault / "tools").rglob("*.py")):
+        names.update(_referenced_names(path, list(path.parent.relative_to(vault).parts)))
     return names
 
 
@@ -94,11 +128,11 @@ class ScriptReferences:
 def scan_script_references(vault: Path) -> ScriptReferences:
     """Read who uses which module under ops/scripts.
 
-    Entry points are Make recipes, console scripts, workflow steps and the
-    files under tools/. The scan follows imports, wherever they stand in a
-    file, and modules started by name. A module that is only named in a
-    string, such as a report's producer, is not used by that. Neither is one
-    that only tests import.
+    Entry points are Make recipes, console scripts, workflow and composite
+    action steps, and the files under tools/. The scan follows imports,
+    wherever they stand in a file, and modules started by name. A module that
+    is only named in a string, such as a report's producer, a step's name or
+    a printed hint, is not used by that. Neither is one that only tests import.
     """
     resolved_vault = vault.resolve()
     paths = {
@@ -106,14 +140,15 @@ def scan_script_references(vault: Path) -> ScriptReferences:
         for path in sorted((resolved_vault / "ops" / "scripts").rglob("*.py"))
     }
     packages = frozenset(name for name, path in paths.items() if path.name == "__init__.py")
+    # The table that the package itself imports by. A flat name outside it
+    # cannot be imported, so it leads nowhere, whatever file has that name.
+    flat_names = {
+        target.alias_name: target.canonical_module
+        for target in discover_flat_reexport_targets(resolved_vault / "ops" / "scripts").values()
+    }
 
     def known(names: Iterable[str]) -> frozenset[str]:
-        canonical = {
-            name if name in paths else canonical_script_module(resolved_vault, name)
-            for name in names
-            if name.startswith("ops.scripts")
-        }
-        return frozenset(canonical & paths.keys())
+        return frozenset({flat_names.get(name, name) for name in names} & paths.keys())
 
     uses: dict[str, frozenset[str]] = {}
     for module, path in paths.items():

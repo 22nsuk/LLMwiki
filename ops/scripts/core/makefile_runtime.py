@@ -8,6 +8,7 @@ INCLUDE_RE = re.compile(r"^(?P<optional>-)?include\s+(?P<paths>.+)$")
 SCRIPT_MODULE_RE = re.compile(
     r"-m\s+(ops\.scripts\.[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)\b"
 )
+SHELL_KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{"})
 VARIABLE_ASSIGNMENT_RE = re.compile(
     r"^(?P<name>[A-Za-z0-9_.-]+)\s*(?P<operator>\?=|:=|\+=|=)\s*(?P<value>.*)$"
 )
@@ -151,6 +152,49 @@ def without_shell_comment(text: str) -> str:
     return text
 
 
+def _is_only_printed(text: str, position: int) -> bool:
+    """Tell whether ``position`` stands in what an ``echo`` or ``printf`` shows.
+
+    A command substitution among the arguments does run, so it counts as a
+    command of its own.
+    """
+    quote = ""
+    starts = [0]
+    index = 0
+    while index < position:
+        character = text[index]
+        if character == "\\" and quote != "'":
+            index += 2
+            continue
+        if quote != "'" and text.startswith("$(", index):
+            starts.append(index + 2)
+            index += 2
+            continue
+        if character == ")" and len(starts) > 1:
+            starts.pop()
+        elif character == "`" and quote != "'":
+            starts[-1] = index + 1
+        elif quote:
+            quote = "" if character == quote else quote
+        elif character in "\"'":
+            quote = character
+        elif character in ";&|(\n":
+            starts[-1] = index + 1
+        index += 1
+    words = (word.lstrip("@-+") for word in text[starts[-1] : position].split())
+    command = next((word for word in words if word and word not in SHELL_KEYWORDS), "")
+    return command in {"echo", "printf"}
+
+
+def script_modules_in_shell(text: str) -> set[str]:
+    """Return the script modules that the commands in a shell text run with ``-m``."""
+    return {
+        match.group(1)
+        for match in SCRIPT_MODULE_RE.finditer(text)
+        if not _is_only_printed(text, match.start())
+    }
+
+
 def _modules_in_text(
     text: str,
     assignments: dict[str, list[str]],
@@ -158,7 +202,7 @@ def _modules_in_text(
     seen_variables: frozenset[str] = frozenset(),
 ) -> set[str]:
     text = without_shell_comment(text)
-    modules = set(SCRIPT_MODULE_RE.findall(text))
+    modules = script_modules_in_shell(text)
     for match in VARIABLE_REFERENCE_RE.finditer(text):
         variable = _variable_name(match)
         if not variable or variable in seen_variables:
