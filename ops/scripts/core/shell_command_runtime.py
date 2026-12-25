@@ -1,9 +1,10 @@
 """Find the Python that a shell text starts.
 
-Only a command that is recognized counts: a Python interpreter, or one behind a
-wrapper such as ``env``. Text that a command prints, writes to a file or searches
-for starts nothing, whatever it says. A form that is not recognized here is left
-out, so a check built on this asks about it instead of passing it.
+Only one form counts: a command that is Python itself. What other commands do
+with their arguments and input is not guessed, so Python behind ``env``, in
+``bash -c`` or in the arguments of a script counts for nothing, and a check built
+on this asks about the module instead of passing it. Whether a command is ever
+reached, behind a condition for example, is not read either.
 """
 
 from __future__ import annotations
@@ -13,14 +14,16 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 HERE_DOCUMENT_RE = re.compile(r"""<<-?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([^\s;&|<>()'"]+))""")
-# "python3.12", "$(PYTHON)", "${PYTHON}" and paths that end like these.
-PYTHON_RE = re.compile(r"python[\d.]*(?:\.exe)?[)}]*$", re.IGNORECASE)
-SHELL_RE = re.compile(r"(?:^|/)(?:ba|da|z)?sh$")
+# "python3.12", also at the end of a path, "$PYTHON", "$(PYTHON)" and "${{matrix.python}}".
+PYTHON_RE = re.compile(r"(?:.*[/\\])?python[\d.]*(?:\.exe)?|\$+[({]*[\w.]*(?:python|PYTHON)[)}]*")
+# Options after which Python still runs what follows, unlike "--version".
+PYTHON_OPTION_RE = re.compile(r"-[bBdEiIOPqsSuvx]+|-[WX].+")
 SHELL_KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{"})
-# Commands that run the command in their arguments; "shell" is the Make function.
-WRAPPERS = frozenset({"command", "env", "exec", "nice", "nohup", "run", "shell", "sudo", "time", "timeout", "uv", "xargs"})
-WRAPPER_OPTION_RE = re.compile(r"-.*|\d+[smhd]?|[A-Za-z_]\w*=.*", re.DOTALL)
 ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*\+?=.*", re.DOTALL)
+# The one script here that runs the command behind "--" in its arguments.
+COMMAND_RUNNERS = frozenset(
+    {"ops.scripts.goal_runtime_runner", "ops.scripts.mechanism.goal_runtime_runner"}
+)
 
 
 @dataclass
@@ -101,7 +104,10 @@ class _ShellReader:
             return "".join(pieces)
         if char == "`" or self.text.startswith("$(", start):
             self.index = start + (1 if char == "`" else 2)
+            before = len(self.commands)
             self.read_until("`" if char == "`" else ")")
+            if self.text.startswith("$((", start):
+                del self.commands[before:]  # Arithmetic.
             return self.text[start : self.index]
         return char
 
@@ -120,18 +126,6 @@ class _ShellReader:
         self.awaited.clear()
 
 
-def _started_words(words: list[str]) -> list[str]:
-    """Drop what stands before the command that a list of words really starts."""
-    rest = list(words)
-    while rest and (rest[0] in SHELL_KEYWORDS or ASSIGNMENT_RE.fullmatch(rest[0])):
-        rest.pop(0)
-    while rest and rest[0] in WRAPPERS:
-        rest.pop(0)
-        while rest and WRAPPER_OPTION_RE.fullmatch(rest[0]):
-            rest.pop(0)
-    return rest
-
-
 @dataclass(frozen=True)
 class PythonStart:
     """One start of Python: a module by name, or the code it is given."""
@@ -140,49 +134,41 @@ class PythonStart:
     code: str = ""
 
 
-def _python_start(arguments: list[str], here_document: str) -> PythonStart:
+def _python_start(arguments: list[str], here_document: str) -> PythonStart | None:
     rest = list(arguments)
     while rest and rest[0].startswith("-") and rest[0] != "-":
         option = rest.pop(0)
-        if re.fullmatch(r"-[A-Za-z]*m", option):
-            return PythonStart(module=rest[0] if rest else "")
-        if re.fullmatch(r"-[A-Za-z]*c", option):
-            return PythonStart(code=rest[0] if rest else "")
+        if re.fullmatch(r"-[bBdEiIOPqsSuvx]*m", option):
+            return PythonStart(module=rest[0]) if rest else None
+        if re.fullmatch(r"-[bBdEiIOPqsSuvx]*c", option):
+            return PythonStart(code=rest[0]) if rest else None
         if option in {"-X", "-W"} and rest:
             rest.pop(0)
+        elif not PYTHON_OPTION_RE.fullmatch(option):
+            return None
     if not rest or rest[0] == "-":
         return PythonStart(code=here_document)
     return PythonStart(module=rest[0].removeprefix("./").removesuffix(".py").replace("/", "."))
 
 
-def _shell_text(arguments: list[str], here_document: str) -> str:
-    rest = list(arguments)
-    while rest and rest[0].startswith(("-", "+")):
-        option = rest.pop(0)
-        if re.fullmatch(r"-[a-z]*c", option):
-            return rest[0] if rest else ""
-        if re.fullmatch(r"[-+][a-z]*o", option) and rest:
-            rest.pop(0)
-    return "" if rest else here_document
-
-
 def _starts_of(words: list[str], here_document: str) -> Iterator[PythonStart]:
-    words = _started_words(words)
-    if not words:
+    first = next(
+        (index for index, word in enumerate(words) if word not in SHELL_KEYWORDS and not ASSIGNMENT_RE.fullmatch(word)),
+        len(words),
+    )
+    if first == len(words) or not PYTHON_RE.fullmatch(words[first]):
         return
-    if PYTHON_RE.search(words[0]):
-        yield _python_start(words[1:], here_document)
-        if "--" in words:
-            # "python -m runner --option -- python -m job": the runner starts the rest.
-            yield from _starts_of(words[words.index("--") + 1 :], "")
-    elif words[0] == "eval":
-        yield from python_starts(" ".join(words[1:]))
-    elif SHELL_RE.search(words[0]):
-        yield from python_starts(_shell_text(words[1:], here_document))
+    arguments = words[first + 1 :]
+    start = _python_start(arguments, here_document)
+    if start is None:
+        return
+    yield start
+    if start.module in COMMAND_RUNNERS and "--" in arguments:
+        yield from _starts_of(arguments[arguments.index("--") + 1 :], "")
 
 
 def python_starts(text: str) -> Iterator[PythonStart]:
-    """Yield every start of Python in a shell text, through nested shells too."""
+    """Yield every start of Python in a shell text."""
     reader = _ShellReader(text)
     reader.read_until("")
     for command in reader.commands:

@@ -193,7 +193,7 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
             path.write_text(text, encoding="utf-8")
 
     def test_reachability_follows_every_kind_of_entry_point_and_use(self) -> None:
-        flat_names = ("made", "launched")
+        flat_names = ("made",)
         files = {
             "ops/script-flat-import-aliases.json": json.dumps(
                 {"aliases": [{"canonical_module": f"ops.scripts.core.{name}"} for name in flat_names]}
@@ -205,7 +205,7 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
                 "\t$(PYTHON) -m ops.scripts.unregistered\n"
                 "\t@echo $(SHOWN) # $(PYTHON) -m ops.scripts.core.commented_out\n"
                 "\t$(RUN) -m ops.scripts.core.shown_by_variable\n"
-                "\t$(COMMAND) --check\n"
+                "\t$(COMMAND) --check -- $(PYTHON) -m ops.scripts.core.argument_in_make\n"
                 "\t$(PYTHON) -c 'from ops.scripts.core import inline_in_make'\n"
                 "again: run # once; $(PYTHON) -m ops.scripts.core.commented_out\n"
                 "SHOWN = $(PYTHON) -m ops.scripts.core.shown_in_make\n"
@@ -255,23 +255,23 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
             "ops/scripts/core/made.py": (
                 "def main():\n"
                 "    from .lazy import value\n"
-                '    run([PYTHON, "-m", "ops.scripts.launched"])\n'
-                '    copy(Path(__file__).with_name("copied.py"))\n'
-                '    PRODUCER = "ops.scripts.core.only_named"\n'
+                '    print([PYTHON, "-m", "ops.scripts.core.only_named"])\n'
+                '    run([PYTHON, "-m", "ops.scripts.core.started_by_name"])\n'
             ),
             "ops/scripts/core/console.py": "import ops.scripts.release.absolute\n",
             "ops/scripts/release/absolute.py": "",
         }
         used = (
             "workflow_step", "action_step", "inline_part", "tool_part", "nested_tool_part",
-            "package_part", "lazy", "launched", "copied", "variable_part", "inline_in_make",
+            "package_part", "lazy", "variable_part", "inline_in_make",
             "argument_part", "python_step", "matrix_step",
         )
-        # The text names these modules, but nothing runs or can import them.
+        # The text names these modules, but nothing runs or can import them. For
+        # "started_by_name" that cannot be told from the text, so it needs a reason.
         unused = {
             "commented_out", "only_tested", "only_named", "workflow_name", "job_name", "step_name",
             "step_env", "printed_by_step", "printed_by_make", "unregistered", "shown_in_make",
-            "shown_by_variable", "shown_by_step",
+            "shown_by_variable", "shown_by_step", "argument_in_make", "started_by_name",
         }
         for name in (*used, *unused):
             files[f"ops/scripts/core/{name}.py"] = ""

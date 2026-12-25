@@ -36,34 +36,8 @@ def _imported_names(node: ast.AST, package: list[str]) -> Iterator[str]:
         yield from (f"{base}.{alias.name}" for alias in node.names)
 
 
-def _launched_names(node: ast.AST, package: list[str]) -> Iterator[str]:
-    """Modules started by name: ``[..., "-m", "ops.scripts.x"]`` or a sibling file."""
-    if isinstance(node, (ast.List, ast.Tuple)):
-        for flag, module in zip(node.elts, node.elts[1:], strict=False):
-            if (
-                isinstance(flag, ast.Constant)
-                and flag.value == "-m"
-                and isinstance(module, ast.Constant)
-                and isinstance(module.value, str)
-            ):
-                yield module.value
-    elif (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "with_name"
-        and node.args
-        and isinstance(node.args[0], ast.Constant)
-        and str(node.args[0].value).endswith(".py")
-    ):
-        yield ".".join([*package, str(node.args[0].value).removesuffix(".py")])
-
-
 def _names_in_tree(tree: ast.AST, package: list[str]) -> set[str]:
-    names: set[str] = set()
-    for node in ast.walk(tree):
-        names.update(_imported_names(node, package))
-        names.update(_launched_names(node, package))
-    return names
+    return {name for node in ast.walk(tree) for name in _imported_names(node, package)}
 
 
 def _referenced_names(path: Path, package: list[str]) -> set[str]:
@@ -134,10 +108,11 @@ def scan_script_references(vault: Path) -> ScriptReferences:
     """Read who uses which module under ops/scripts.
 
     Entry points are Make recipes, console scripts, workflow and composite
-    action steps, and the files under tools/. The scan follows imports,
-    wherever they stand in a file, and modules started by name. A module that
-    is only named in a string, such as a report's producer, a step's name or
-    a printed hint, is not used by that. Neither is one that only tests import.
+    action steps, and the files under tools/. From there the scan follows import
+    statements, wherever they stand in a file, and nothing else. What a string
+    says is not judged: it may be a command that is run or a hint that is
+    printed. So a module that Python code starts by name needs a written reason,
+    and so does one that only tests import.
     """
     resolved_vault = vault.resolve()
     paths = {

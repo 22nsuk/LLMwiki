@@ -78,6 +78,10 @@
       "reason": "Run by hand, once per vault, to archive historical bootstrap reports."
     },
     {
+      "canonical_module": "ops.scripts.core.executor",
+      "reason": "Started by name: ops.scripts.mechanism.auto_improve_execution_runtime writes its command line."
+    },
+    {
       "canonical_module": "ops.scripts.core.public_mirror_boundary_runtime",
       "reason": "No command calls it. The external report action catalog names it as the evidence that public_mirror_boundary_helper is implemented."
     },
@@ -128,6 +132,10 @@
     {
       "canonical_module": "ops.scripts.test.ci_tier_lane_bridge",
       "reason": "Run by hand. The external report action catalog names it as the evidence that ci_tier_lane_bridge is implemented."
+    },
+    {
+      "canonical_module": "ops.scripts.test.pytest_evidence_observer",
+      "reason": "Started by name: ops.scripts.test.test_execution_command_runtime copies the file and loads it into pytest as a plugin."
     }
   ]
 }

@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import pytest
 
-from ops.scripts.core.shell_command_runtime import PythonStart, python_starts
+from ops.scripts.core.shell_command_runtime import (
+    COMMAND_RUNNERS,
+    PythonStart,
+    python_starts,
+)
 
 pytestmark = [pytest.mark.public, pytest.mark.report_contract]
 
@@ -31,14 +35,7 @@ HERE = "<<'END'\n{}\nEND\n"
         f"for item in a b; do {RUN} $item; done",
         f"case $1 in all) {RUN};; esac",
         "check() { " + RUN + "; }",
-        f"X=1 env Y=2 timeout --signal=KILL 10m {RUN}",
-        f"ls | xargs -n1 {RUN}",
-        f"$(shell {RUN})",
-        f"python -m runner --lock a -- {RUN}",
-        # In a shell of its own.
-        f"bash -euo pipefail -c '{RUN}'",
-        f"bash {HERE.format(RUN)}",
-        f'eval "{RUN}"',
+        f"X=1 Y='a b' {RUN}",
         f"cat {HERE.format('text')}{RUN}",
     ],
 )
@@ -67,6 +64,7 @@ def test_code_that_python_is_given_is_found(text: str) -> None:
         f'echo "first; {RUN}"',
         f"echo '$({RUN})'",
         f"echo $(date) {RUN}",
+        f"echo $(({RUN}))",
         f"echo \\\n  {RUN}",
         f'printf "%s\\n" "{RUN}"',
         f"X=1 env Y=2 echo {RUN}",
@@ -86,6 +84,40 @@ def test_code_that_python_is_given_is_found(text: str) -> None:
 )
 def test_text_that_is_only_shown_written_or_searched_for_starts_nothing(text: str) -> None:
     assert list(python_starts(text)) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # The program that gets these words decides what they are.
+        f"python tool.py {RUN}",
+        f"python -m tool -- {RUN}",
+        f"python -c 'print(1)' {RUN}",
+        "python -c 'print(1)' -m ops.x",
+        f"env Y=2 {RUN}",
+        f"timeout 10m {RUN}",
+        f"xargs -n1 {RUN}",
+        f"command -v {RUN}",
+        f"bash -c '{RUN}'",
+        f"bash {HERE.format(RUN)}",
+        f'eval "{RUN}"',
+        f"$(shell {RUN})",
+        # Python answers and stops.
+        "python --version -m ops.x",
+        "python -h -m ops.x",
+        "not-python -m ops.x",
+    ],
+)
+def test_what_another_program_does_with_its_arguments_is_not_guessed(text: str) -> None:
+    assert PythonStart(module="ops.x") not in list(python_starts(text))
+
+
+@pytest.mark.parametrize("runner", sorted(COMMAND_RUNNERS))
+def test_the_goal_runner_runs_the_command_behind_the_dashes(runner: str) -> None:
+    assert list(python_starts(f"python -m {runner} --lock a -- {RUN}")) == [
+        PythonStart(module=runner),
+        PythonStart(module="ops.x"),
+    ]
 
 
 def test_input_of_a_python_file_is_not_code() -> None:

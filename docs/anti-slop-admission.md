@@ -35,19 +35,21 @@ otherwise:
   must exist in the Makefile inventory.
 - Every module under `ops/scripts` must be reached from an entry point: a Make
   recipe, a console script, a workflow or composite action step, or a file under
-  `tools/`. The check follows imports, modules started by name (`-m`) and the
-  Python that a recipe or step hands to the interpreter (`-c`, `python - <<`).
-  Tests do not count, and neither does a name that only stands in a string, in
-  the `name:` of a step or in text that a command prints or writes. A flat name
-  such as `ops.scripts.<stem>` counts only when it is a registered import alias,
-  because no other can be imported. A command in a form that
-  `ops/scripts/core/shell_command_runtime.py` does not recognize counts for
-  nothing, so the check asks about it instead of passing it.
-- A module that nothing reaches, such as a command run by hand, needs a reason
-  under `kept_without_entry_point` in `ops/script-lifecycle-overrides.json`; what
-  it uses is then covered too. The reason must go when an entry point reaches the
-  module. The `rationale` in the generated policy only names the sources an entry
-  was derived from. It is not evidence that anything uses the module.
+  `tools/`. Two things count, and nothing is inferred from other text: in a
+  recipe or step, a command that is Python itself (`python -m <module>`, a file,
+  or the imports in the code of `-c` or `python - <<`); in Python code, an import
+  statement. Tests do not count. A flat name such as `ops.scripts.<stem>` counts
+  only when it is a registered import alias, because no other can be imported.
+- Every other module needs a reason under `kept_without_entry_point` in
+  `ops/script-lifecycle-overrides.json`; what it imports is then covered too. That
+  holds for a command run by hand, for a module that Python code starts by name,
+  since a list such as `["-m", "ops.scripts.<module>"]` may be run or only
+  printed, and for one started behind `env`, in `bash -c` or in the arguments of
+  another program. The reason must go when an entry point reaches the module or
+  the module is gone. The check does not see when it stops being true for another
+  cause, nor whether a command or import that counts is ever reached.
+- The `rationale` in the generated policy only names the sources an entry was
+  derived from. It is not evidence that anything uses the module.
 - `replacement` is required except when `lifecycle` is `public_cli`.
 - Runnable script surfaces discovered from pyproject scripts, Make
   `python -m ops.scripts...` calls, or direct fallback markers must resolve to

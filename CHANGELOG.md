@@ -40,7 +40,8 @@
   module under `ops/scripts`: no Make target, console script, workflow step,
   file under `tools/` or other module. It used to ask for a rationale that the
   policy generator filled in for every module, so it could not fail. Commands
-  run by hand carry a written reason in `ops/script-lifecycle-overrides.json`.
+  run by hand and modules started by name from Python code carry a written
+  reason in `ops/script-lifecycle-overrides.json`.
 - Removed code that no Make target, console script, tool or CI job uses: unused
   re-exports and functions, two runtime modules, the one-off alias import
   codemod, which has no flat import left to rewrite, and the Make aliases

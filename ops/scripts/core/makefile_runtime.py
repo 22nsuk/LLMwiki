@@ -148,11 +148,14 @@ def _with_variable_values(
     *,
     expanding: frozenset[str] = frozenset(),
 ) -> str:
-    """Put the values of Make variables in their places, as Make hands them to the shell."""
+    """Put the values of Make variables in their places, as Make hands them to the shell.
+
+    PYTHON stays: its value asks Make which interpreter there is.
+    """
 
     def value(match: re.Match[str]) -> str:
         name = _variable_name(match)
-        if name in expanding or name not in assignments:
+        if name == "PYTHON" or name in expanding or name not in assignments:
             return match.group(0)
         return " ".join(
             _with_variable_values(_without_comment(part), assignments, expanding=expanding | {name})
