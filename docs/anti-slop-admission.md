@@ -41,10 +41,12 @@ otherwise:
   statement. Tests do not count.
 - What is judged is the command that runs, not the text it is made of:
   - A recipe is followed to its final command for each target and each side of
-    the Makefile conditions, with the variables that hold there. A test compares
-    these commands with what GNU Make prints for every target and side. What only
-    Make can answer, such as `$(if ...)`, stays unread, and a Makefile line that
-    the check does not know is an error, not a guess.
+    the Makefile conditions, with the variables that hold there. A variable that
+    a condition tests may also be given on the command line; for any other, only
+    what the Makefile sets is read. A test compares these commands with what GNU
+    Make prints for every target and side. What only Make can answer, such as
+    `$(if ...)`, stays unread, and a Makefile line that the check does not know
+    is an error, not a guess.
   - A step runs in the shell and the directory that it, its job or its workflow
     sets. Only `sh`, `bash` and `python` are read. A PowerShell step, also the
     default on a Windows runner, counts for nothing.

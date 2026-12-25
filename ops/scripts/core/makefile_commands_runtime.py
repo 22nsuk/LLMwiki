@@ -2,7 +2,9 @@
 
 A target can be made in several ways: a condition has two sides, and a variable
 that is set for one target also holds for what that target needs. Every way is
-followed to its final command, and the values of two ways are never mixed.
+followed to its final command, and the values of two ways are never mixed. A
+variable that a condition tests has either the value that the Makefile gives it at
+that place, or one from the command line ("make MODE=fast") that holds throughout.
 
 "make -n" shows one way at a time, the one that its goal and variables select, so
 it cannot list all of them. The tests compare the commands found here with those
@@ -26,15 +28,18 @@ from .shell_command_runtime import python_starts
 
 _OPERATOR = r"(?P<operator>:{1,3}=|[?+!]?=)"
 _NAME = r"(?P<name>[^\s:#=?+!$]+)"
-ASSIGNMENT_RE = re.compile(rf"(?:(?:export|override)\s+)*{_NAME}\s*{_OPERATOR}\s*(?P<value>.*)", re.DOTALL)
-DEFINITION_RE = re.compile(rf"(?:override\s+)?define\s+{_NAME}\s*{_OPERATOR}?")
+ASSIGNMENT_RE = re.compile(rf"(?:export\s+)*{_NAME}\s*{_OPERATOR}\s*(?P<value>.*)", re.DOTALL)
+DEFINITION_RE = re.compile(rf"define\s+{_NAME}\s*{_OPERATOR}?")
 CONDITION_RE = re.compile(r"(?P<side>else\s+)?if(?P<negated>n?)(?P<kind>eq|def)\b\s*(?P<test>.*)")
-EQUALITY_RE = re.compile(r"\((.*),(.*)\)|(['\"])(.*)\3\s*(['\"])(.*)\5")
+# The first comma that stands in no parentheses parts the two sides.
+EQUALITY_RE = re.compile(r"\(((?:[^(),]|\([^()]*\))*),(.*)\)|(['\"])(.*)\3\s*(['\"])(.*)\5")
 RULE_RE = re.compile(
     r"(?P<targets>(?:\$\([^()]*\)|(?!\$\()[^:=#])+)(?P<colons>::?)(?!=)(?P<rest>.*)", re.DOTALL
 )
 INCLUDE_RE = re.compile(r"(?P<optional>-|s)?include\s+(?P<paths>.+)")
 EXPORT_RE = re.compile(r"(?:un)?export\s+(?P<names>.+)")
+# Nothing here needs these, so they are not read: "TARGET: private NAME = value" for example.
+NOT_READ_RE = re.compile(r"\s*(?:(?:private|override|undefine)\s|\$\((?:eval|foreach|call)\b)")
 # Statements that change no command.
 PASSED_OVER_RE = re.compile(r"vpath\b.*|(?:un)?export|\$\((?:info|warning|error)\b.*", re.DOTALL)
 # An odd number of backslashes at the end: the last one is not itself escaped.
@@ -117,17 +122,33 @@ class _Rule:
     recipe: list[tuple[str, Sides]] = field(default_factory=list)
 
 
+def _expanded_before(settings: Sequence[_Setting], sides: Sides) -> Iterator[tuple[Sides, bool]]:
+    """Yield in each way whether a variable was last set with ":=", which "+=" then goes on with."""
+    if not settings:
+        yield sides, False
+        return
+    *earlier, last = settings
+    for way, holds in _decide(sides, last.sides):
+        yield from [(way, last.expanded)] if holds else _expanded_before(earlier, way)
+
+
 class MakefileReader:
     """The rules and variables of a Makefile, with the sides that each depends on."""
 
     def __init__(self, vault: Path) -> None:
-        self.rules: dict[str, list[_Rule]] = {}
-        self.settings: dict[str, list[_Setting]] = {}
-        # For each open condition: what has to hold on this side, and what on the sides after it.
-        self._conditions: list[tuple[list[Sides], list[Sides]]] = []
         self._vault = vault
-        if (vault / "Makefile").is_file():
-            self._read_file(vault / "Makefile")
+        # The variables that conditions look at. Only reading the file tells which these are.
+        self._tested: set[str] = set()
+        self._testing = False
+        known = None
+        while known != self._tested:
+            known = set(self._tested)
+            self.rules: dict[str, list[_Rule]] = {}
+            self.settings: dict[str, list[_Setting]] = {}
+            # For each open condition: the ways to stand on this side, and on the sides after it.
+            self._conditions: list[tuple[list[Sides], list[Sides]]] = []
+            if (vault / "Makefile").is_file():
+                self._read_file(vault / "Makefile")
 
     def _read_file(self, path: Path) -> None:
         lines = _logical_lines(path.read_text(encoding="utf-8"))
@@ -135,48 +156,58 @@ class MakefileReader:
         opened: list[tuple[list[_Rule], Sides]] = []
         for line in lines:
             text = _one_line(line)
-            sides = self._sides_here()
+            ways = self._conditions[-1][0] if self._conditions else [{}]
             if line.startswith("\t") and any(rules for rules, _sides in opened):
-                if sides is not None:
+                for sides in ways:
                     self._add_recipe_line(line, sides, opened)
             # Blank lines, comments and conditions leave a rule open. All else ends it.
-            elif text and not self._read_condition(text) and sides is not None:
-                rules = self._read_statement(line, text, sides, lines)
-                if rules is None or CHANGES_RECIPES & (self.rules.keys() | self.settings.keys()):
-                    where = path.relative_to(self._vault).as_posix()
-                    raise ValueError(f"{where}: this check does not know how to read this line: {text}")
-                opened = [(rules, sides), *(opened if sides else [])]
+            elif text and not self._read_condition(text, ways):
+                if DEFINITION_RE.fullmatch(text):
+                    line = "\n".join([text, *takewhile(lambda part: _one_line(part) != "endef", lines)])
+                for sides in ways:
+                    rules = self._read_statement(line, text, sides)
+                    if rules is None or CHANGES_RECIPES & (self.rules.keys() | self.settings.keys()):
+                        where = path.relative_to(self._vault).as_posix()
+                        raise ValueError(f"{where}: this check does not know how to read this line: {text}")
+                    opened = [(rules, sides), *(opened if sides else [])]
 
-    def _sides_here(self) -> Sides | None:
-        """Return the sides that this line stands on, or None where they exclude each other."""
-        here: Sides = {}
-        for needed in (sides for on_this_side, _later in self._conditions for sides in on_this_side):
-            way = next((way for way, holds in _decide(here, needed) if holds), None)
-            if way is None:
-                return None
-            here = way
-        return here
-
-    def _read_condition(self, text: str) -> bool:
+    def _read_condition(self, text: str, ways: Iterable[Sides]) -> bool:
         if text == "endif":
             self._conditions.pop()
         elif text == "else":
-            later = self._conditions.pop()[1]
-            self._conditions.append((later, later))
+            self._conditions.append((self._conditions.pop()[1], []))
         elif match := CONDITION_RE.fullmatch(text):
-            condition = (f"defined {match['test']}", "yes")
-            if match["kind"] == "eq":
-                pieces = EQUALITY_RE.fullmatch(match["test"])
-                if pieces is None:
-                    raise ValueError(f"cannot read this condition of the Makefile: {text}")
-                tested, value = (piece.strip() for piece in (pieces[1] or pieces[4] or "", pieces[2] or pieces[6] or ""))
-                condition = (tested, value) if "$" in tested else (value, tested)
-            before = self._conditions.pop()[1] if match["side"] else []
-            holds = not match["negated"]
-            self._conditions.append(([*before, {condition: holds}], [*before, {condition: not holds}]))
+            on_side: dict[bool, list[Sides]] = {True: [], False: []}
+            self._testing = True
+            for before in self._conditions.pop()[1] if match["side"] else ways:
+                for holds, sides in self._test(match["kind"], match["test"], before):
+                    on_side[holds].append(sides)
+            self._testing = False
+            here = not match["negated"]
+            self._conditions.append((on_side[here], on_side[not here]))
         else:
             return False
         return True
+
+    def _test(self, kind: str, test: str, sides: Sides) -> Iterator[tuple[bool, Sides]]:
+        """Yield the ways to decide a condition, and whether it holds."""
+        if kind == "def":
+            for held, way in self._values(test, (), sides):
+                if held != f"$({test})":
+                    yield bool(held), way
+                    continue
+                yield from ((not empty, last) for last, empty in _decide(way, {(held, ""): True}))
+            return
+        pieces = EQUALITY_RE.fullmatch(test)
+        if pieces is None:
+            raise ValueError(f"cannot read this condition of the Makefile: {test}")
+        for first, way in self.expand(pieces[1] or pieces[4] or "", (), sides):
+            for second, last in self.expand(pieces[2] or pieces[6] or "", (), way):
+                tested, value = sorted((first.strip(), second.strip()), key=lambda side: "$" not in side)
+                if tested == value or "$" not in tested:
+                    yield tested == value, last
+                    continue
+                yield from ((equal, final) for final, equal in _decide(last, {(tested, value): True}))
 
     def _add_recipe_line(self, line: str, sides: Sides, opened: Sequence[tuple[list[_Rule], Sides]]) -> None:
         (rules, needed), *earlier = opened
@@ -187,11 +218,10 @@ class MakefileReader:
             elif earlier:
                 self._add_recipe_line(line, way, earlier)
 
-    def _read_statement(self, line: str, text: str, sides: Sides, lines: Iterator[str]) -> list[_Rule] | None:
+    def _read_statement(self, line: str, text: str, sides: Sides) -> list[_Rule] | None:
         """Read a line that is no recipe. Return the rules that it opens, or None if it is not understood."""
         if definition := DEFINITION_RE.fullmatch(text):
-            body = takewhile(lambda part: _one_line(part) != "endef", lines)
-            self._set(definition["name"], definition["operator"] or "=", "\n".join(body), sides)
+            self._set(definition["name"], definition["operator"] or "=", line.partition("\n")[2], sides)
         elif assignment := ASSIGNMENT_RE.fullmatch(text):
             self._set(assignment["name"], assignment["operator"], assignment["value"], sides)
         elif exported := EXPORT_RE.fullmatch(text):
@@ -199,25 +229,27 @@ class MakefileReader:
             for name in exported["names"].split():
                 self._set(name, "?:=", "", sides)
         elif included := INCLUDE_RE.fullmatch(text):
-            for paths, _way in self.expand(included["paths"], (), sides):
+            for paths, way in self.expand(included["paths"], (), sides):
                 if "$" in paths:
                     return None
                 for path in paths.split():
-                    self._include(path, optional=included["optional"] is not None)
+                    self._include(path, way, optional=included["optional"] is not None)
         elif not PASSED_OVER_RE.fullmatch(text):
             return self._read_rule(line, sides)
         return []
 
-    def _include(self, path: str, *, optional: bool) -> None:
+    def _include(self, path: str, sides: Sides, *, optional: bool) -> None:
         found = sorted(self._vault.glob(path))
         if not found and not optional:
             raise FileNotFoundError(f"missing required Make include: {path}")
+        self._conditions.append(([sides], []))
         for included in found:
             self._read_file(included)
+        self._conditions.pop()
 
     def _read_rule(self, line: str, sides: Sides) -> list[_Rule] | None:
         rule = RULE_RE.match(line)
-        if rule is None or rule["targets"].startswith(("private ", "undefine ", "$(eval", "$(foreach", "$(call")):
+        if rule is None or NOT_READ_RE.match(rule["targets"]) or NOT_READ_RE.match(rule["rest"]):
             return None
         own = ASSIGNMENT_RE.fullmatch(_one_line(rule["rest"]))
         inline = ";" in rule["rest"].split("#")[0]
@@ -243,20 +275,35 @@ class MakefileReader:
     def _set(self, name: str, operator: str, value: str, sides: Sides, target: str = "") -> None:
         settings = self.settings.setdefault(name, [])
         made_for = (target,) if target else ()
-        ways = [(value, sides)]
-        same = [setting for setting in settings if setting.target == target]
-        expanded = ":" in operator or (operator == "+=" and bool(same) and same[-1].expanded)
-        if operator.startswith("?"):
-            ways = [(value, way) for held, way in self._values(name, made_for, sides) if held is None]
-        elif operator == "!=":
-            ways = [(f"$(shell {value})", sides)]
-        elif expanded:
-            # Outside a recipe no target is made, so "$@" is empty.
-            ways = [(_with_target(text, ""), way) for text, way in self.expand(value, made_for, sides)]
-        settings.extend(_Setting(text, way, target, operator == "+=", expanded) for text, way in ways)
+        before = [setting for setting in settings if setting.target == target]
+        for side, expanded in _expanded_before(before, sides) if operator == "+=" else [(sides, ":" in operator)]:
+            ways = [(value, side)]
+            if operator.startswith("?"):
+                ways = [(value, way) for held, way in self._values(name, made_for, side) if held is None]
+            elif operator == "!=":
+                ways = [(f"$(shell {value})", side)]
+            elif expanded:
+                # Outside a recipe no target is made, so "$@" is empty.
+                ways = [(_with_target(text, ""), way) for text, way in self.expand(value, made_for, side)]
+            settings.extend(_Setting(text, way, target, operator == "+=", expanded) for text, way in ways)
 
     def _values(self, name: str, made_for: tuple[str, ...], sides: Sides) -> Iterator[tuple[str | None, Sides]]:
-        """Yield what a variable holds in each way, for all targets first and then for these."""
+        """Yield what a variable holds in each way. One that is given and not known is "$(NAME)"."""
+        if self._testing:
+            self._tested.add(name)
+        if name not in self._tested:
+            yield from self._values_set(name, made_for, sides)
+            return
+        itself = f"$({name})"
+        for way, given in _decide(sides, {(f"{itself} is given", ""): True}):
+            if given:
+                known = (value for (tested, value), holds in way.items() if holds and tested == itself)
+                yield next((value for value in known if "$" not in value), itself), way
+            else:
+                yield from self._values_set(name, made_for, way)
+
+    def _values_set(self, name: str, made_for: tuple[str, ...], sides: Sides) -> Iterator[tuple[str | None, Sides]]:
+        """Yield what the Makefile sets a variable to, for all targets first and then for these."""
         every = self.settings.get(name, [])
         settings = [setting for target in ("", *made_for) for setting in every if setting.target == target]
 
@@ -347,7 +394,9 @@ class MakefileReader:
         found: dict[tuple[str, str], None] = {}
         for target, made_for, sides in self._ways():
             for line, way in self._recipe_lines(self.rules[target], sides):
-                for text, _last in self.expand(line, made_for, way):
+                for first, last in self.expand(line, made_for, way):
+                    # The end of a line may decide what a given value at its start is.
+                    text, _last = next(self.expand(first, made_for, last))
                     for command in LINE_BREAK_RE.sub("\\1\0", text).split("\0"):
                         # "@", "-" and "+" in front of a command speak to Make.
                         final = _as_the_shell_gets_it(_with_target(command.lstrip("\t @+-"), target))

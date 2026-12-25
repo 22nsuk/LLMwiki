@@ -131,11 +131,11 @@ def _lines(text: str) -> list[str]:
     return re.findall(r"(?:[^\\\n]|\\.)+", text, re.DOTALL)
 
 
-def _commands_of_make(vault: Path, targets: set[str], choices: dict[str, list[str]]) -> set[str]:
-    """Return what Make would run for each target, with each choice of the variables."""
+def _commands_of_make(vault: Path, targets: set[str], choices: dict[str, list[str | None]]) -> set[str]:
+    """Return what Make would run for each target, with each choice of the variables, None for not given."""
     commands: set[str] = set()
     for target, *values in product(sorted(targets), *choices.values()):
-        chosen = [f"{name}={value}" for name, value in zip(choices, values, strict=True)]
+        chosen = [f"{name}={value}" for name, value in zip(choices, values, strict=True) if value is not None]
         # Make runs a line with $(MAKE) even with -n, so nothing is left to run it.
         shown = _run_make(vault, "-n", "SHELL=/bin/true", "PYTHON=python", *chosen, target)
         commands.update(" ".join(line.split()) for line in _lines(shown) if not line.startswith("make: "))
@@ -157,10 +157,45 @@ def test_the_commands_are_those_that_make_runs(tmp_path: Path) -> None:
     (tmp_path / "Makefile").write_text(EVERY_KIND_OF_LINE + separated, encoding="utf-8")
     targets = set(MakefileReader(tmp_path).rules)
 
-    expected = _commands_of_make(tmp_path, targets, {"MODE": ["one", "two", "three"], "EXTRA": ["", "yes"]})
+    expected = _commands_of_make(tmp_path, targets, {"MODE": [None, "one", "two", "three"], "EXTRA": [None, "", "yes"]})
 
     assert len(expected) > 40
     assert _commands_read_here(tmp_path) == expected
+
+
+def test_a_tested_variable_is_the_one_of_the_makefile_or_a_given_one(tmp_path: Path) -> None:
+    (tmp_path / "Makefile").write_text(
+        "MODE ?= slow\n"
+        "LEVEL = $(MODE)\n"
+        "ifeq ($(MODE),fast)\nfirst:\n\techo $@ $(MODE) $(LEVEL)\nelse\nfirst:\n\techo $@ not $(MODE)\nendif\n"
+        "ifeq ($(EXTRA),)\nEXTRA = $(LEVEL)\nendif\n"
+        "ifeq (slow,$(filter-out x,$(EXTRA)))\nendif\n"
+        "ifeq ($(EXTRA),slow)\nKIND = as slow as $(MODE)\ninclude more.mk\nelse\nKIND = $(EXTRA)\nendif\n"
+        "ifeq ($(MODE),fast)\nPART := now\nendif\nPART += $(LATER)\nLATER = later\nKIND += $(PART)\n"
+        "ifndef NEVER\nMODE = changed\nendif\n"
+        "second: MODE = own\n"
+        "ifeq ($(MODE),changed)\nKIND += changed\nendif\n"
+        "ifdef MODE\nKIND += set\nendif\n"
+        "second:\n\techo $@ $(KIND) $(MODE)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "more.mk").write_text("KIND += included\n", encoding="utf-8")
+    # The reader cannot know a given value that decides nothing. It has the word "${MODE}" there,
+    # which stands for any value, and Make is given that word too.
+    choices: dict[str, list[str | None]] = {
+        "MODE": [None, "", "fast", "slow", "changed", "other", "$${MODE}"],
+        "LEVEL": [None, "", "slow", "$${LEVEL}"],
+        "EXTRA": [None, "", "slow", "$${EXTRA}"],
+        "NEVER": [None, "x"],
+    }
+
+    made = _commands_of_make(tmp_path, {"first", "second"}, choices)
+    read = _commands_read_here(tmp_path)
+
+    assert read - made == set()
+    patterns = [re.sub(r"\\ \\\$\\\{\w+\\\}", "(?: .+)?", re.escape(command)) for command in read]
+    assert {command for command in made if not any(re.fullmatch(pattern, command) for pattern in patterns)} == set()
+    assert {"echo first fast fast", "echo first not slow", "echo second as slow as own included later changed set own"} <= read
 
 
 def test_all_that_make_reads_from_the_makefile_of_this_repository_is_read() -> None:
@@ -233,6 +268,8 @@ def test_the_text_inside_a_make_function_is_not_for_the_shell(tmp_path: Path) ->
     [
         "$(eval TOOL = x)",
         "private TOOL = x",
+        "report: private TOOL = x",
+        "override TOOL = x",
         "%.o: TOOL = x",
         "undefine TOOL",
         "SHELL = python3",
