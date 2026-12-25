@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,7 +15,7 @@ from ops.scripts.mechanism.mutation_proposal_recent_log_overlap_runtime import (
     RECENT_LOG_OVERLAP_UNBLOCK_TEST_FALLBACKS,
 )
 from ops.scripts.mechanism.mutation_proposal_runtime import build_report
-from tests.makefile_static_helpers import _collect_marker_path_counts
+from tests.minimal_vault_runtime import REPO_ROOT
 from tests.mutation_proposal_test_runtime import (
     fixed_context,
     mechanism_review_report,
@@ -26,7 +29,19 @@ pytestmark = pytest.mark.runtime_hotspot_smoke
 class MutationProposalRecentLogOverlapTest(unittest.TestCase):
     def test_pytest_finds_tests_in_every_recommended_file(self) -> None:
         paths = sorted({path for paths in RECENT_LOG_OVERLAP_UNBLOCK_TEST_FALLBACKS.values() for path in paths})
-        self.assertEqual(set(_collect_marker_path_counts("", *paths)), set(paths))
+        completed = subprocess.run(
+            [sys.executable, "-m", "pytest", "--collect-only", "-o", "addopts=", "-q", "-p", "no:cacheprovider", *paths],
+            cwd=REPO_ROOT,
+            env={name: value for name, value in os.environ.items() if name != "PYTEST_ADDOPTS"},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        found = {line.partition("::")[0] for line in completed.stdout.splitlines() if "::" in line}
+        self.assertEqual(found, set(paths))
 
     def test_all_recent_log_overlap_blocked_queue_emits_runnable_rotation_proposal(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
