@@ -52,6 +52,19 @@ class FrontmatterRuntimeTest(unittest.TestCase):
                 {"title": "A", "tags": ["x", "y"]},
             ),
             "an indented first field": ("---\n  title: A\ntags: [x]\n---\n", {"title": "A", "tags": ["x"]}),
+            "an indented first field with an indented comment": (
+                "---\n  title: A\n  # note\nsource: x\n---\n",
+                {"title": "A", "source": "x"},
+            ),
+            "a tab before the only field": ("---\n\ttitle: A\n\t\n---\n", {"title": "A"}),
+            "an indented first field with a list": (
+                "---\n  tags:\n    - x\n    - y\nsource: z\n---\n",
+                {"tags": ["x", "y"], "source": "z"},
+            ),
+            "an indented first field with a long value": (
+                '---\n  title: "A\nB"\nsource: x\n---\n',
+                {"title": "A B", "source": "x"},
+            ),
             "a comment between fields that share an indentation": (
                 "---\n  title:\n# note\n  source: x\n---\n",
                 {"title": None, "source": "x"},
@@ -95,6 +108,9 @@ class FrontmatterRuntimeTest(unittest.TestCase):
             "indented closing delimiter": "---\ntitle: A\n  ---\n",
             "invalid YAML": "---\ntitle: A: b\n---\n",
             "an indented first field that could hold the next": "---\n  title:\n  source: x\ntags: [y]\n---\n",
+            "an indented first field and a line that is text or a comment": (
+                "---\n  note: |\n  # note\nsource: x\n---\n"
+            ),
             "a form feed in a value": '---\ntitle: "a\x0cb"\n---\n',
             "a list, not a mapping": "---\n- item\n---\n",
             # PyYAML answers these with errors of its own kinds, not YAMLError.

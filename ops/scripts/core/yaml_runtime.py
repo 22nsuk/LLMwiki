@@ -244,6 +244,30 @@ def frontmatter_closing_line(lines: list[str]) -> int | None:
     raise ValueError("unterminated frontmatter block")
 
 
+def _yaml_text(lines: list[str]) -> str:
+    return "".join(f"{line}\n" for line in lines)
+
+
+def _holds_the_same_at_the_margin(fields: list[str]) -> bool:
+    """Tell whether the first field holds the same without its indentation.
+
+    It does not where "source: x", indented too, follows an indented "title:":
+    the two stand side by side, and with "title:" at the margin one is a part of
+    the other.
+    """
+    field = fields[0].lstrip()
+    indentation = fields[0].removesuffix(field).expandtabs()
+    at_margin = [index for index, line in enumerate(fields) if index and line[:1].strip() and line[0] != "#"]
+    for below in (*at_margin, len(fields)):
+        rest = fields[1:below]
+        try:
+            as_it_stands = parse_simple_yaml(_yaml_text([" " * len(indentation) + field, *rest]))
+            return as_it_stands == parse_simple_yaml(_yaml_text([field, *rest]))
+        except ValueError:
+            continue  # The value goes on: an open quote or bracket.
+    return False
+
+
 def parse_frontmatter_fields(lines: list[str], *, for_rewrite: bool = False) -> dict[str, Any]:
     """Read the lines between the delimiters of a frontmatter block.
 
@@ -255,10 +279,8 @@ def parse_frontmatter_fields(lines: list[str], *, for_rewrite: bool = False) -> 
     first = next((index for index, line in enumerate(lines) if line.strip()), len(lines))
     fields = lines[first:]
     readings = [fields]
-    # An indentation of the first field alone. The next line must be a field of
-    # its own; an indented one could belong to the first field or stand beside it.
-    following = next((line for line in fields[1:] if line.strip() and not line.startswith("#")), "")
-    if following[:1].strip():
+    if fields and fields[0][:1].isspace():
+        # An indentation of the first field alone.
         readings.append([fields[0].lstrip(), *fields[1:]])
     # Lines under the last field that look blank but hold, say, a tab. One can be
     # text of a block string, so the longest text that PyYAML accepts is read.
@@ -268,11 +290,15 @@ def parse_frontmatter_fields(lines: list[str], *, for_rewrite: bool = False) -> 
     for reading in readings:
         for end in (len(fields), *reversed(odd)):
             try:
-                return parse_simple_yaml("".join(f"{line}\n" for line in reading[:end]), for_rewrite=for_rewrite)
+                read = parse_simple_yaml(_yaml_text(reading[:end]), for_rewrite=for_rewrite)
             except YamlKeyCollision:
                 raise
             except ValueError as exc:
                 refusals.append(exc)
+                continue
+            if reading is fields or _holds_the_same_at_the_margin(fields[:end]):
+                return read
+            break
     raise refusals[0]
 
 
