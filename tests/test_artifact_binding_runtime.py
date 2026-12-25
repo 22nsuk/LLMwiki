@@ -49,26 +49,73 @@ def test_file_digest_states_what_an_unreadable_file_gives(tmp_path: Path) -> Non
         assert sha256_file_or(unreadable, "missing") == "missing"
 
 
+def _hashes_only_a_file(function: ast.FunctionDef) -> bool:
+    """Tell whether a function returns the hash of the bytes of a file and of nothing else.
+
+    A function that hashes what it made of a file, such as its JSON without some
+    keys, does work of its own.
+    """
+    nodes = list(ast.walk(function))
+    parameters = {node.arg for node in nodes if isinstance(node, ast.arg)}
+    handles: set[str] = set()
+
+    def names_a_parameter(node: ast.expr) -> bool:
+        return any(isinstance(name, ast.Name) and name.id in parameters for name in ast.walk(node))
+
+    def opens_the_file(node: ast.expr) -> bool:
+        if not isinstance(node, ast.Call):
+            return False
+        if isinstance(node.func, ast.Name) and node.func.id == "open":
+            return bool(node.args) and names_a_parameter(node.args[0])
+        return isinstance(node.func, ast.Attribute) and node.func.attr == "open" and names_a_parameter(node.func.value)
+
+    def is_file_content(node: ast.expr, bytes_of_file: set[str]) -> bool:
+        if isinstance(node, ast.Name):
+            return node.id in handles | bytes_of_file
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            return False
+        source = node.func.value
+        return (node.func.attr == "read_bytes" and names_a_parameter(source)) or (
+            node.func.attr == "read" and (is_file_content(source, set()) or opens_the_file(source))
+        )
+
+    # What each name is given: "with ... as x", "x = ...", "x := ..." and "for x in iter(lambda: ..., b'')".
+    given: dict[str, list[ast.expr]] = {}
+    for node in nodes:
+        if isinstance(node, ast.withitem) and isinstance(node.optional_vars, ast.Name):
+            given.setdefault(node.optional_vars.id, []).append(node.context_expr)
+        elif isinstance(node, (ast.Assign, ast.NamedExpr)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    given.setdefault(target.id, []).append(node.value)
+        elif isinstance(node, ast.For) and isinstance(node.target, ast.Name):
+            chunks = node.iter.args[0] if isinstance(node.iter, ast.Call) and node.iter.args else node.iter
+            given.setdefault(node.target.id, []).append(chunks.body if isinstance(chunks, ast.Lambda) else chunks)
+    handles.update(name for name, values in given.items() if all(opens_the_file(value) for value in values))
+    bytes_of_file = {
+        name for name, values in given.items() if all(is_file_content(value, set()) for value in values)
+    }
+
+    hashed = [
+        node.args[0]
+        for node in nodes
+        if isinstance(node, ast.Call)
+        and node.args
+        and isinstance(node.func, ast.Attribute)
+        and (node.func.attr == "update" or ast.unparse(node.func.value) == "hashlib")
+        and not isinstance(node.args[0], ast.Constant)
+    ]
+    returns_hash = any(isinstance(node, ast.Return) and ".hexdigest()" in ast.unparse(node) for node in nodes)
+    return returns_hash and bool(hashed) and all(is_file_content(value, bytes_of_file) for value in hashed)
+
+
 def _own_file_digests(source: str) -> set[str]:
-    """Return the functions that read a file their arguments name and return its hash."""
-    found: set[str] = set()
-    for function in ast.walk(ast.parse(source)):
-        if not isinstance(function, ast.FunctionDef):
-            continue
-        parameters = {node.arg for node in ast.walk(function.args) if isinstance(node, ast.arg)}
-        read: set[str] = set()
-        returns_hash = False
-        for node in ast.walk(function):
-            if isinstance(node, ast.Return):
-                returns_hash = returns_hash or ".hexdigest()" in ast.unparse(node)
-            elif isinstance(node, ast.Call):
-                called = ast.unparse(node.func)
-                if called == "open" or called.endswith((".open", ".read_bytes")):
-                    opened = node.args[0] if called == "open" else node.func
-                    read.update(name.id for name in ast.walk(opened) if isinstance(name, ast.Name))
-        if returns_hash and read & parameters:
-            found.add(function.name)
-    return found
+    return {
+        node.name
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.FunctionDef) and _hashes_only_a_file(node)
+    }
 
 
 @pytest.mark.parametrize(
@@ -76,13 +123,36 @@ def _own_file_digests(source: str) -> set[str]:
     [
         "return hashlib.sha256(path.read_bytes()).hexdigest()",
         "return hashlib.sha256((root / path).read_bytes()).hexdigest()",
+        "return hashlib.sha256(open(path, 'rb').read()).hexdigest()",
+        "data = path.read_bytes()\n    return hashlib.sha256(data).hexdigest()",
         "with path.open('rb') as handle:\n        return hashlib.file_digest(handle, 'sha256').hexdigest()",
-        "digest = hashlib.sha256()\n    with open(path, 'rb') as handle:\n        digest.update(handle.read())\n"
+        "digest = hashlib.sha256()\n    digest.update(path.read_bytes())\n    return digest.hexdigest()",
+        "digest = hashlib.new('sha256')\n    with open(path, 'rb') as handle:\n"
+        "        for chunk in iter(lambda: handle.read(65536), b''):\n            digest.update(chunk)\n"
         "    return digest.hexdigest()",
+        "digest = hashlib.sha256()\n    with path.open('rb') as handle:\n"
+        "        while chunk := handle.read(65536):\n            digest.update(chunk)\n    return digest.hexdigest()",
     ],
 )
 def test_a_file_digest_is_found_by_what_it_does_and_not_by_its_name(body: str) -> None:
     assert _own_file_digests(f"def _sha256(path):\n    {body}\n") == {"_sha256"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "payload = json.loads(path.read_bytes())\n    return hashlib.sha256(canonical(payload)).hexdigest()",
+        "with path.open('rb') as handle:\n        payload = json.load(handle)\n"
+        "    return hashlib.sha256(json.dumps(payload).encode()).hexdigest()",
+        "data = path.read_bytes()\n    data = data.replace(b'\\r\\n', b'\\n')\n    return hashlib.sha256(data).hexdigest()",
+        "size = len(path.read_bytes())\n    return hashlib.sha256(memory).hexdigest(), size",
+        "digest = hashlib.sha256()\n    digest.update(path.name.encode())\n    digest.update(path.read_bytes())\n"
+        "    return digest.hexdigest()",
+        "return hashlib.sha256(memory).hexdigest()",
+    ],
+)
+def test_a_hash_of_something_made_from_a_file_is_not_a_copy_of_the_helper(body: str) -> None:
+    assert _own_file_digests(f"def digest(path, memory):\n    {body}\n") == set()
 
 
 def test_modules_do_not_define_their_own_file_digest() -> None:

@@ -161,7 +161,10 @@ class LearningConfirmedLegacyReconstructionTests(unittest.TestCase):
             vault.mkdir()
             seed_minimal_vault(vault)
             _seed_inputs(vault, include_behavior_delta=False)
-            (vault / "runs" / "legacy-promote" / "behavior-delta.json").symlink_to(os.devnull)
+            try:
+                (vault / "runs" / "legacy-promote" / "behavior-delta.json").symlink_to(os.devnull)
+            except (NotImplementedError, OSError):
+                self.skipTest("symlinks are not available here")
 
             row = build_report(vault, context=fixed_context())["run_reconstructions"][0]
 
