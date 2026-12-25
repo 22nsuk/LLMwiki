@@ -12,7 +12,7 @@ from ops.scripts.mechanism.mutation_proposal_recent_log_overlap_runtime import (
     RECENT_LOG_OVERLAP_UNBLOCK_TEST_FALLBACKS,
 )
 from ops.scripts.mechanism.mutation_proposal_runtime import build_report
-from tests.minimal_vault_runtime import REPO_ROOT
+from tests.makefile_static_helpers import _collect_marker_path_counts
 from tests.mutation_proposal_test_runtime import (
     fixed_context,
     mechanism_review_report,
@@ -24,12 +24,9 @@ pytestmark = pytest.mark.runtime_hotspot_smoke
 
 
 class MutationProposalRecentLogOverlapTest(unittest.TestCase):
-    def test_recommended_tests_are_files_that_define_tests(self) -> None:
-        for target, test_paths in RECENT_LOG_OVERLAP_UNBLOCK_TEST_FALLBACKS.items():
-            for test_path in test_paths:
-                with self.subTest(target=target, test_path=test_path):
-                    source = (REPO_ROOT / test_path).read_text(encoding="utf-8")
-                    self.assertRegex(source, r"(?m)^\s*def test_")
+    def test_pytest_finds_tests_in_every_recommended_file(self) -> None:
+        paths = sorted({path for paths in RECENT_LOG_OVERLAP_UNBLOCK_TEST_FALLBACKS.values() for path in paths})
+        self.assertEqual(set(_collect_marker_path_counts("", *paths)), set(paths))
 
     def test_all_recent_log_overlap_blocked_queue_emits_runnable_rotation_proposal(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

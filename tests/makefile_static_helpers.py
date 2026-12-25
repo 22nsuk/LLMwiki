@@ -106,10 +106,10 @@ def _pytest_collect_marker_expression(
 
 def _collect_marker_path_counts(
     mark_expr: str,
-    *,
+    *paths: str,
     failure_label: str | None = None,
 ) -> dict[str, int]:
-    completed = _pytest_collect_marker_expression(mark_expr)
+    completed = _pytest_collect_marker_expression(mark_expr, *paths)
 
     if completed.returncode != 0:
         label = failure_label or f"marker expression {mark_expr!r}"

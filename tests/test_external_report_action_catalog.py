@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import os
+import re
 import shlex
+import shutil
+import subprocess
 
-from ops.scripts.core.make_target_inventory import (
-    build_report as build_make_target_report,
-)
+import pytest
+
 from ops.scripts.release.external_report_action_catalog import (
     ACTION_CATALOG,
     ALL_EVIDENCE_OR_PLANNED_ACTION_IDS,
@@ -51,8 +54,25 @@ def test_active_report_followup_catalog_actions_are_present() -> None:
     } <= action_ids
 
 
+def _targets_that_make_knows() -> set[str]:
+    make = shutil.which("make")
+    if make is None:
+        pytest.skip("make is not installed")
+    printed = subprocess.run(
+        [make, "-pRrq", "-f", "Makefile", "no-such-target"],
+        cwd=REPO_ROOT,
+        env={"PATH": os.environ["PATH"], "LC_ALL": "C"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    ).stdout
+    _, _, rules = printed.partition("\n# Files\n")
+    return set(re.findall(r"(?<!\n# Not a target:)\n([^#\s:][^:\n]*):", rules))
+
+
 def test_catalog_recommends_only_make_targets_that_exist() -> None:
-    existing = {item["name"] for item in build_make_target_report(REPO_ROOT)["targets"]}
+    existing = _targets_that_make_knows()
 
     for action in ACTION_CATALOG:
         words = shlex.split(str(action["recommended_target"]))
