@@ -336,8 +336,11 @@ as `ambiguous_date`.
 Every command reads a page's header by one rule, kept in
 `ops/scripts/core/yaml_runtime.py`: a delimiter is a line with `---` at its
 start and nothing but spaces after it, and the header ends at the first such
-line below the opening one. The fields between them may share an indentation,
-and an indentation of the first field alone is ignored.
+line below the opening one. The fields between them may share an indentation.
+An indentation of the first field alone is ignored when the next line is a field
+of its own, and so is a tab on a blank line above or below the fields. Nothing
+inside a value is changed: blank lines that a `|+` string keeps and Unicode line
+separators stay.
 
 An indented `---` never opens or closes a header. As the first line of a page,
 with one to three spaces in front, it is taken for a damaged header and the page

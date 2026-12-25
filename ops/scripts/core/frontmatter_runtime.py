@@ -10,11 +10,16 @@ from ops.scripts.registry.raw_registry_runtime import (
 
 from .policy_runtime import report_path
 from .source_page_naming_runtime import source_slug_validation_detail
-from .yaml_runtime import opens_like_frontmatter, read_frontmatter_block
+from .yaml_runtime import (
+    opens_like_frontmatter,
+    page_lines,
+    read_frontmatter_block,
+    text_below,
+)
 
 
 def parse_frontmatter(text: str) -> dict | None:
-    block = read_frontmatter_block(text.splitlines())
+    block = read_frontmatter_block(page_lines(text))
     return None if block is None else block[0]
 
 
@@ -31,11 +36,11 @@ def read_page_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     read or refused with UnreadableFrontmatterError.
     """
     try:
-        block = read_frontmatter_block(text.splitlines())
+        block = read_frontmatter_block(page_lines(text))
     except ValueError as exc:
         raise UnreadableFrontmatterError(str(exc)) from exc
     if block is not None:
-        return block[0], "".join(text.splitlines(keepends=True)[block[1] :])
+        return block[0], text_below(text, block[1])
     if opens_like_frontmatter(text):
         raise UnreadableFrontmatterError(
             "blank lines, spaces or unseen characters stand at the opening frontmatter delimiter"

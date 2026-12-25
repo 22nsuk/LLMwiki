@@ -52,7 +52,26 @@ class FrontmatterRuntimeTest(unittest.TestCase):
                 {"title": "A", "tags": ["x", "y"]},
             ),
             "an indented first field": ("---\n  title: A\ntags: [x]\n---\n", {"title": "A", "tags": ["x"]}),
+            "a comment between fields that share an indentation": (
+                "---\n  title:\n# note\n  source: x\n---\n",
+                {"title": None, "source": "x"},
+            ),
             "a tab on a blank line": ("---\n\t\ntitle: A\n\t\n---\n", {"title": "A"}),
+            # Only spacing outside the values is passed over. Raw normalization
+            # writes back what it reads here.
+            "a tab above, kept blank lines below": (
+                "---\n\t\nnote: |+\n  text\n\n    \n---\n",
+                {"note": "text\n\n  \n"},
+            ),
+            "kept blank lines, then a tab": ("---\nnote: |+\n  text\n\n\t\n\n---\n", {"note": "text\n\n"}),
+            "a tab inside a kept block string": (
+                "---\n\t\nnote: |+\n  text\n  \t\n\t\n---\n",
+                {"note": "text\n\t\n"},
+            ),
+            "line separators in a value": (
+                '---\ntitle: "a\u2028b\u2029c"\n---\n',
+                {"title": "a\u2028b\u2029c"},
+            ),
             "block string at the end": ("---\nsummary: |\n  text\n---\n", {"summary": "text\n"}),
             "no block": ("", {}),
             "indented code block": ("    ---\n    title: shown as code\n    ---\n", {}),
@@ -75,6 +94,8 @@ class FrontmatterRuntimeTest(unittest.TestCase):
             "no closing delimiter": "---\ntitle: A\n",
             "indented closing delimiter": "---\ntitle: A\n  ---\n",
             "invalid YAML": "---\ntitle: A: b\n---\n",
+            "an indented first field that could hold the next": "---\n  title:\n  source: x\ntags: [y]\n---\n",
+            "a form feed in a value": '---\ntitle: "a\x0cb"\n---\n',
             "a list, not a mapping": "---\n- item\n---\n",
             # PyYAML answers these with errors of its own kinds, not YAMLError.
             "a value that is no boolean": "---\ntitle: !!bool maybe\n---\n",
@@ -88,6 +109,13 @@ class FrontmatterRuntimeTest(unittest.TestCase):
                 with self.assertRaises(UnreadableFrontmatterError):
                     read_page_frontmatter(text)
                 self.assertFalse(split_frontmatter(text)[0])
+
+    def test_the_body_keeps_its_line_breaks(self) -> None:
+        for body in ("a\r\nb\r\n", "a\rb", "a\u2028b\x85c\x0cd\n", "", "\n\n"):
+            for header in ("---\ntitle: A\n---\n", "---\r\ntitle: A\r\n---\r\n"):
+                with self.subTest(body=body, header=header):
+                    self.assertEqual(read_page_frontmatter(header + body), ({"title": "A"}, body))
+        self.assertEqual(read_page_frontmatter("---\ntitle: A\n---"), ({"title": "A"}, ""))
 
     def test_pages_with_invalid_yaml_do_not_stop_the_lint_of_the_others(self) -> None:
         damaged = {"concept--colon.md": "Recorded: Title", "concept--tag.md": "!!bool maybe"}

@@ -172,6 +172,26 @@ def yaml_line_is_scalar_text(lines: list[str], index: int) -> bool:
     )
 
 
+_LINE_BREAK_RE = re.compile(r"\r\n|\r|\n")
+
+
+def page_lines(text: str) -> list[str]:
+    """Split a page at its line breaks, as ``str.splitlines`` does, and nowhere else.
+
+    That method also splits at U+2028, U+0085, form feeds and more. In a page
+    these are characters of a value, and a value put together again from such
+    pieces is another one.
+    """
+    lines = _LINE_BREAK_RE.split(text)
+    return lines if lines[-1] else lines[:-1]
+
+
+def text_below(text: str, line_count: int) -> str:
+    """Return what follows the first ``line_count`` lines of a page, unchanged."""
+    pieces = _LINE_BREAK_RE.split(text, maxsplit=line_count)
+    return pieces[line_count] if len(pieces) > line_count else ""
+
+
 FRONTMATTER_DELIMITER = "---"
 
 # What shows nothing on a line: Unicode whitespace other than the line break,
@@ -227,23 +247,33 @@ def frontmatter_closing_line(lines: list[str]) -> int | None:
 def parse_frontmatter_fields(lines: list[str], *, for_rewrite: bool = False) -> dict[str, Any]:
     """Read the lines between the delimiters of a frontmatter block.
 
-    The lines are read as they stand, so fields that share an indentation and a
-    block string at the end keep their meaning. PyYAML refuses two harmless
-    forms: a tab on a blank line at either end, and an indentation of the first
-    field alone. Those are read without the spacing around the block.
+    PyYAML refuses three forms in which only spacing outside every value is
+    odd. That spacing is taken off, and nothing else: the result may be written
+    back, so each value has to be the one the lines hold.
     """
-    text = "".join(f"{line}\n" for line in lines)
-    try:
-        return parse_simple_yaml(text, for_rewrite=for_rewrite)
-    except YamlKeyCollision:
-        raise
-    except ValueError as exc:
-        try:
-            return parse_simple_yaml(text.strip() + "\n", for_rewrite=for_rewrite)
-        except YamlKeyCollision:
-            raise
-        except ValueError:
-            raise exc from exc.__cause__
+    # Blank lines above the first field, which may hold a tab.
+    first = next((index for index, line in enumerate(lines) if line.strip()), len(lines))
+    fields = lines[first:]
+    readings = [fields]
+    # An indentation of the first field alone. The next line must be a field of
+    # its own; an indented one could belong to the first field or stand beside it.
+    following = next((line for line in fields[1:] if line.strip() and not line.startswith("#")), "")
+    if following[:1].strip():
+        readings.append([fields[0].lstrip(), *fields[1:]])
+    # Lines under the last field that look blank but hold, say, a tab. One can be
+    # text of a block string, so the longest text that PyYAML accepts is read.
+    below = max((index + 1 for index, line in enumerate(fields) if line.strip()), default=0)
+    odd = [index for index in range(below, len(fields)) if fields[index].strip(" ")]
+    refusals: list[ValueError] = []
+    for reading in readings:
+        for end in (len(fields), *reversed(odd)):
+            try:
+                return parse_simple_yaml("".join(f"{line}\n" for line in reading[:end]), for_rewrite=for_rewrite)
+            except YamlKeyCollision:
+                raise
+            except ValueError as exc:
+                refusals.append(exc)
+    raise refusals[0]
 
 
 def read_frontmatter_block(lines: list[str]) -> tuple[dict[str, Any], int] | None:
