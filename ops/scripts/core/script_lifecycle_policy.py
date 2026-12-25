@@ -12,7 +12,7 @@ from .artifact_io_runtime import (
     SchemaBackedReportWriteRequest,
     write_schema_backed_report,
 )
-from .makefile_runtime import makefile_script_module_targets
+from .makefile_commands_runtime import makefile_script_module_targets
 from .output_runtime import display_path
 from .schema_runtime import load_schema, validate_with_schema
 from .script_output_surfaces import (

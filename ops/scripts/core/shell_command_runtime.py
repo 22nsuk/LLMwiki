@@ -3,8 +3,9 @@
 Only one form counts: a command that is Python itself. What other commands do
 with their arguments and input is not guessed, so Python behind ``env``, in
 ``bash -c`` or in the arguments of a script counts for nothing, and a check built
-on this asks about the module instead of passing it. Whether a command is ever
-reached, behind a condition for example, is not read either.
+on this asks about the module instead of passing it. The same goes for a file that
+is run behind ``cd``. Whether a command is ever reached, behind a condition for
+example, is not read.
 """
 
 from __future__ import annotations
@@ -12,17 +13,22 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 
 HERE_DOCUMENT_RE = re.compile(r"""<<-?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([^\s;&|<>()'"]+))""")
-# "python3.12", also at the end of a path, "$PYTHON", "$(PYTHON)" and "${{matrix.python}}".
-PYTHON_RE = re.compile(r"(?:.*[/\\])?python[\d.]*(?:\.exe)?|\$+[({]*[\w.]*(?:python|PYTHON)[)}]*")
+# "python3.12", also at the end of a path, "$PYTHON", "${PYTHON}" and "${{matrix.python}}".
+PYTHON_RE = re.compile(r"(?:.*[/\\])?python[\d.]*(?:\.exe)?|\$\{{0,2}[\w.]*(?:python|PYTHON)\}*")
 # Options after which Python still runs what follows, unlike "--version".
 PYTHON_OPTION_RE = re.compile(r"-[bBdEiIOPqsSuvx]+|-[WX].+")
 SHELL_KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{"})
 ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*\+?=.*", re.DOTALL)
 # The one script here that runs the command behind "--" in its arguments.
 COMMAND_RUNNERS = frozenset(
-    {"ops.scripts.goal_runtime_runner", "ops.scripts.mechanism.goal_runtime_runner"}
+    {
+        "ops.scripts.goal_runtime_runner",
+        "ops.scripts.mechanism.goal_runtime_runner",
+        "ops/scripts/mechanism/goal_runtime_runner.py",
+    }
 )
 
 
@@ -128,10 +134,21 @@ class _ShellReader:
 
 @dataclass(frozen=True)
 class PythonStart:
-    """One start of Python: a module by name, or the code it is given."""
+    """One start of Python: a module by name, a file, or the code it is given."""
 
     module: str = ""
+    file: str = ""
     code: str = ""
+
+    def module_run_in(self, vault: Path, directory: str = "") -> str:
+        """Return the name of the module that runs, as "-m" has it or as the file is called.
+
+        A name may be an import alias. A file has to be there.
+        """
+        path = (vault / directory / self.file).resolve()
+        if not self.file or not path.is_file() or not path.is_relative_to(vault):
+            return self.module
+        return ".".join(path.relative_to(vault).with_suffix("").parts)
 
 
 def _python_start(arguments: list[str], here_document: str) -> PythonStart | None:
@@ -148,7 +165,7 @@ def _python_start(arguments: list[str], here_document: str) -> PythonStart | Non
             return None
     if not rest or rest[0] == "-":
         return PythonStart(code=here_document)
-    return PythonStart(module=rest[0].removeprefix("./").removesuffix(".py").replace("/", "."))
+    return PythonStart(file=rest[0])
 
 
 def _starts_of(words: list[str], here_document: str) -> Iterator[PythonStart]:
@@ -163,7 +180,7 @@ def _starts_of(words: list[str], here_document: str) -> Iterator[PythonStart]:
     if start is None:
         return
     yield start
-    if start.module in COMMAND_RUNNERS and "--" in arguments:
+    if (start.module or start.file.removeprefix("./")) in COMMAND_RUNNERS and "--" in arguments:
         yield from _starts_of(arguments[arguments.index("--") + 1 :], "")
 
 
@@ -171,5 +188,8 @@ def python_starts(text: str) -> Iterator[PythonStart]:
     """Yield every start of Python in a shell text."""
     reader = _ShellReader(text)
     reader.read_until("")
+    moved = False
     for command in reader.commands:
-        yield from _starts_of(command.words, command.here_document)
+        # Behind "cd" it is not known which file a path names.
+        yield from (start for start in _starts_of(command.words, command.here_document) if not (moved and start.file))
+        moved = moved or command.words[:1] in (["cd"], ["pushd"])

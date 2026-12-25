@@ -50,7 +50,7 @@ def _started_by_bash(text: str, folder: Path) -> str:
 @pytest.mark.parametrize(
     "text",
     [
-        "$(PYTHON) -m ops.x --check",
+        "${PYTHON} -m ops.x --check",
         '"$PYTHON" -m "ops.x"',
         ".venv/bin/python3.12 -I -X dev -m ops.x",
         "python -Im ops.x",
@@ -60,7 +60,6 @@ def _started_by_bash(text: str, folder: Path) -> str:
         f"echo start; {RUN}",
         f"echo $((1+2)) && {RUN} | tee log",
         f'echo "$({RUN})"',
-        f'echo "$$({RUN})"',
         f"echo `{RUN}`",
         f"diff <({RUN}) expected",
         f'if {RUN}; then echo "it\'s ok"; fi',
@@ -72,10 +71,8 @@ def _started_by_bash(text: str, folder: Path) -> str:
     ],
 )
 def test_a_module_that_a_command_runs_is_found(text: str, tmp_path: Path) -> None:
-    assert PythonStart(module="ops.x") in list(python_starts(text))
-    # Make puts the value of PYTHON in its place and hands "$$" on as "$".
-    as_shell = text.replace("$(PYTHON)", "$PYTHON").replace("$$", "$")
-    assert re.search(r"m ops\.x|ops/x\.py", _started_by_bash(as_shell, tmp_path))
+    assert {PythonStart(module="ops.x"), PythonStart(file="ops/x.py")} & set(python_starts(text))
+    assert re.search(r"m ops\.x|ops/x\.py", _started_by_bash(text, tmp_path))
 
 
 @pytest.mark.parametrize(
@@ -152,11 +149,32 @@ def test_what_another_program_does_with_its_arguments_is_not_guessed(text: str) 
 
 @pytest.mark.parametrize("runner", sorted(COMMAND_RUNNERS))
 def test_the_goal_runner_runs_the_command_behind_the_dashes(runner: str) -> None:
-    assert list(python_starts(f"python -m {runner} --lock a -- {RUN}")) == [
-        PythonStart(module=runner),
+    is_file = runner.endswith(".py")
+    assert list(python_starts(f"python {'' if is_file else '-m '}{runner} --lock a -- {RUN}")) == [
+        PythonStart(file=runner) if is_file else PythonStart(module=runner),
         PythonStart(module="ops.x"),
     ]
 
 
 def test_input_of_a_python_file_is_not_code() -> None:
-    assert list(python_starts(f"python tool.py {HERE.format(CODE)}")) == [PythonStart(module="tool")]
+    assert list(python_starts(f"python tool.py {HERE.format(CODE)}")) == [PythonStart(file="tool.py")]
+
+
+def test_a_name_may_be_an_alias_and_a_file_has_to_be_there(tmp_path: Path) -> None:
+    (tmp_path / "ops").mkdir()
+    (tmp_path / "ops" / "x.py").touch()
+
+    def module(text: str, directory: str = "") -> str:
+        return next(python_starts(text)).module_run_in(tmp_path, directory)
+
+    assert module("python -m ops.alias") == "ops.alias"
+    assert module("python ./ops/x.py") == "ops.x"
+    assert module("python x.py", "ops") == "ops.x"
+    assert module("python ops/x.py", "ops") == ""
+    assert module("python ops/alias.py") == ""
+    assert module("python ../x.py") == ""
+
+
+def test_behind_a_change_of_directory_a_path_names_no_file() -> None:
+    text = "python first.py; (cd ops && python x.py); python -m ops.x"
+    assert list(python_starts(text)) == [PythonStart(file="first.py"), PythonStart(module="ops.x")]

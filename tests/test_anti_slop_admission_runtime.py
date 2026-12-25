@@ -193,7 +193,7 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
             path.write_text(text, encoding="utf-8")
 
     def test_reachability_follows_every_kind_of_entry_point_and_use(self) -> None:
-        flat_names = ("made",)
+        flat_names = ("made", "aliased")
         files = {
             "ops/script-flat-import-aliases.json": json.dumps(
                 {"aliases": [{"canonical_module": f"ops.scripts.core.{name}"} for name in flat_names]}
@@ -207,6 +207,7 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
                 "\t$(RUN) -m ops.scripts.core.shown_by_variable\n"
                 "\t$(COMMAND) --check -- $(PYTHON) -m ops.scripts.core.argument_in_make\n"
                 "\t$(PYTHON) -c 'from ops.scripts.core import inline_in_make'\n"
+                "\t$(PYTHON) ops/scripts/core/file_part.py; $(PYTHON) ops/scripts/aliased.py\n"
                 "again: run # once; $(PYTHON) -m ops.scripts.core.commented_out\n"
                 "SHOWN = $(PYTHON) -m ops.scripts.core.shown_in_make\n"
                 "RUN = echo $(PYTHON)\n"
@@ -243,6 +244,27 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
                 "  reused:\n"
                 "    uses: ./.github/workflows/other.yml\n"
             ),
+            # A step runs in the shell of its own, its job or its workflow, whichever is nearest.
+            ".github/workflows/shells.yml": (
+                "defaults:\n  run:\n    shell: python\n"
+                "jobs:\n"
+                "  workflow:\n"
+                "    runs-on: windows-latest\n"
+                "    steps:\n"
+                "    - run: import ops.scripts.core.workflow_shell\n"
+                "    - run: python -m ops.scripts.core.text_for_python\n"
+                "    - {shell: bash, run: python -m ops.scripts.core.step_shell}\n"
+                "    - {shell: pwsh, run: python -m ops.scripts.core.text_for_powershell}\n"
+                "  job:\n"
+                "    defaults:\n      run:\n        shell: bash\n        working-directory: ops/scripts\n"
+                "    steps:\n"
+                "    - run: python -m ops.scripts.core.job_shell; python core/job_directory.py\n"
+                "    - {working-directory: tools, run: python core/other_directory.py}\n"
+            ),
+            ".github/workflows/windows.yml": (
+                "jobs:\n  windows:\n    runs-on: windows-latest\n"
+                "    steps:\n    - run: python -m ops.scripts.core.text_for_windows\n"
+            ),
             ".github/actions/setup/action.yml": (
                 "runs:\n  using: composite\n  steps:\n  - run: python -m ops.scripts.core.action_step\n"
             ),
@@ -264,14 +286,16 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
         used = (
             "workflow_step", "action_step", "inline_part", "tool_part", "nested_tool_part",
             "package_part", "lazy", "variable_part", "inline_in_make",
-            "argument_part", "python_step", "matrix_step",
+            "argument_part", "python_step", "matrix_step", "file_part",
+            "workflow_shell", "step_shell", "job_shell", "job_directory",
         )
         # The text names these modules, but nothing runs or can import them. For
         # "started_by_name" that cannot be told from the text, so it needs a reason.
         unused = {
             "commented_out", "only_tested", "only_named", "workflow_name", "job_name", "step_name",
             "step_env", "printed_by_step", "printed_by_make", "unregistered", "shown_in_make",
-            "shown_by_variable", "shown_by_step", "argument_in_make", "started_by_name",
+            "shown_by_variable", "shown_by_step", "argument_in_make", "started_by_name", "aliased",
+            "text_for_python", "text_for_powershell", "text_for_windows", "other_directory",
         }
         for name in (*used, *unused):
             files[f"ops/scripts/core/{name}.py"] = ""

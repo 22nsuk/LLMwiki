@@ -12,7 +12,7 @@ from typing import Any
 import yaml
 
 from .._compatibility_alias_policy import discover_flat_reexport_targets
-from .makefile_runtime import makefile_recipes
+from .makefile_commands_runtime import makefile_commands
 from .script_lifecycle_policy import project_scripts
 from .shell_command_runtime import PythonStart, python_starts
 from .workflow_action_pins import workflow_files
@@ -44,10 +44,10 @@ def _referenced_names(path: Path, package: list[str]) -> set[str]:
     return _names_in_tree(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)), package)
 
 
-def _started_names(starts: Iterable[PythonStart]) -> set[str]:
+def _started_names(vault: Path, starts: Iterable[PythonStart], directory: str = "") -> set[str]:
     names: set[str] = set()
     for start in starts:
-        names.add(start.module)
+        names.add(start.module_run_in(vault, directory))
         try:
             names.update(_names_in_tree(ast.parse(start.code), []))
         except (SyntaxError, ValueError):
@@ -55,31 +55,43 @@ def _started_names(starts: Iterable[PythonStart]) -> set[str]:
     return names
 
 
-def _step_starts(document: Any) -> Iterator[PythonStart]:
-    """Yield the Python that the steps of a workflow or a composite action start.
+def _starts_in_shell(shell: str, command: str) -> list[PythonStart]:
+    """Return the Python that a step starts in its shell. Only sh, bash and Python are read."""
+    program = Path(shell.partition(" ")[0]).name
+    if program.startswith("python"):
+        return [PythonStart(code=command)]
+    return list(python_starts(command)) if program in {"sh", "bash"} else []
+
+
+def _names_in_steps(vault: Path, document: Any) -> Iterator[str]:
+    """Yield what the steps of a workflow or a composite action start.
 
     The rest of the file, such as the name of a step, runs nothing.
     """
     if not isinstance(document, dict):
         return
     for holder in (*(document.get("jobs") or {}).values(), document.get("runs") or {}):
+        # Without a word on it, the runner decides: PowerShell on Windows, bash elsewhere.
+        runner = str(holder.get("runs-on", "")).lower()
+        settings = {"shell": "" if "windows" in runner or "${{" in runner else "bash"}
+        for level in (document, holder):
+            settings.update((level.get("defaults") or {}).get("run") or {})
         for step in holder.get("steps") or []:
+            own = {**settings, **step}
             # An expression such as "${{ matrix.python }}" is one word to the shell.
-            command = WORKFLOW_EXPRESSION_RE.sub(r"${{\1}}", str(step.get("run", "")))
-            if str(step.get("shell", "")).startswith("python"):
-                yield PythonStart(code=command)
-            else:
-                yield from python_starts(command)
+            command = WORKFLOW_EXPRESSION_RE.sub(r"${{\1}}", str(own.get("run", "")))
+            starts = _starts_in_shell(str(own["shell"]), command)
+            yield from _started_names(vault, starts, str(own.get("working-directory", "")))
 
 
 def _entry_point_names(vault: Path) -> set[str]:
     names: set[str] = set()
-    for _targets, command in makefile_recipes(vault):
-        names.update(_started_names(python_starts(command)))
+    for _target, command in makefile_commands(vault):
+        names.update(_started_names(vault, python_starts(command)))
     names.update(target.split(":", maxsplit=1)[0].strip() for target in project_scripts(vault).values())
     for path in workflow_files(vault):
         with path.open(encoding="utf-8") as stream:
-            names.update(_started_names(_step_starts(yaml.safe_load(stream))))
+            names.update(_names_in_steps(vault, yaml.safe_load(stream)))
     for path in sorted((vault / "tools").rglob("*.py")):
         names.update(_referenced_names(path, list(path.parent.relative_to(vault).parts)))
     return names

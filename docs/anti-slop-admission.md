@@ -38,10 +38,18 @@ otherwise:
   `tools/`. Two things count, and nothing is inferred from other text: in a
   recipe or step, a command that is Python itself (`python -m <module>`, a file,
   or the imports in the code of `-c` or `python - <<`); in Python code, an import
-  statement. Tests do not count. A flat name such as `ops.scripts.<stem>` counts
-  only when it is a registered import alias, because no other can be imported.
-  Recipes on every side of a Makefile condition are read, and a test compares what
-  is read with what GNU Make prints for the same Makefile.
+  statement. Tests do not count.
+- What is judged is the command that runs, not the text it is made of:
+  - A recipe is followed to its final command for each target and each side of
+    the Makefile conditions, with the variables that hold there. A test compares
+    these commands with what GNU Make prints for every target and side. What only
+    Make can answer, such as `$(if ...)`, stays unread, and a Makefile line that
+    the check does not know is an error, not a guess.
+  - A step runs in the shell and the directory that it, its job or its workflow
+    sets. Only `sh`, `bash` and `python` are read. A PowerShell step, also the
+    default on a Windows runner, counts for nothing.
+  - A module is started by name and a file by path. A name may be a registered
+    import alias such as `ops.scripts.<stem>`; a file has to exist at its path.
 - Every other module needs a reason under `kept_without_entry_point` in
   `ops/script-lifecycle-overrides.json`; what it imports is then covered too. That
   holds for a command run by hand, for a module that Python code starts by name,
