@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .artifact_binding_runtime import SHA256_MISSING, sha256_file_or
 from .policy_runtime import (
     DEFAULT_POLICY_PATH,
     local_corpus_policy_path,
@@ -25,20 +26,13 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _sha256_file(path: Path) -> str:
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
-        return "missing"
-
-
 def _fingerprint_paths(vault: Path, rel_paths: list[str]) -> str:
     digest = hashlib.sha256()
     for rel_path in sorted(rel_paths):
         path = vault / rel_path
         digest.update(rel_path.encode("utf-8"))
         digest.update(b"\0")
-        digest.update(_sha256_file(path).encode("ascii"))
+        digest.update(sha256_file_or(path, SHA256_MISSING).encode("ascii"))
         digest.update(b"\0")
     return digest.hexdigest()
 
@@ -158,9 +152,9 @@ def artifact_input_fingerprints(
     text_inputs: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     fingerprints = {
-        "policy": _sha256_file(resolved_policy_path),
-        "schema": _sha256_file(vault / schema_path),
-        "artifact_envelope_schema": _sha256_file(vault / ARTIFACT_ENVELOPE_SCHEMA_PATH),
+        "policy": sha256_file_or(resolved_policy_path, SHA256_MISSING),
+        "schema": sha256_file_or(vault / schema_path, SHA256_MISSING),
+        "artifact_envelope_schema": sha256_file_or(vault / ARTIFACT_ENVELOPE_SCHEMA_PATH, SHA256_MISSING),
     }
     if source_paths is not None:
         fingerprints["source_paths"] = _fingerprint_paths(
@@ -168,7 +162,7 @@ def artifact_input_fingerprints(
             _canonical_source_paths(vault, source_paths),
         )
     for name, path in sorted((file_inputs or {}).items()):
-        fingerprints[str(name)] = _sha256_file(resolve_artifact_path(vault, path))
+        fingerprints[str(name)] = sha256_file_or(resolve_artifact_path(vault, path), SHA256_MISSING)
     for name, rel_paths in sorted((path_group_inputs or {}).items()):
         fingerprints[str(name)] = _fingerprint_paths(vault, [str(item) for item in rel_paths])
     for name, text in sorted((text_inputs or {}).items()):
@@ -180,7 +174,7 @@ def artifact_input_fingerprints(
             local_digest = hashlib.sha256(local_bytes).hexdigest()
             fingerprints["local_corpus_policy"] = local_digest
             fingerprints["policy"] = _sha256_text(
-                f"{_sha256_file(resolved_policy_path)}\n{local_digest}"
+                f"{sha256_file_or(resolved_policy_path, SHA256_MISSING)}\n{local_digest}"
             )
     else:
         fingerprints["custom_policy_path"] = _sha256_text(report_path(vault, resolved_policy_path))

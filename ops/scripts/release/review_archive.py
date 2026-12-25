@@ -11,6 +11,7 @@ from pathlib import Path
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from ops.scripts.core.artifact_binding_runtime import sha256_file
     from ops.scripts.core.artifact_freshness_runtime import (
         build_canonical_report_envelope,
     )
@@ -34,6 +35,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         PUBLIC_EXCLUDED_PREFIXES,
     )
 else:
+    from ops.scripts.core.artifact_binding_runtime import sha256_file
     from ops.scripts.core.artifact_freshness_runtime import (
         build_canonical_report_envelope,
     )
@@ -100,14 +102,6 @@ def _normalized_zip_info(
     return info
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _public_review_manifest(vault: Path) -> dict:
     files = []
     for rel_path in iter_public_files(vault):
@@ -115,7 +109,7 @@ def _public_review_manifest(vault: Path) -> dict:
         files.append(
             {
                 "path": rel_path,
-                "sha256": _sha256_file(file_path),
+                "sha256": sha256_file(file_path),
                 "size_bytes": file_path.stat().st_size,
             }
         )

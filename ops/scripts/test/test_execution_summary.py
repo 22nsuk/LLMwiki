@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file
 from ops.scripts.core.artifact_envelope_runtime import (
     UNKNOWN_LOCAL_CORPUS_POLICY,
     artifact_input_fingerprints,
@@ -104,7 +105,6 @@ from ops.scripts.test.test_execution_evidence_runtime import (
     failed_nodeids as _failed_nodeids,
     junit_artifact_identity,
     nodeid_outcome_consistency as _nodeid_outcome_consistency,
-    sha256_file as _sha256_file,
     write_execution_log,
     write_failed_nodeids_artifact,
 )
@@ -226,7 +226,7 @@ def execution_environment_and_targets(
         return environment, _target_fingerprints(vault, collected.files), collected.fingerprints
     # An unavailable collection cannot authenticate a pass. Keep literal files for diagnostics.
     paths = (vault / selector.split("::", 1)[0] for selector in _pytest_selector_args(command))
-    files = {str(path): _sha256_file(path) for path in paths if path.is_file()}
+    files = {str(path): sha256_file(path) for path in paths if path.is_file()}
     return environment, _target_fingerprints(vault, files), {}
 
 
@@ -501,7 +501,7 @@ def _test_execution_observations(
             else:
                 if current != request.executed_inputs:
                     raise ValueError("pytest collection inputs changed during the test command")
-        elif any(not Path(path).is_file() or _sha256_file(Path(path)) != digest
+        elif any(not Path(path).is_file() or sha256_file(Path(path)) != digest
                  for path, digest in request.executed_inputs.files.items()):
             raise ValueError("selected pytest targets changed during the test command")
     target_paths = [item["path"] for item in test_target_fingerprints]
@@ -896,7 +896,7 @@ def _stable_reuse_source(vault: Path, path: Path) -> Iterator[dict[str, Any]]:
     yield existing
     # Both diagnostics and report construction can run pytest collection hooks.
     try:
-        current_sha256 = _sha256_file(path)
+        current_sha256 = sha256_file(path)
     except OSError as exc:
         raise _UnavailableReuseSource(type(exc).__name__) from exc
     if current_sha256 != sha256:

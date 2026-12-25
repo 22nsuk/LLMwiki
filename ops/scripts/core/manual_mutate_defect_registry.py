@@ -9,6 +9,7 @@ from typing import Any
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from ops.scripts.core.artifact_binding_runtime import sha256_file
     from ops.scripts.core.artifact_freshness_runtime import (
         build_canonical_report_envelope,
     )
@@ -23,6 +24,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         MANUAL_MUTATE_DEFECT_REGISTRY_SCHEMA_PATH,
     )
 else:
+    from .artifact_binding_runtime import sha256_file
     from .artifact_freshness_runtime import build_canonical_report_envelope
     from .artifact_io_runtime import (
         SchemaBackedReportWriteRequest,
@@ -109,13 +111,9 @@ DEFECT_REGISTRY_INPUTS: dict[str, dict[str, Any]] = {
 }
 
 
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def _script_sha256(vault: Path, rel_path: str, script_path: Path) -> str:
     if script_path.is_file():
-        return _sha256(script_path)
+        return sha256_file(script_path)
     return hashlib.sha256(f"{ARCHIVED_SCRIPT_SHA256_PREFIX}{rel_path}".encode()).hexdigest()
 
 

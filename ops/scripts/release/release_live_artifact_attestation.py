@@ -13,6 +13,7 @@ from email.policy import default as default_email_policy
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file
 from ops.scripts.core.artifact_freshness_runtime import build_canonical_report_envelope
 from ops.scripts.core.artifact_io_runtime import (
     SchemaBackedReportWriteRequest,
@@ -42,14 +43,6 @@ ARCHIVE_SELF_DESCRIPTION_PATH = "release-archive-self-description.json"
 _DIST_NAME_SEPARATOR_RE = re.compile(r"[-_.]+")
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _resolve(vault: Path, value: str | Path) -> Path:
     path = Path(value)
     return path if path.is_absolute() else (vault / path).resolve()
@@ -63,7 +56,7 @@ def _file_identity(vault: Path, value: str | Path, *, role: str) -> dict[str, An
         "path": report_path(vault, path),
         "exists": exists,
         "size_bytes": path.stat().st_size if exists else 0,
-        "sha256": _sha256_file(path) if exists else "",
+        "sha256": sha256_file(path) if exists else "",
     }
 
 
@@ -322,7 +315,7 @@ def _distribution_manifest(
                 "filename": path.name,
                 "distribution_type": distribution_type,
                 "size_bytes": path.stat().st_size,
-                "sha256": _sha256_file(path),
+                "sha256": sha256_file(path),
                 "package_name": package_name,
                 "package_version": package_version,
             }
@@ -337,7 +330,7 @@ def _distribution_manifest(
         "failures": deduped_failures,
         "package_name": source_metadata["package_name"],
         "package_version": source_metadata["package_version"],
-        "source_zip_sha256": _sha256_file(source_zip) if source_zip.is_file() else "",
+        "source_zip_sha256": sha256_file(source_zip) if source_zip.is_file() else "",
         "source_revision": source_metadata["source_revision"],
         "source_tree_fingerprint": source_metadata["source_tree_fingerprint"],
         "file_count": len(files),
@@ -841,7 +834,7 @@ def distribution_binding_reason_ids(
         if not path.is_file():
             reasons.append("release_live_distribution_file_missing")
             continue
-        if item.get("sha256") != _sha256_file(path):
+        if item.get("sha256") != sha256_file(path):
             reasons.append("release_live_distribution_file_sha256_mismatch")
         if item.get("size_bytes") != path.stat().st_size:
             reasons.append("release_live_distribution_file_size_mismatch")

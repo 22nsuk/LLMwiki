@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import hashlib
 import json
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file
 from ops.scripts.core.artifact_freshness_runtime import build_canonical_report_envelope
 from ops.scripts.core.artifact_io_runtime import (
     load_optional_json_object_with_diagnostics,
@@ -74,14 +74,6 @@ class SealedRehearsalDecision:
     preflight: dict[str, Any]
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _zip_entry_count(path: Path) -> int:
     with zipfile.ZipFile(path) as archive:
         return len(archive.infolist())
@@ -122,7 +114,7 @@ def _distribution_zip_facts(vault: Path, distribution_zip: str) -> DistributionZ
         path=distribution_zip_path,
         display_path=display_path(vault, distribution_zip_path),
         exists=exists,
-        sha256=_sha256_file(distribution_zip_path) if exists else "",
+        sha256=sha256_file(distribution_zip_path) if exists else "",
         entry_count=_zip_entry_count(distribution_zip_path) if exists else 0,
     )
 

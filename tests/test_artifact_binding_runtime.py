@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ast
+import hashlib
 import json
 import tempfile
 import unittest
@@ -13,7 +15,10 @@ from ops.scripts.core.artifact_binding_runtime import (
     REVISION_BINDING_MODE,
     binding_file_digest,
     is_sha256_digest,
+    sha256_file,
+    sha256_file_or,
 )
+from tests.minimal_vault_runtime import REPO_ROOT
 
 pytestmark = pytest.mark.public
 
@@ -28,6 +33,37 @@ def test_sha256_digest_validation_requires_lowercase_hex() -> None:
     assert not is_sha256_digest("a" * 63)
     assert not is_sha256_digest("missing")
     assert not is_sha256_digest(True)
+
+
+def test_file_digest_states_what_an_unreadable_file_gives(tmp_path: Path) -> None:
+    readable = tmp_path / "readable.bin"
+    readable.write_bytes(b"\x00payload\r\n" * 200_000)
+    digest = hashlib.sha256(readable.read_bytes()).hexdigest()
+
+    assert sha256_file(readable) == digest
+    assert sha256_file_or(readable, "") == digest
+    for unreadable in (tmp_path / "missing.bin", tmp_path):
+        with pytest.raises(OSError):
+            sha256_file(unreadable)
+        assert sha256_file_or(unreadable, "") == ""
+        assert sha256_file_or(unreadable, "missing") == "missing"
+
+
+def test_modules_do_not_define_their_own_file_digest() -> None:
+    owners = {
+        path.relative_to(REPO_ROOT).as_posix()
+        for path in (REPO_ROOT / "ops" / "scripts").rglob("*.py")
+        for node in ast.parse(path.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.FunctionDef)
+        and node.name.lstrip("_") in {"sha256_file", "file_sha256", "file_digest"}
+        and "hashlib." in ast.unparse(node)
+    }
+
+    assert owners == {
+        "ops/scripts/core/artifact_binding_runtime.py",
+        # Raises the registry's own error, which names the raw file.
+        "ops/scripts/registry/raw_registry_runtime.py",
+    }
 
 
 class ArtifactBindingRuntimeTests(unittest.TestCase):

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file
 from ops.scripts.eval.wiki_manifest import (
     DEFAULT_EXCLUDED_FILES,
     DEFAULT_EXCLUDED_PREFIXES,
@@ -68,7 +69,7 @@ def release_source_file_digests(vault: Path, basename: str) -> dict[str, str]:
     entries = _iter_release_source_entries(
         str(vault.resolve()), "", _release_source_excluded_files(()), (), basename=basename,
     )
-    return {entry.rel_path: _sha256_file(entry.path) for entry in entries}
+    return {entry.rel_path: sha256_file(Path(entry.path)) for entry in entries}
 
 
 def release_source_tree_change_sample(
@@ -177,7 +178,7 @@ def _build_release_source_manifest(
             files.append(
                 {
                     "path": entry.rel_path,
-                    "sha256": _sha256_file(entry.path),
+                    "sha256": sha256_file(Path(entry.path)),
                     "size_bytes": entry.size,
                 }
             )
@@ -317,14 +318,6 @@ def _should_descend(rel_dir: str, included_prefixes: tuple[str, ...] = ()) -> bo
     if not release_manifest_should_descend(rel_dir, DEFAULT_EXCLUDED_PREFIXES):
         return False
     return _directory_may_contain_included_paths(rel_dir, included_prefixes)
-
-
-def _sha256_file(path: str) -> str:
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _parse_iso_z(value: str) -> dt.datetime | None:

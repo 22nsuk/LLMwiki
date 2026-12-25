@@ -17,6 +17,7 @@ from ops.scripts.core.artifact_binding_runtime import (
     BINDING_MODES,
     binding_file_digest,
     is_sha256_digest,
+    sha256_file,
 )
 from ops.scripts.core.artifact_freshness_runtime import build_canonical_report_envelope
 from ops.scripts.core.artifact_io_runtime import (
@@ -71,11 +72,7 @@ REQUIRED_DRIFT_WATCH_PATHS = [
 
 def _file_fingerprint(path: Path) -> str:
     """Compute SHA256 hash of a file for change detection."""
-    if not path.exists():
-        return ""
-    h = hashlib.sha256()
-    h.update(path.read_bytes())
-    return h.hexdigest()
+    return sha256_file(path) if path.exists() else ""
 
 
 def _json_field_digest(data: dict[str, Any], *keys: str) -> str:

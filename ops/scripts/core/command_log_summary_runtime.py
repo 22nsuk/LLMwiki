@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from .artifact_binding_runtime import sha256_file
 from .artifact_io_runtime import (
     load_optional_json_object,
     write_vault_schema_validated_json,
@@ -83,14 +84,6 @@ def _context_or_default(context: RuntimeContext | None) -> RuntimeContext:
 
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _int_value(value: object, *, default: int = 0) -> int:
@@ -259,7 +252,7 @@ def write_command_log_summary(
                 "original_sha256": original_sha256,
                 "trace_path": trace_rel,
                 "trace_size_bytes": trace_path.stat().st_size,
-                "trace_sha256": _sha256_file(trace_path),
+                "trace_sha256": sha256_file(trace_path),
                 "head_limit_bytes": head_bytes,
                 "tail_limit_bytes": tail_bytes,
                 "head_retained_bytes": head_retained,

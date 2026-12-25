@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file_or
 from ops.scripts.core.artifact_freshness_runtime import build_canonical_report_envelope
 from ops.scripts.core.artifact_io_runtime import (
     SchemaBackedReportWriteRequest,
@@ -166,13 +166,6 @@ def _dict_field(payload: dict[str, Any], key: str) -> dict[str, Any]:
 def _list_field(payload: dict[str, Any], key: str) -> list[Any]:
     value = payload.get(key)
     return value if isinstance(value, list) else []
-
-
-def _artifact_file_sha256(vault: Path, rel_path: str) -> str:
-    try:
-        return hashlib.sha256((vault / rel_path).read_bytes()).hexdigest()
-    except OSError:
-        return ""
 
 
 def _blocker_ids(value: object, key: str = "id") -> list[str]:
@@ -641,7 +634,7 @@ def _readiness_mutation_proposal_currentness_check(
             "",
         )
     ).strip()
-    observed_mutation_digest = _artifact_file_sha256(vault, mutation_proposals_path)
+    observed_mutation_digest = sha256_file_or(vault / mutation_proposals_path, "")
     mutation_selected_ids = _selected_runnable_proposal_ids(
         mutation_proposals,
         resume_completion=resume_completion,

@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file_or
 from ops.scripts.core.artifact_freshness_runtime import build_canonical_report_envelope
 from ops.scripts.core.artifact_io_runtime import (
     SchemaBackedReportWriteRequest,
@@ -64,13 +64,6 @@ class ActivationInputs:
     post_seal_attestation: dict[str, Any]
 
 
-def _sha256_file(path: Path) -> str:
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
-        return ""
-
-
 def _safe_id(value: str) -> str:
     lowered = value.strip().lower().replace("-", "_")
     normalized = HEX_SAFE_RE.sub("_", lowered).strip("_")
@@ -89,7 +82,7 @@ def _evidence_digest(vault: Path, rel_path: str) -> dict[str, Any]:
     return {
         "path": rel_path,
         "exists": exists,
-        "sha256": _sha256_file(path) if exists else "",
+        "sha256": sha256_file_or(path, "") if exists else "",
         "status": "present" if exists else "missing",
     }
 

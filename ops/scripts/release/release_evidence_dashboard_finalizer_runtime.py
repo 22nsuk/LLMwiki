@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file
 from ops.scripts.release.release_evidence_dashboard_render_runtime import (
     FIXED_POINT_COST_TREND_PATH,
     FIXED_POINT_PATH,
@@ -26,22 +26,14 @@ class FinalizerDurationSections:
     trend_latest_sample: dict[str, Any]
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _finalizer_evidence_digests(vault: Path) -> FinalizerEvidenceDigests:
     fixed_point_path = vault / FIXED_POINT_PATH
     cost_trend_path = vault / FIXED_POINT_COST_TREND_PATH
     return FinalizerEvidenceDigests(
-        fixed_point_raw_digest=_sha256_file(fixed_point_path)
+        fixed_point_raw_digest=sha256_file(fixed_point_path)
         if fixed_point_path.is_file()
         else "",
-        cost_trend_raw_digest=_sha256_file(cost_trend_path)
+        cost_trend_raw_digest=sha256_file(cost_trend_path)
         if cost_trend_path.is_file()
         else "",
     )

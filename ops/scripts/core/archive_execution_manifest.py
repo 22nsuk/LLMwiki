@@ -10,6 +10,7 @@ from typing import Any
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from ops.scripts.core.artifact_binding_runtime import sha256_file
     from ops.scripts.core.artifact_freshness_runtime import (
         build_canonical_report_envelope,
     )
@@ -25,6 +26,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         ARCHIVE_EXECUTION_MANIFEST_SCHEMA_PATH,
     )
 else:
+    from .artifact_binding_runtime import sha256_file
     from .artifact_freshness_runtime import build_canonical_report_envelope
     from .artifact_io_runtime import (
         SchemaBackedReportWriteRequest,
@@ -54,14 +56,6 @@ def _move_type(path: Path) -> str:
     return "unknown"
 
 
-def _file_digest(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _directory_digest(path: Path) -> str:
     digest = hashlib.sha256()
     for item in sorted(path.rglob("*"), key=lambda candidate: candidate.relative_to(path).as_posix()):
@@ -71,7 +65,7 @@ def _directory_digest(path: Path) -> str:
             continue
         if item.is_file():
             digest.update(f"file:{relative}:".encode())
-            digest.update(_file_digest(item).encode("ascii"))
+            digest.update(sha256_file(item).encode("ascii"))
             digest.update(b"\n")
             continue
         digest.update(f"unknown:{relative}\n".encode())
@@ -80,7 +74,7 @@ def _directory_digest(path: Path) -> str:
 
 def _path_digest(path: Path, move_type: str) -> str:
     if move_type == "file":
-        return _file_digest(path)
+        return sha256_file(path)
     if move_type == "directory":
         return _directory_digest(path)
     return ""

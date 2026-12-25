@@ -17,6 +17,7 @@ from ops.scripts.core.artifact_binding_runtime import (
     REVISION_BINDING_MODE,
     binding_file_digest,
     binding_payload_digest,
+    sha256_file,
 )
 from ops.scripts.core.artifact_freshness_runtime import build_canonical_report_envelope
 from ops.scripts.core.artifact_io_runtime import (
@@ -211,14 +212,6 @@ def _source_freshness_temporal_authority(timestamp_semantics: str) -> str:
     return "not_claimed"
 
 
-def _sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def _load_json(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
@@ -378,7 +371,7 @@ def _distribution_package(
         {
             "status": status,
             "archive_profile": SOURCE_CONTENT_PACKAGE_PROFILE,
-            "sha256": _sha256_file(resolved_zip_path),
+            "sha256": sha256_file(resolved_zip_path),
             "entry_count": archive_manifest["entry_count"],
             "file_count": archive_manifest["file_count"],
             "directory_entry_count": archive_manifest["directory_entry_count"],
@@ -510,7 +503,7 @@ def _optional_audit_payloads(vault: Path) -> list[dict[str, Any]]:
             continue
         source_path = vault / rel_path
         expected_sha = str(item.get("sha256", "")).strip()
-        actual_sha = _sha256_file(source_path) if source_path.is_file() else ""
+        actual_sha = sha256_file(source_path) if source_path.is_file() else ""
         available = source_path.is_file() and (
             not expected_sha or actual_sha == expected_sha
         )
@@ -719,7 +712,7 @@ def _downstream_input_digest_mismatch(
         )
         artifact_path = vault / source_path
         actual_digest = (
-            _sha256_file(artifact_path) if artifact_path.exists() else "missing"
+            sha256_file(artifact_path) if artifact_path.exists() else "missing"
         )
         compared_input_count += 1
         if expected_digest == actual_digest:
@@ -864,7 +857,7 @@ def _artifact_record(
     path = vault / rel_path
     payload, _diagnostics = load_optional_json_object_with_diagnostics(path)
     exists = path.exists()
-    raw_digest = _sha256_file(path) if exists else "0" * 64
+    raw_digest = sha256_file(path) if exists else "0" * 64
     _binding_format, binding_digest = binding_file_digest(
         path,
         binding_mode=binding_mode,

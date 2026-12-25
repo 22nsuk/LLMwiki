@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file
 from ops.scripts.core.path_runtime import normalize_repo_path_text
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_constants_runtime import (
@@ -23,14 +23,6 @@ CANDIDATE_CHANGED_FILES_SNAPSHOT_FILENAME = "candidate-changed-files-snapshot.js
 MAX_CAPTURE_BYTES_PER_FILE = 512 * 1024
 
 
-def _file_digest(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _normalized_manifest_path(value: object) -> str:
     normalized = normalize_repo_path_text(str(value))
     if (
@@ -47,7 +39,7 @@ def _file_state(path: Path) -> dict[str, object]:
         return {"exists": False, "sha256": "", "size_bytes": 0}
     return {
         "exists": True,
-        "sha256": _file_digest(path),
+        "sha256": sha256_file(path),
         "size_bytes": path.stat().st_size,
     }
 
@@ -154,7 +146,7 @@ def write_candidate_changed_files_snapshot(
         "run_id": run_id,
         "generated_at": timestamp(context),
         "changed_files_manifest": changed_files_manifest,
-        "changed_files_manifest_sha256": _file_digest(vault / changed_files_manifest),
+        "changed_files_manifest_sha256": sha256_file(vault / changed_files_manifest),
         "decision": decision,
         "apply_mode": apply_mode,
         "apply_status": apply_status,

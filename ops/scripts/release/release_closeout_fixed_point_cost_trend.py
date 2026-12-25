@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file
 from ops.scripts.core.artifact_freshness_runtime import build_canonical_report_envelope
 from ops.scripts.core.artifact_io_runtime import (
     SchemaBackedReportWriteRequest,
@@ -25,14 +25,6 @@ SCHEMA_PATH = "ops/schemas/release-closeout-fixed-point-cost-trend.schema.json"
 SOURCE_COMMAND = "make release-closeout-fixed-point-cost-trend"
 SOURCE_PATH = "ops/scripts/release/release_closeout_fixed_point_cost_trend.py"
 DEFAULT_RETAINED_RUN_COUNT = 10
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -297,12 +289,12 @@ def build_report(
             f"{display_path(vault, fixed_point_path)} "
             f"(load_status={fixed_point_load_status})"
         )
-    fixed_point_raw_digest = _sha256_file(fixed_point_path)
+    fixed_point_raw_digest = sha256_file(fixed_point_path)
     previous_trend, previous_diagnostics = load_optional_json_object_with_diagnostics(
         vault / previous_path
     )
     previous_raw_digest = (
-        _sha256_file(vault / previous_path) if (vault / previous_path).is_file() else ""
+        sha256_file(vault / previous_path) if (vault / previous_path).is_file() else ""
     )
     previous_load_status = _current_trend_load_status(
         previous_trend, previous_diagnostics
@@ -389,7 +381,7 @@ def build_missing_fixed_point_report(
         vault / previous_path
     )
     previous_raw_digest = (
-        _sha256_file(vault / previous_path) if (vault / previous_path).is_file() else ""
+        sha256_file(vault / previous_path) if (vault / previous_path).is_file() else ""
     )
     previous_load_status = _current_trend_load_status(
         previous_trend, previous_diagnostics

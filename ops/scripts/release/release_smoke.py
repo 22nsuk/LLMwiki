@@ -19,6 +19,7 @@ from typing import Any, cast
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from ops.scripts.core.artifact_binding_runtime import sha256_file
     from ops.scripts.core.artifact_freshness_runtime import (
         build_canonical_report_envelope,
     )
@@ -50,9 +51,9 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     from ops.scripts.eval.wiki_manifest import (
         build_manifest,
         exclusion_policy,
-        sha256_file,
     )
 else:
+    from ops.scripts.core.artifact_binding_runtime import sha256_file
     from ops.scripts.core.artifact_freshness_runtime import (
         build_canonical_report_envelope,
     )
@@ -84,7 +85,6 @@ else:
     from ops.scripts.eval.wiki_manifest import (
         build_manifest,
         exclusion_policy,
-        sha256_file,
     )
 
 

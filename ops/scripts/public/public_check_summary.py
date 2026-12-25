@@ -18,6 +18,7 @@ from typing import Any
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from ops.scripts.core.artifact_binding_runtime import sha256_file_or
     from ops.scripts.core.artifact_envelope_runtime import (
         local_corpus_policy_is_current,
     )
@@ -66,6 +67,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     )
     from ops.scripts.test.test_execution_summary import parse_pytest_counts
 else:
+    from ops.scripts.core.artifact_binding_runtime import sha256_file_or
     from ops.scripts.core.artifact_envelope_runtime import (
         local_corpus_policy_is_current,
     )
@@ -171,13 +173,6 @@ class _PublicExportSnapshot:
     manifest_path: Path
 
 
-def _sha256_file(path: Path) -> str:
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
-        return ""
-
-
 def _canonical_sha256(payload: object) -> str:
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -258,7 +253,7 @@ def _export_file_records(
                 "path": rel_path,
                 "exists": path.is_file(),
                 "size_bytes": path.stat().st_size if path.is_file() else 0,
-                "sha256": _sha256_file(path) if path.is_file() else "",
+                "sha256": sha256_file_or(path, "") if path.is_file() else "",
             }
         )
     return records
@@ -856,9 +851,9 @@ def _summary_payload(
             export.manifest.get("source_file_count", 0)
         ),
         "export_root_fingerprint": export.export_root_fingerprint,
-        "public_export_manifest_sha256": _sha256_file(export.manifest_path),
-        "public_surface_policy_sha256": _sha256_file(
-            vault / "ops/scripts/public/public_surface_policy.py"
+        "public_export_manifest_sha256": sha256_file_or(export.manifest_path, ""),
+        "public_surface_policy_sha256": sha256_file_or(
+            vault / "ops/scripts/public/public_surface_policy.py", ""
         ),
         "public_check_config_fingerprint": public_check_config_fingerprint,
         "command_count": len(commands),
@@ -916,7 +911,7 @@ def _public_export_payload(
         "file_count": _int_value(export.manifest.get("file_count", 0)),
         "source_file_count": _int_value(export.manifest.get("source_file_count", 0)),
         "export_root_fingerprint": export.export_root_fingerprint,
-        "manifest_sha256": _sha256_file(export.manifest_path),
+        "manifest_sha256": sha256_file_or(export.manifest_path, ""),
         "git_metadata_present": (export.public_out_path / ".git").exists(),
     }
 
@@ -1119,7 +1114,7 @@ def _retained_export_is_current(output: Path, payload: dict[str, Any]) -> bool:
         return False
     try:
         manifest_path = output / "PUBLIC-EXPORT-MANIFEST.json"
-        if _sha256_file(manifest_path) != metadata.get("manifest_sha256"):
+        if sha256_file_or(manifest_path, "") != metadata.get("manifest_sha256"):
             return False
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         return (

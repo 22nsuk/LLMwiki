@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file
 from ops.scripts.core.artifact_envelope_runtime import build_canonical_report_envelope
 from ops.scripts.core.artifact_io_runtime import (
     SchemaBackedReportWriteRequest,
@@ -44,7 +45,6 @@ from ops.scripts.test.trusted_ci_evidence_runtime import (
     read_strict_bundle,
     semantic_digest,
     sha256_bytes,
-    sha256_file,
     validate_embedded_json,
 )
 

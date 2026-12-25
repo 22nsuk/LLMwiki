@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import shlex
 import shutil
 import sys
@@ -10,6 +9,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file
 from ops.scripts.core.behavior_delta_runtime import (
     build_behavior_delta_report,
     write_behavior_delta_report,
@@ -164,7 +164,7 @@ def _snapshot_repo_file_digests(root: Path, *, run_id: str) -> dict[str, str]:
             continue
         if path.suffix in WORKSPACE_IGNORE_SUFFIXES:
             continue
-        files[rel_path] = _file_digest(path)
+        files[rel_path] = sha256_file(path)
     return files
 
 
@@ -315,14 +315,6 @@ def _copy_sparse_entry(
         if child.suffix in WORKSPACE_IGNORE_SUFFIXES:
             continue
         _copy_sparse_file(child, workspace_vault / child_rel, copied_files)
-
-
-def _file_digest(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _write_changed_files_manifest(

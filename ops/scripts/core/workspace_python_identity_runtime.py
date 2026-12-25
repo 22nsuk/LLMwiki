@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file
+
 WORKSPACE_PYTHON_IDENTITY_REL = ".llmwiki/workspace-python-identity.json"
 
 
@@ -70,14 +72,6 @@ def _shim_sha256(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as file:
-        for chunk in iter(lambda: file.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def build_workspace_python_identity(*, source_python: Path, shim_content: str) -> WorkspacePythonIdentity:
     resolved = source_python.resolve()
     source_stat = resolved.lstat()
@@ -87,7 +81,7 @@ def build_workspace_python_identity(*, source_python: Path, shim_content: str) -
         source_realpath=str(resolved),
         source_device=int(source_stat.st_dev),
         source_inode=int(source_stat.st_ino),
-        source_sha256=_file_sha256(resolved),
+        source_sha256=sha256_file(resolved),
         shim_sha256=_shim_sha256(shim_content),
         shim_content=shim_content,
     )
@@ -174,7 +168,7 @@ def verify_workspace_python_shim(
     if not stat.S_ISREG(source_stat.st_mode):
         return "trusted workspace python source is not a regular file"
     try:
-        source_sha256 = _file_sha256(source_path)
+        source_sha256 = sha256_file(source_path)
     except OSError as exc:
         return f"trusted workspace python source is unreadable: {exc}"
     if source_sha256 != identity.source_sha256:

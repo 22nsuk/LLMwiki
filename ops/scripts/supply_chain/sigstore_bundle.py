@@ -10,7 +10,7 @@ from typing import Any
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-    from ops.scripts.core.artifact_binding_runtime import RAW_BINDING_MODE
+    from ops.scripts.core.artifact_binding_runtime import RAW_BINDING_MODE, sha256_file
     from ops.scripts.core.artifact_freshness_runtime import (
         build_canonical_report_envelope,
         embed_artifact_envelope_metadata,
@@ -28,9 +28,8 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         DEFAULT_OUT as IN_TOTO_DEFAULT_OUT,
     )
     from ops.scripts.supply_chain.supply_chain_artifact_model import build_model
-    from ops.scripts.supply_chain.supply_chain_provenance import sha256_file
 else:
-    from ops.scripts.core.artifact_binding_runtime import RAW_BINDING_MODE
+    from ops.scripts.core.artifact_binding_runtime import RAW_BINDING_MODE, sha256_file
     from ops.scripts.core.artifact_freshness_runtime import (
         build_canonical_report_envelope,
         embed_artifact_envelope_metadata,
@@ -47,7 +46,6 @@ else:
 
     from .in_toto_statement import DEFAULT_OUT as IN_TOTO_DEFAULT_OUT
     from .supply_chain_artifact_model import build_model
-    from .supply_chain_provenance import sha256_file
 
 
 DEFAULT_OUT = "ops/reports/sigstore-bundle-verification.json"

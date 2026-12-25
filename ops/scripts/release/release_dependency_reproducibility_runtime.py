@@ -4,18 +4,12 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file
+
 DEPENDENCY_REPRODUCIBILITY_FILES = (
     "pyproject.toml",
     "uv.lock",
 )
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def dependency_reproducibility_record(vault: Path) -> dict[str, Any]:
@@ -27,7 +21,7 @@ def dependency_reproducibility_record(vault: Path) -> dict[str, Any]:
             {
                 "path": rel_path,
                 "exists": exists,
-                "sha256": _sha256_file(path) if exists else "",
+                "sha256": sha256_file(path) if exists else "",
                 "canonical_lockfile": rel_path == "uv.lock",
             }
         )

@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file
 from ops.scripts.core.artifact_freshness_runtime import build_canonical_report_envelope
 from ops.scripts.core.artifact_io_runtime import (
     SchemaBackedReportWriteRequest,
@@ -110,14 +110,6 @@ class _ReleaseAuthorityContext:
     operator_summary_text: str
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _resolve(vault: Path, value: str | Path) -> Path:
     path = Path(value)
     return path if path.is_absolute() else (vault / path).resolve()
@@ -131,7 +123,7 @@ def _file_identity(vault: Path, value: str | Path, *, role: str) -> dict[str, An
         "path": report_path(vault, path),
         "exists": exists,
         "size_bytes": path.stat().st_size if exists else 0,
-        "sha256": _sha256_file(path) if exists else "",
+        "sha256": sha256_file(path) if exists else "",
     }
 
 
@@ -331,7 +323,7 @@ def _linkage_artifact_row(
         return None, "skipped"
     pre_seal_sha = str(item.get("sha256", "")).strip()
     current_path = _resolve(vault, rel_path)
-    current_sha = _sha256_file(current_path) if current_path.is_file() else ""
+    current_sha = sha256_file(current_path) if current_path.is_file() else ""
     authoritative_source, report_sha = report_binding_by_path.get(
         rel_path,
         ("current_file", ""),

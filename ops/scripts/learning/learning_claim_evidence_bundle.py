@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file_or
 from ops.scripts.core.artifact_freshness_runtime import build_canonical_report_envelope
 from ops.scripts.core.artifact_io_runtime import (
     SchemaBackedReportWriteRequest,
@@ -58,13 +59,6 @@ class BehaviorDeltaReadback:
     artifact_missing_count: int
     artifact_mismatch_count: int
     artifact_readback_status: str
-
-
-def _sha256_file(path: Path) -> str:
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
-        return ""
 
 
 def _canonical_sha256(payload: dict[str, Any]) -> str:
@@ -224,7 +218,7 @@ def _telemetry_item(
     behavior_delta_path = _behavior_delta_path(telemetry, promotion_report)
     behavior_delta_artifact = vault / behavior_delta_path if behavior_delta_path else None
     artifact_exists = bool(behavior_delta_artifact and behavior_delta_artifact.is_file())
-    artifact_sha256 = _sha256_file(behavior_delta_artifact) if behavior_delta_artifact and artifact_exists else ""
+    artifact_sha256 = sha256_file_or(behavior_delta_artifact, "") if behavior_delta_artifact and artifact_exists else ""
     digest_source = "telemetry_field" if digest_present else "missing"
     legacy_behavior_delta_sha256 = str(legacy_reconstruction.get("behavior_delta_artifact_sha256", "")).strip()
     if (
@@ -273,7 +267,7 @@ def _telemetry_item(
         "run_id": run_id,
         "telemetry_path": report_path(vault, telemetry_path) if telemetry_path else "",
         "exists": bool(telemetry),
-        "sha256": _sha256_file(telemetry_path) if telemetry_path and telemetry_path.is_file() else "",
+        "sha256": sha256_file_or(telemetry_path, "") if telemetry_path and telemetry_path.is_file() else "",
         "decision": str(telemetry.get("decision", "")).strip(),
         "behavior_delta_path": behavior_delta_path,
         "behavior_delta_artifact_exists": artifact_exists,
@@ -302,7 +296,7 @@ def _telemetry_item(
 def _evidence_item(vault: Path, item_id: str, rel_path: str, role: str) -> dict[str, Any]:
     path = vault / rel_path
     exists = path.is_file()
-    sha256 = _sha256_file(path) if exists else ""
+    sha256 = sha256_file_or(path, "") if exists else ""
     return {
         "id": item_id,
         "path": rel_path,
@@ -393,7 +387,7 @@ def _confirmed_run_artifacts(vault: Path, run_ids: list[str]) -> list[dict[str, 
                     "id": artifact_id,
                     "path": report_path(vault, path) if path else f"runs/{run_id}/{filename}",
                     "exists": exists,
-                    "sha256": _sha256_file(path) if path and exists else "",
+                    "sha256": sha256_file_or(path, "") if path and exists else "",
                     "required_for_confirmed": True,
                     "status": "present" if exists else "missing",
                 }

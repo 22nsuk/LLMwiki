@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file
 from ops.scripts.core.command_runtime import TimedProcessResult
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.test import trusted_ci_evidence_runtime as trusted_runtime
@@ -28,7 +29,6 @@ from ops.scripts.test.test_execution_derivation_runtime import (
 )
 from ops.scripts.test.test_execution_evidence_runtime import (
     junit_artifact_identity,
-    sha256_file,
 )
 from ops.scripts.test.test_execution_summary import build_report, main as summary_main
 from ops.scripts.test.trusted_ci_evidence_bundle import build_bundle
