@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import tempfile
 import unittest
+from itertools import permutations
 from pathlib import Path
 
 from ops.scripts.core.frontmatter_runtime import (
@@ -15,6 +16,7 @@ from ops.scripts.core.frontmatter_runtime import (
     validate_source_frontmatter_against_registry,
 )
 from ops.scripts.core.policy_runtime import load_policy
+from ops.scripts.core.yaml_runtime import parse_frontmatter_fields
 from ops.scripts.eval.wiki_lint import lint
 from ops.scripts.registry.raw_markdown_runtime import split_frontmatter
 from tests.minimal_vault_runtime import REPO_ROOT, seed_minimal_vault
@@ -97,6 +99,46 @@ class FrontmatterRuntimeTest(unittest.TestCase):
                 self.assertEqual(split_frontmatter(text), (has_block, expected, body if has_block else text))
                 self.assertEqual(parse_frontmatter(text), expected if has_block else None)
 
+    def test_a_line_that_holds_nothing_does_not_change_how_a_header_is_read(self) -> None:
+        # Each header is a list of fields, and each field a list of lines.
+        headers = [
+            [["title: A"], ["tags: [x]"]],
+            [["  title: A"], ["  tags: [x]"]],
+            [["  title: A"], ["tags:", "- x"]],
+            [["  title: A"]],
+            [["\ttitle: A"], ["tags: [x]"]],
+            [["  tags:", "    - x"], ["source: z"]],
+            [["title:"], ["source: x"]],
+            [["note: |", "  a", "", "  # b"], ["source: x"]],
+            [["  note: >", "    a", "    b"], ["source: x"]],
+            [['  title: "A', 'B"'], ["source: x"]],
+            [["list: [a,", "b]"], ["map:", "  key: value"]],
+            # Refused, and so with every line that holds nothing.
+            [["  title:"], ["  source: x"], ["tags: [y]"]],
+            [["\ttitle: A"], ["\ttags: [x]"]],
+            [["title: A: b"], ["source: x"]],
+            [["- item"]],
+        ]
+        blank = ["", "  ", "\t", " \t ", "\u00a0"]
+        comments = ["# note", "   # note", "\t# note", "# key: value"]
+
+        def reading(lines: list[str]) -> object:
+            try:
+                return parse_frontmatter_fields(lines)
+            except ValueError:
+                return "refused"
+
+        for fields in headers:
+            expected = reading([line for field in fields for line in field])
+            for place in range(len(fields) + 1):
+                above = [line for field in fields[:place] for line in field]
+                below = [line for field in fields[place:] for line in field]
+                # Under a field, an indented comment may be text of a block string.
+                inserts = [*blank, *(comments if place == 0 else ["# note"])]
+                for inserted in [*([line] for line in inserts), *permutations(inserts, 2)]:
+                    with self.subTest(fields=fields, place=place, inserted=inserted):
+                        self.assertEqual(reading([*above, *inserted, *below]), expected)
+
     def test_a_header_that_cannot_be_read_is_refused_and_never_taken_for_none(self) -> None:
         block = "---\ntitle: A\n---\n"
         cases = {
@@ -111,6 +153,8 @@ class FrontmatterRuntimeTest(unittest.TestCase):
             "an indented first field and a line that is text or a comment": (
                 "---\n  note: |\n  # note\nsource: x\n---\n"
             ),
+            "a comment or text of a block string": "---\nnote: |\n\t# text\nsource: x\n---\n",
+            "a tab inside a block string": "---\nnote: |\n  a\n\t\n  b\n---\n",
             "a form feed in a value": '---\ntitle: "a\x0cb"\n---\n',
             "a list, not a mapping": "---\n- item\n---\n",
             # PyYAML answers these with errors of its own kinds, not YAMLError.

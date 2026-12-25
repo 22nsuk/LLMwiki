@@ -338,9 +338,11 @@ Every command reads a page's header by one rule, kept in
 start and nothing but spaces after it, and the header ends at the first such
 line below the opening one. The fields between them may share an indentation.
 An indentation of the first field alone is ignored when the field holds the same
-without it, and so is a tab on a blank line above or below the fields. Nothing
-inside a value is changed: blank lines that a `|+` string keeps and Unicode line
-separators stay.
+without it. A line that holds nothing does not change how a header is read: a
+line that looks blank, even with a tab in it, and a comment. Only a comment
+behind a tab under a field is refused, because it may be meant as text of a `|`
+string. Nothing inside a value is changed: blank lines that a `|+` string keeps
+and Unicode line separators stay.
 
 An indented `---` never opens or closes a header. As the first line of a page,
 with one to three spaces in front, it is taken for a damaged header and the page

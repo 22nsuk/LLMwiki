@@ -248,6 +248,28 @@ def _yaml_text(lines: list[str]) -> str:
     return "".join(f"{line}\n" for line in lines)
 
 
+def _parse_fields(fields: list[str], *, for_rewrite: bool = False) -> dict[str, Any]:
+    """Read fields, whatever the lines that look blank between and under them hold.
+
+    PyYAML refuses such a line when it holds, say, a tab. Where it stops at one
+    looking for the next field, the line is no text of a value and a comment can
+    stand in its place.
+    """
+    fields = list(fields)
+    while True:
+        text = _yaml_text(fields)
+        try:
+            return parse_simple_yaml(text, for_rewrite=for_rewrite)
+        except ValueError as exc:
+            stops = (getattr(exc.__cause__, name, None) for name in ("problem_mark", "context_mark"))
+            stopped_at = {text.count("\n", 0, mark.index) for mark in stops if mark}
+            odd = [index for index in stopped_at if index < len(fields) and fields[index].strip(" ").isspace()]
+            if not odd:
+                raise
+            for index in odd:
+                fields[index] = "#"
+
+
 def _holds_the_same_at_the_margin(fields: list[str]) -> bool:
     """Tell whether the first field holds the same without its indentation.
 
@@ -261,8 +283,8 @@ def _holds_the_same_at_the_margin(fields: list[str]) -> bool:
     for below in (*at_margin, len(fields)):
         rest = fields[1:below]
         try:
-            as_it_stands = parse_simple_yaml(_yaml_text([" " * len(indentation) + field, *rest]))
-            return as_it_stands == parse_simple_yaml(_yaml_text([field, *rest]))
+            as_it_stands = _parse_fields([" " * len(indentation) + field, *rest])
+            return as_it_stands == _parse_fields([field, *rest])
         except ValueError:
             continue  # The value goes on: an open quote or bracket.
     return False
@@ -271,34 +293,29 @@ def _holds_the_same_at_the_margin(fields: list[str]) -> bool:
 def parse_frontmatter_fields(lines: list[str], *, for_rewrite: bool = False) -> dict[str, Any]:
     """Read the lines between the delimiters of a frontmatter block.
 
-    PyYAML refuses three forms in which only spacing outside every value is
-    odd. That spacing is taken off, and nothing else: the result may be written
-    back, so each value has to be the one the lines hold.
+    PyYAML refuses some headers for spacing that no value holds: in a line that
+    looks blank, and in front of the first field alone. That spacing is taken
+    off, and nothing else: the result may be written back, so each value has to
+    be the one the lines hold.
     """
-    # Blank lines above the first field, which may hold a tab.
-    first = next((index for index, line in enumerate(lines) if line.strip()), len(lines))
-    fields = lines[first:]
+    # Above the first field no value is open, so blank lines and comments hold nothing.
+    held = (index for index, line in enumerate(lines) if line.strip() and not line.lstrip().startswith("#"))
+    fields = lines[next(held, len(lines)) :]
     readings = [fields]
     if fields and fields[0][:1].isspace():
         # An indentation of the first field alone.
         readings.append([fields[0].lstrip(), *fields[1:]])
-    # Lines under the last field that look blank but hold, say, a tab. One can be
-    # text of a block string, so the longest text that PyYAML accepts is read.
-    below = max((index + 1 for index, line in enumerate(fields) if line.strip()), default=0)
-    odd = [index for index in range(below, len(fields)) if fields[index].strip(" ")]
     refusals: list[ValueError] = []
     for reading in readings:
-        for end in (len(fields), *reversed(odd)):
-            try:
-                read = parse_simple_yaml(_yaml_text(reading[:end]), for_rewrite=for_rewrite)
-            except YamlKeyCollision:
-                raise
-            except ValueError as exc:
-                refusals.append(exc)
-                continue
-            if reading is fields or _holds_the_same_at_the_margin(fields[:end]):
-                return read
-            break
+        try:
+            read = _parse_fields(reading, for_rewrite=for_rewrite)
+        except YamlKeyCollision:
+            raise
+        except ValueError as exc:
+            refusals.append(exc)
+            continue
+        if reading is fields or _holds_the_same_at_the_margin(fields):
+            return read
     raise refusals[0]
 
 
