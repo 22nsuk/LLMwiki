@@ -2,10 +2,16 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import importlib
+import inspect
 import json
+import sys
 import tempfile
 import unittest
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -49,135 +55,88 @@ def test_file_digest_states_what_an_unreadable_file_gives(tmp_path: Path) -> Non
         assert sha256_file_or(unreadable, "missing") == "missing"
 
 
-def _hashes_only_a_file(function: ast.FunctionDef) -> bool:
-    """Tell whether a function hashes the bytes of a file, and nothing else, for its result.
+def _hashing_functions(module: ModuleType) -> Iterator[Callable[..., Any]]:
+    """Yield the module's own functions that call hashlib and can be given one file."""
+    for node in ast.parse(inspect.getsource(module)).body:
+        if isinstance(node, ast.FunctionDef) and any(
+            isinstance(name, ast.Name) and name.id == "hashlib" for name in ast.walk(node)
+        ):
+            function = getattr(module, node.name)
+            try:
+                inspect.signature(function).bind("file")
+            except TypeError:
+                continue
+            yield function
 
-    ``sha256_file`` does that for it. A function that hashes what it made of a
-    file, such as its JSON without some keys, or data that is no file, does work
-    of its own.
-    """
-    nodes = list(ast.walk(function))
-    parameters = {node.arg for node in nodes if isinstance(node, ast.arg)}
-    handles: set[str] = set()
 
-    def names_a_parameter(node: ast.expr) -> bool:
-        return any(isinstance(name, ast.Name) and name.id in parameters for name in ast.walk(node))
-
-    def opens_the_file(node: ast.expr) -> bool:
-        if not isinstance(node, ast.Call):
+def _is_a_copy_of_sha256_file(function: Callable[..., Any], directory: Path) -> bool:
+    """Tell by running it whether a function gives the hash of any file, as the helper does."""
+    for name, content in (("text", b"one\r\ntwo\n"), ("json", b'{"b": 1, "a": 2}'), ("bytes", bytes(range(256)))):
+        path = directory / name
+        path.write_bytes(content)
+        try:
+            if function(path) != sha256_file(path):
+                return False
+        except Exception:  # One that cannot take any file does something else.
             return False
-        if isinstance(node.func, ast.Name) and node.func.id == "open":
-            return bool(node.args) and names_a_parameter(node.args[0])
-        return isinstance(node.func, ast.Attribute) and node.func.attr == "open" and names_a_parameter(node.func.value)
-
-    def is_file_content(node: ast.expr, bytes_of_file: set[str]) -> bool:
-        if isinstance(node, ast.Name):
-            return node.id in handles | bytes_of_file
-        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
-            return False
-        source = node.func.value
-        return (node.func.attr == "read_bytes" and names_a_parameter(source)) or (
-            node.func.attr == "read" and (is_file_content(source, set()) or opens_the_file(source))
-        )
-
-    # What each name is given: "with ... as x", "x = ...", "x := ..." and "for x in iter(lambda: ..., b'')".
-    given: dict[str, list[ast.expr]] = {}
-    for node in nodes:
-        if isinstance(node, ast.withitem) and isinstance(node.optional_vars, ast.Name):
-            given.setdefault(node.optional_vars.id, []).append(node.context_expr)
-        elif isinstance(node, (ast.Assign, ast.NamedExpr)):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            for target in targets:
-                if isinstance(target, ast.Name):
-                    given.setdefault(target.id, []).append(node.value)
-        elif isinstance(node, ast.For) and isinstance(node.target, ast.Name):
-            chunks = node.iter.args[0] if isinstance(node.iter, ast.Call) and node.iter.args else node.iter
-            given.setdefault(node.target.id, []).append(chunks.body if isinstance(chunks, ast.Lambda) else chunks)
-    handles.update(name for name, values in given.items() if all(opens_the_file(value) for value in values))
-    bytes_of_file = {
-        name for name, values in given.items() if all(is_file_content(value, set()) for value in values)
-    }
-
-    hashed = [
-        node.args[0]
-        for node in nodes
-        if isinstance(node, ast.Call)
-        and node.args
-        and isinstance(node.func, ast.Attribute)
-        and (node.func.attr == "update" or ast.unparse(node.func.value) == "hashlib")
-        and not isinstance(node.args[0], ast.Constant)
-    ]
-
-    def holds_hash(node: ast.AST, hashes: set[str]) -> bool:
-        return any(
-            (isinstance(part, ast.Attribute) and part.attr == "hexdigest")
-            or (isinstance(part, ast.Name) and part.id in hashes)
-            for part in ast.walk(node)
-        )
-
-    hashes = {name for name, values in given.items() if any(holds_hash(value, set()) for value in values)}
-    returns_hash = any(isinstance(node, ast.Return) and holds_hash(node, hashes) for node in nodes)
-    return returns_hash and bool(hashed) and all(is_file_content(value, bytes_of_file) for value in hashed)
+    return True
 
 
-def _own_file_digests(source: str) -> set[str]:
-    return {
-        node.name
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.FunctionDef) and _hashes_only_a_file(node)
-    }
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        "return hashlib.sha256(path.read_bytes()).hexdigest()",
-        "return hashlib.sha256((root / path).read_bytes()).hexdigest()",
-        "return hashlib.sha256(open(path, 'rb').read()).hexdigest()",
-        "data = path.read_bytes()\n    return hashlib.sha256(data).hexdigest()",
-        "with path.open('rb') as handle:\n        return hashlib.file_digest(handle, 'sha256').hexdigest()",
-        "value = hashlib.sha256(path.read_bytes()).hexdigest()\n    return f'sha256:{value}'",
-        "return {'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}",
-        "digest = hashlib.sha256()\n    digest.update(path.read_bytes())\n    return digest.hexdigest()",
-        "digest = hashlib.new('sha256')\n    with open(path, 'rb') as handle:\n"
-        "        for chunk in iter(lambda: handle.read(65536), b''):\n            digest.update(chunk)\n"
-        "    return digest.hexdigest()",
-        "digest = hashlib.sha256()\n    with path.open('rb') as handle:\n"
-        "        while chunk := handle.read(65536):\n            digest.update(chunk)\n    return digest.hexdigest()",
-    ],
-)
-def test_a_file_digest_is_found_by_what_it_does_and_not_by_its_name(body: str) -> None:
-    assert _own_file_digests(f"def _sha256(path):\n    {body}\n") == {"_sha256"}
+def _digest_in_pieces(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for piece in iter(lambda: handle.read(65536), b""):
+            digest.update(piece)
+    return digest.hexdigest()
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        "payload = json.loads(path.read_bytes())\n    return hashlib.sha256(canonical(payload)).hexdigest()",
-        "with path.open('rb') as handle:\n        payload = json.load(handle)\n"
-        "    return hashlib.sha256(json.dumps(payload).encode()).hexdigest()",
-        "data = path.read_bytes()\n    data = data.replace(b'\\r\\n', b'\\n')\n    return hashlib.sha256(data).hexdigest()",
-        "size = len(path.read_bytes())\n    return hashlib.sha256(memory).hexdigest(), size",
-        "digest = hashlib.sha256()\n    digest.update(path.name.encode())\n    digest.update(path.read_bytes())\n"
-        "    return digest.hexdigest()",
-        "return hashlib.sha256(memory).hexdigest()",
-    ],
-)
-def test_a_hash_of_something_made_from_a_file_is_not_a_copy_of_the_helper(body: str) -> None:
-    assert _own_file_digests(f"def digest(path, memory):\n    {body}\n") == set()
+def _other_algorithm(path: Path) -> str:
+    return hashlib.sha512(path.read_bytes()).hexdigest()
 
 
-def test_modules_do_not_define_their_own_file_digest() -> None:
-    owners = {
-        f"{path.relative_to(REPO_ROOT).as_posix()}: {name}"
-        for path in (REPO_ROOT / "ops" / "scripts").rglob("*.py")
-        for name in _own_file_digests(path.read_text(encoding="utf-8"))
-    }
+def _with_a_tag(path: Path) -> str:
+    return hashlib.sha256(b"report\0" + path.read_bytes()).hexdigest()
+
+
+def _with_a_tag_of_its_own(path: Path) -> str:
+    digest = hashlib.sha256(b"report\0")
+    digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def _of_the_parsed_json(path: Path) -> str:
+    return hashlib.sha256(json.dumps(json.loads(path.read_bytes()), sort_keys=True).encode()).hexdigest()
+
+
+def _of_text_with_one_kind_of_line_break(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def test_a_copy_of_the_file_hash_is_found_by_its_result(tmp_path: Path) -> None:
+    functions = {function.__name__ for function in _hashing_functions(sys.modules[__name__])}
+    copies = {name for name in functions if _is_a_copy_of_sha256_file(globals()[name], tmp_path)}
+
+    assert functions >= {"_other_algorithm", "_with_a_tag", "_with_a_tag_of_its_own", "_of_the_parsed_json"}
+    assert copies == {"_sha256", "_digest_in_pieces"}
+
+
+def test_modules_do_not_define_their_own_file_digest(tmp_path: Path) -> None:
+    owners = set()
+    for path in sorted((REPO_ROOT / "ops" / "scripts").rglob("*.py")):
+        if "hashlib" in path.read_text(encoding="utf-8"):
+            name = ".".join(path.relative_to(REPO_ROOT).with_suffix("").parts)
+            for function in _hashing_functions(importlib.import_module(name)):
+                if _is_a_copy_of_sha256_file(function, tmp_path):
+                    owners.add(f"{name}: {function.__name__}")
 
     assert owners == {
-        "ops/scripts/core/artifact_binding_runtime.py: sha256_file",
+        "ops.scripts.core.artifact_binding_runtime: sha256_file",
         # Raises the registry's own error, which names the raw file.
-        "ops/scripts/registry/raw_registry_runtime.py: file_sha256",
+        "ops.scripts.registry.raw_registry_runtime: file_sha256",
     }
 
 
