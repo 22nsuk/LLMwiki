@@ -18,7 +18,7 @@ from ops.scripts.core.generated_artifact_retention_clean import (
     build_report,
 )
 
-pytestmark = pytest.mark.report_contract
+pytestmark = [pytest.mark.report_contract, pytest.mark.report_contract_core]
 
 
 class GeneratedArtifactRetentionCleanTests(unittest.TestCase):

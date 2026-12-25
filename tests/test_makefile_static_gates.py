@@ -4,7 +4,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 import tomllib
 import unittest
 from pathlib import Path
@@ -35,6 +34,7 @@ from tests.makefile_static_helpers import (
     _collect_marker_paths,
     _makefile_assignment_value,
     _makefile_text,
+    _pytest_collect_marker_expression,
     _pytest_collect_nodeid_path_counts,
     _recipe_lines,
     _target_block,
@@ -900,28 +900,8 @@ class MakefileStaticGateTests(unittest.TestCase):
     def test_release_sealing_core_preserves_release_sealing_marker_compatibility(
         self,
     ) -> None:
-        env = os.environ.copy()
-        env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
-        completed = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                "--collect-only",
-                "-q",
-                "-p",
-                "no:cacheprovider",
-                "-m",
-                "release_sealing_core and not release_sealing",
-            ],
-            cwd=REPO_ROOT,
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
+        completed = _pytest_collect_marker_expression(
+            "release_sealing_core and not release_sealing"
         )
 
         self.assertEqual(

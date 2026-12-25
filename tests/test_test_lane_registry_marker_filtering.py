@@ -1,14 +1,20 @@
 from __future__ import annotations
 
+import os
+import re
 import unittest
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
+
+import pytest
 
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
 from ops.scripts.test.generate_test_mk_selectors import PACK_VARIABLES
 from ops.scripts.test.test_lane_registry_runtime import (
     compatibility_map,
+    derived_packs,
     excluded_markers_from_expr,
     load_registry,
     module_level_pytest_marks,
@@ -18,8 +24,31 @@ from ops.scripts.test.test_lane_registry_runtime import (
     pack_mark_expr,
     pack_selection_mode,
     pack_selectors,
+    persistent_lanes,
     pytest_marker_docs,
 )
+from tests.makefile_static_helpers import _pytest_collect_marker_expression
+
+CI_WORKFLOW = Path(".github/workflows/ci.yml")
+
+
+def _outside_pull_request_expr() -> str:
+    """Select what no pull-request check runs, read from the CI workflow."""
+    registry = load_registry(Path())
+    workflow = CI_WORKFLOW.read_text(encoding="utf-8")
+    exprs = []
+    for owner in (*persistent_lanes(registry), *derived_packs(registry)):
+        entrypoint = owner.get("ci_entrypoint")
+        if not entrypoint or not re.search(
+            rf"\bmake {re.escape(entrypoint)}(?![\w-])", workflow
+        ):
+            continue
+        if entrypoint == "ci-report-contract-tier":
+            # This tier runs the core pack on pull requests, not the full lane.
+            exprs.append(pack_mark_expr(registry, "report_contract_core"))
+        else:
+            exprs.append(owner["selection"]["pytest_mark_expr"])
+    return " and ".join(f"not ({expr})" for expr in exprs)
 
 
 class TestLaneRegistryMarkerFilteringTests(unittest.TestCase):
@@ -119,6 +148,40 @@ class TestLaneRegistryMarkerFilteringTests(unittest.TestCase):
             with self.subTest(pack_id=pack_id):
                 self.assertEqual(pack_selection_mode(registry, pack_id), "marker_expression")
                 self.assertEqual(pack_mark_expr(registry, pack_id), pack_id)
+
+    def test_every_test_runs_in_a_pull_request_check(self) -> None:
+        uncovered = _pytest_collect_marker_expression(_outside_pull_request_expr())
+
+        self.assertEqual(
+            uncovered.returncode,
+            pytest.ExitCode.NO_TESTS_COLLECTED,
+            "tests outside every pull-request check:\n"
+            f"{uncovered.stdout}\n{uncovered.stderr}",
+        )
+
+    def test_pull_request_check_inventory_reports_only_uncovered_tests(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            sample = Path(temp_dir) / "test_sample.py"
+            sample.write_text(
+                "import pytest\n\n"
+                "pytestmark = pytest.mark.report_contract\n\n"
+                "@pytest.mark.release_closeout_regression\n"
+                "def test_closeout(): pass\n\n"
+                "@pytest.mark.schema_static_smoke\n"
+                "def test_smoke(): pass\n\n"
+                "def test_uncovered(): pass\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"PYTEST_ADDOPTS": "-k test_closeout"}):
+                collected = _pytest_collect_marker_expression(
+                    _outside_pull_request_expr(), sample.as_posix()
+                )
+
+        self.assertEqual(collected.returncode, pytest.ExitCode.OK, collected.stderr)
+        self.assertEqual(
+            [line.rpartition("::")[2] for line in collected.stdout.splitlines() if "::" in line],
+            ["test_uncovered"],
+        )
 
     def test_generated_selector_projection_packs_are_marker_owned(self) -> None:
         registry = load_registry(Path())

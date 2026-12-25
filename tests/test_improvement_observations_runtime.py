@@ -24,7 +24,7 @@ from ops.scripts.mechanism.improvement_observations_runtime import (
 )
 from tests.minimal_vault_runtime import seed_minimal_vault
 
-pytestmark = pytest.mark.report_contract
+pytestmark = [pytest.mark.report_contract, pytest.mark.report_contract_core]
 
 
 def fixed_context() -> RuntimeContext:
