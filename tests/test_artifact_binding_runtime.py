@@ -50,10 +50,11 @@ def test_file_digest_states_what_an_unreadable_file_gives(tmp_path: Path) -> Non
 
 
 def _hashes_only_a_file(function: ast.FunctionDef) -> bool:
-    """Tell whether a function returns the hash of the bytes of a file and of nothing else.
+    """Tell whether a function hashes the bytes of a file, and nothing else, for its result.
 
-    A function that hashes what it made of a file, such as its JSON without some
-    keys, does work of its own.
+    ``sha256_file`` does that for it. A function that hashes what it made of a
+    file, such as its JSON without some keys, or data that is no file, does work
+    of its own.
     """
     nodes = list(ast.walk(function))
     parameters = {node.arg for node in nodes if isinstance(node, ast.arg)}
@@ -106,7 +107,16 @@ def _hashes_only_a_file(function: ast.FunctionDef) -> bool:
         and (node.func.attr == "update" or ast.unparse(node.func.value) == "hashlib")
         and not isinstance(node.args[0], ast.Constant)
     ]
-    returns_hash = any(isinstance(node, ast.Return) and ".hexdigest()" in ast.unparse(node) for node in nodes)
+
+    def holds_hash(node: ast.AST, hashes: set[str]) -> bool:
+        return any(
+            (isinstance(part, ast.Attribute) and part.attr == "hexdigest")
+            or (isinstance(part, ast.Name) and part.id in hashes)
+            for part in ast.walk(node)
+        )
+
+    hashes = {name for name, values in given.items() if any(holds_hash(value, set()) for value in values)}
+    returns_hash = any(isinstance(node, ast.Return) and holds_hash(node, hashes) for node in nodes)
     return returns_hash and bool(hashed) and all(is_file_content(value, bytes_of_file) for value in hashed)
 
 
@@ -126,6 +136,8 @@ def _own_file_digests(source: str) -> set[str]:
         "return hashlib.sha256(open(path, 'rb').read()).hexdigest()",
         "data = path.read_bytes()\n    return hashlib.sha256(data).hexdigest()",
         "with path.open('rb') as handle:\n        return hashlib.file_digest(handle, 'sha256').hexdigest()",
+        "value = hashlib.sha256(path.read_bytes()).hexdigest()\n    return f'sha256:{value}'",
+        "return {'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}",
         "digest = hashlib.sha256()\n    digest.update(path.read_bytes())\n    return digest.hexdigest()",
         "digest = hashlib.new('sha256')\n    with open(path, 'rb') as handle:\n"
         "        for chunk in iter(lambda: handle.read(65536), b''):\n            digest.update(chunk)\n"
