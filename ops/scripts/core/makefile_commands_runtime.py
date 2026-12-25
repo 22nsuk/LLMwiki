@@ -30,7 +30,9 @@ ASSIGNMENT_RE = re.compile(rf"(?:(?:export|override)\s+)*{_NAME}\s*{_OPERATOR}\s
 DEFINITION_RE = re.compile(rf"(?:override\s+)?define\s+{_NAME}\s*{_OPERATOR}?")
 CONDITION_RE = re.compile(r"(?P<side>else\s+)?if(?P<negated>n?)(?P<kind>eq|def)\b\s*(?P<test>.*)")
 EQUALITY_RE = re.compile(r"\((.*),(.*)\)|(['\"])(.*)\3\s*(['\"])(.*)\5")
-RULE_RE = re.compile(r"(?P<targets>(?:\$\([^()]*\)|[^:=#])+?)\s*(?P<colons>::?)(?!=)(?P<rest>.*)", re.DOTALL)
+RULE_RE = re.compile(
+    r"(?P<targets>(?:\$\([^()]*\)|(?!\$\()[^:=#])+)(?P<colons>::?)(?!=)(?P<rest>.*)", re.DOTALL
+)
 INCLUDE_RE = re.compile(r"(?P<optional>-|s)?include\s+(?P<paths>.+)")
 EXPORT_RE = re.compile(r"(?:un)?export\s+(?P<names>.+)")
 # Statements that change no command.
