@@ -343,8 +343,11 @@ indentation of the first field alone is ignored when the field holds the same
 without it. A line that holds nothing does not change how a header is read: a
 line that looks blank, even with a tab in it, and a comment. Only a comment
 behind a tab under a field is refused, because it may be meant as text of a `|`
-string. Nothing inside a value is changed: blank lines that a `|+` string keeps
-and Unicode line separators stay.
+string. Spacing means spaces and tabs, as in YAML: behind a no-break space
+`#tag: x` is a field. Nothing inside a value is changed: blank lines that a `|+`
+string keeps and Unicode line separators stay. Raw normalization writes back what
+it reads, so it takes only what PyYAML reads by itself: any other header stays as
+it is, and the file is reported as `unreadable_frontmatter`.
 
 An indented `---` never opens or closes a header. As the first line of a page,
 with one to three spaces in front, it is taken for a damaged header and the page

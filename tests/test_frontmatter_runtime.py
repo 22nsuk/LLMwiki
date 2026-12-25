@@ -72,8 +72,7 @@ class FrontmatterRuntimeTest(unittest.TestCase):
                 {"title": None, "source": "x"},
             ),
             "a tab on a blank line": ("---\n\t\ntitle: A\n\t\n---\n", {"title": "A"}),
-            # Only spacing outside the values is passed over. Raw normalization
-            # writes back what it reads here.
+            # Only spacing outside the values is passed over.
             "a tab above, kept blank lines below": (
                 "---\n\t\nnote: |+\n  text\n\n    \n---\n",
                 {"note": "text\n\n  \n"},
@@ -140,33 +139,46 @@ class FrontmatterRuntimeTest(unittest.TestCase):
                     with self.subTest(fields=fields, places=(one, other), inserted=(at_one, at_other)):
                         self.assertEqual(reading([line for part in parts for line in part]), expected)
 
-    def test_no_field_is_lost_whatever_ends_the_lines(self) -> None:
+    def test_a_header_is_read_with_all_its_fields_or_refused(self) -> None:
         # PyYAML ends a line, and so a comment, at each of these. A page has one line there.
         breaks = ["\n", "\u2028", "\u2029", "\x85"]
-        above = ["# note", "\t# note", "\u00a0# note: x", "\t", "\u00a0", ""]
-        first = ["title: A", "  title: A", "\ttitle: A", "\u00a0title: A"]
+        # To YAML only spaces and tabs are spacing. Behind anything else "#" is a part of a name.
+        above = ["# note", "\t# note: x", "\t", "\u00a0", "", "\u00a0#tag: keep", "\u3000# tag: keep", "\u00a0tag: keep"]
+        first = ["title: A", "  title: A", "\ttitle: A", "\u00a0title: A", " \u00a0title: A", "  tags: [x]"]
         second = ["source: x", "  source: x"]
-        read_as_it_stands = repaired = 0
-        for odd, one, title, other, source in product(above, breaks, first, breaks, second):
-            header = f"{odd}{one}{title}{other}{source}"
-            for for_rewrite in (False, True):
-                with self.subTest(header=header, for_rewrite=for_rewrite):
-                    try:
-                        expected = parse_simple_yaml(f"{header}\n", for_rewrite=for_rewrite)
-                    except ValueError:
-                        try:
-                            read = parse_frontmatter_fields(header.split("\n"), for_rewrite=for_rewrite)
-                        except ValueError:
-                            continue
-                        repaired += 1
-                        # To PyYAML a no-break space in front of a name is a part of it.
-                        named = {name.strip(): value for name, value in read.items()}
-                        self.assertEqual((named["title"], named["source"]), ("A", "x"))
-                    else:
-                        read_as_it_stands += 1
-                        read = parse_frontmatter_fields(header.split("\n"), for_rewrite=for_rewrite)
-                        self.assertEqual(read, expected)
-        self.assertTrue(read_as_it_stands and repaired)
+
+        def reading(text: str, *, for_rewrite: bool = False) -> object:
+            try:
+                return parse_simple_yaml(text, for_rewrite=for_rewrite)
+            except ValueError:
+                return "refused"
+
+        def fields_of(*parts: str) -> dict[str, object]:
+            """Read each part by itself, so that no part can hide another."""
+            shown = [part.strip(" \t") for part in parts if part.strip()]
+            return {name: value for part in shown for name, value in parse_simple_yaml(part).items()}
+
+        wrong = []
+        repaired = 0
+        for odd, one, field, other, last in product(above, breaks, first, breaks, second):
+            header = f"{odd}{one}{field}{other}{last}"
+            by_itself = reading(f"{header}\n")
+            try:
+                read: object = parse_frontmatter_fields(header.split("\n"))
+            except ValueError:
+                read = "refused"
+            repaired += by_itself == "refused" and read != "refused"
+            if read != (by_itself if by_itself != "refused" or read == "refused" else fields_of(odd, field, last)):
+                wrong.append((header, read))
+            # What is read for a rewrite is written back, so nothing is repaired there.
+            try:
+                read = parse_frontmatter_fields(header.split("\n"), for_rewrite=True)
+            except ValueError:
+                read = "refused"
+            if read != reading(f"{header}\n", for_rewrite=True):
+                wrong.append((header, "for a rewrite", read))
+        self.assertEqual(wrong, [])
+        self.assertGreater(repaired, 100)
 
     def test_a_header_that_cannot_be_read_is_refused_and_never_taken_for_none(self) -> None:
         block = "---\ntitle: A\n---\n"

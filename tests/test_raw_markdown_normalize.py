@@ -942,6 +942,30 @@ bad � text
                     {"title": "Recorded Title", "source": "https://example.com/recorded", "published": "2024-05-01"},
                 )
 
+    def test_a_header_that_is_only_read_with_other_spacing_is_not_rewritten(self) -> None:
+        # Readers pass over such spacing. A rewrite would replace the header by
+        # what was read, so there the file stays as it is and goes to review.
+        rest = "source: https://example.com/recorded\n---\n\n# Recorded\n\nBody text.\n"
+        cases = {
+            "an indented field under a name with a number sign": "\u00a0#tag: keep\n  title: A\n",
+            "an indented field under a comment": "# note\n  title: A\n",
+            "an indented field": "  title: A\n",
+            "a tab on a blank line": "\t\ntitle: A\n",
+            "a separator in a comment": "\t# note\u2028title: A\n",
+        }
+        for name, fields in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temp_dir:
+                vault = Path(temp_dir)
+                path = vault / "sample.md"
+                text = f"---\n{fields}{rest}"
+                path.write_text(text, encoding="utf-8")
+
+                result = apply_raw_markdown_normalization(vault, path)
+
+                self.assertFalse(result.changed)
+                self.assertEqual(result.manual_review_reasons[0], "unreadable_frontmatter")
+                self.assertEqual(path.read_text(encoding="utf-8"), text)
+
     def test_frontmatter_is_still_added_when_the_file_does_not_open_with_a_delimiter(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir)

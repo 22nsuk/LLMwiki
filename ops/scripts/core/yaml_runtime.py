@@ -249,7 +249,7 @@ def frontmatter_closing_line(lines: list[str]) -> int | None:
 _YAML_LINE_RE = re.compile(r"[^\r\n\x85\u2028\u2029]*(?:\r\n|[\r\n\x85\u2028\u2029])")
 
 
-def _parse_fields(fields: list[str], *, for_rewrite: bool = False) -> dict[str, Any]:
+def _parse_fields(fields: list[str]) -> dict[str, Any]:
     """Read fields, whatever the lines that look blank between and under them hold.
 
     PyYAML refuses such a line when it holds, say, a tab. Where it stops at one
@@ -259,7 +259,7 @@ def _parse_fields(fields: list[str], *, for_rewrite: bool = False) -> dict[str, 
     fields = list(fields)
     while True:
         try:
-            return parse_simple_yaml("".join(fields), for_rewrite=for_rewrite)
+            return parse_simple_yaml("".join(fields))
         except ValueError as exc:
             stops = (getattr(exc.__cause__, name, None) for name in ("problem_mark", "context_mark"))
             stopped_at = {mark.line for mark in stops if mark}
@@ -277,7 +277,7 @@ def _holds_the_same_at_the_margin(fields: list[str]) -> bool:
     the two stand side by side, and with "title:" at the margin one is a part of
     the other.
     """
-    field = fields[0].lstrip()
+    field = fields[0].lstrip(" \t")
     indentation = fields[0].removesuffix(field).expandtabs()
     at_margin = [index for index, line in enumerate(fields) if index and line[:1].strip() and line[0] != "#"]
     for below in (*at_margin, len(fields)):
@@ -296,27 +296,30 @@ def parse_frontmatter_fields(lines: list[str], *, for_rewrite: bool = False) -> 
     What PyYAML reads is taken as it is. It refuses some headers for spacing that
     no value holds: in a line that looks blank, in front of a comment above the
     first field, and in front of the first field alone. Only then that spacing is
-    taken off, and never anything that shows: the result may be written back.
+    taken off, and never anything that shows.
+
+    A rewrite puts what is read here in the place of the header, so it takes only
+    what PyYAML reads by itself. A header that it refuses stays as it is.
     """
-    header = _YAML_LINE_RE.findall("".join(f"{line}\n" for line in lines))
+    text = "".join(f"{line}\n" for line in lines)
     try:
-        return _parse_fields(header, for_rewrite=for_rewrite)
-    except YamlKeyCollision:
-        raise
+        return parse_simple_yaml(text, for_rewrite=for_rewrite)
     except ValueError as exc:
+        if for_rewrite:
+            raise
         refusal = exc
-    unindented = [line.lstrip() for line in header]
-    first = next((index for index, line in enumerate(unindented) if line and line[0] != "#"), len(header))
-    above = [line for line in unindented[:first] if line]
+    header = _YAML_LINE_RE.findall(text)
+    # To YAML only spaces and tabs are spacing. Behind a no-break space "#tag: x" is a field.
+    unindented = [line.lstrip(" \t") for line in header]
+    first = next((index for index, line in enumerate(unindented) if line.strip() and line[0] != "#"), len(header))
+    above = [line for line in unindented[:first] if line.strip()]
     fields = header[first:]
     readings = [[*above, *fields]]
     if fields and fields[0] != unindented[first] and _holds_the_same_at_the_margin(fields):
         readings.append([*above, unindented[first], *fields[1:]])
     for reading in readings:
         try:
-            return _parse_fields(reading, for_rewrite=for_rewrite)
-        except YamlKeyCollision:
-            raise
+            return _parse_fields(reading)
         except ValueError:
             continue
     raise refusal
