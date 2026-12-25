@@ -118,7 +118,9 @@ def _values_read_otherwise(
 def test_every_kind_of_line_is_read_as_make_reads_it(tmp_path: Path) -> None:
     (tmp_path / "mk").mkdir()
     (tmp_path / "mk" / "more.mk").write_text("more:\n\techo more\n", encoding="utf-8")
-    (tmp_path / "Makefile").write_text(EVERY_KIND_OF_LINE, encoding="utf-8")
+    # Python's splitlines() ends a line at each of these characters. Make does not.
+    separated = "separated:\n# note\u2028other: x\n\techo a\x0bb\x0cc\x85d\u2028e\n"
+    (tmp_path / "Makefile").write_text(EVERY_KIND_OF_LINE + separated, encoding="utf-8")
 
     recipes, values = _what_make_reads(tmp_path)
     recipes_here, values_here = _what_is_read_here(tmp_path)

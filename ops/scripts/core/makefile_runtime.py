@@ -115,7 +115,7 @@ def makefile_source_paths(vault: Path, root: str = "Makefile") -> list[str]:
             raise FileNotFoundError(f"missing required Make include: {normalized}")
         seen.add(normalized)
         ordered.append(normalized)
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in path.read_text(encoding="utf-8").split("\n"):
             _record_makefile_assignment(assignments, line)
             for include_token in _include_tokens(line, assignments):
                 matched_paths = sorted(resolved_vault.glob(include_token.path))
@@ -147,7 +147,8 @@ def _logical_lines(vault: Path) -> Iterator[str]:
     if not (vault / "Makefile").is_file():
         return
     for path in makefile_source_paths(vault):
-        lines = iter((vault / path).read_text(encoding="utf-8").splitlines())
+        # Only a line feed ends a line for Make. splitlines() ends one at more characters.
+        lines = iter((vault / path).read_text(encoding="utf-8").split("\n"))
         for line in lines:
             while (
                 CONTINUED_RE.search(line)
