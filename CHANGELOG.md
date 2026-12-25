@@ -32,8 +32,9 @@
   the source-quality report now name a page whose header cannot be read. Raw
   Markdown normalization accepts spaces after a `---` delimiter, as lint does,
   instead of reporting `unreadable_frontmatter`. An indented `---` no longer
-  opens or closes a header anywhere. One page with invalid YAML in its header no
-  longer stops lint and evaluation of the whole vault; lint reports it as
+  opens or closes a header anywhere; a page whose first line is a `---` after one
+  to three spaces is refused. One page with invalid YAML in its header no longer
+  stops lint and evaluation of the whole vault; lint reports it as
   `invalid_frontmatter`.
 - Raw intake promotion rejects page stems that contain path separators, and
   `render` refuses to replace an existing wiki page unless a refresh declares it

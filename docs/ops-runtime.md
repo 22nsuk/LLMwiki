@@ -336,9 +336,17 @@ as `ambiguous_date`.
 Every command reads a page's header by one rule, kept in
 `ops/scripts/core/yaml_runtime.py`: a delimiter is a line with `---` at its
 start and nothing but spaces after it, and the header ends at the first such
-line below the opening one. An indented `---` is text of the header or the
-body. No command falls back to lines that look like metadata when a header
-cannot be read. The route proposal and absorption closeout add a failing
+line below the opening one. The fields between them may share an indentation,
+and an indentation of the first field alone is ignored.
+
+An indented `---` never opens or closes a header. As the first line of a page,
+with one to three spaces in front, it is taken for a damaged header and the page
+is refused; with four or more spaces or a tab it is a code block and the page has
+no header. Below an opening delimiter it is text of the header, which then ends
+at a later delimiter or is refused because none follows.
+
+No command falls back to lines that look like metadata when a header cannot be
+read. The route proposal and absorption closeout add a failing
 `raw_frontmatter_readable` or `source_page_frontmatter_readable` check to the
 row, and absorption reports `unreadable_frontmatter` for the source or target
 page. The source-quality report adds `raw_frontmatter_unreadable` to `issues`,

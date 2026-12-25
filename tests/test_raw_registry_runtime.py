@@ -15,6 +15,7 @@ from ops.scripts.core.registry_exceptions_runtime import (
     RawRegistryInvalidEntryHeadingError,
     RawRegistryLegacyCompactEntryError,
     RawRegistryRepeatedFieldError,
+    RawRegistryYamlParseError,
 )
 from ops.scripts.registry.raw_registry_runtime import (
     build_raw_registry_export,
@@ -82,6 +83,17 @@ class RawRegistryRuntimeTest(unittest.TestCase):
                 self.assertEqual(detail["fields"], fields)
                 for field in fields:
                     self.assertIn(field, str(ctx.exception))
+
+    def test_entry_with_invalid_yaml_is_reported_by_its_id(self) -> None:
+        for value in ("!!bool maybe", "!!int", "[a, b"):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as temp_dir:
+                page = Path(temp_dir) / "registry.md"
+                page.write_text(f"# registry\n\n#### R-200\n- note:\n  part: {value}\n", encoding="utf-8")
+
+                with self.assertRaises(RawRegistryYamlParseError) as ctx:
+                    parse_raw_registry_page(page)
+
+                self.assertEqual(ctx.exception.registry_id, "R-200")
 
     def test_a_field_name_that_only_shows_up_again_is_not_a_repeated_field(self) -> None:
         entry = "#### R-200\n- storage_path: `raw/old.pdf`\n- title: *Old*\n"
@@ -193,8 +205,8 @@ class RawRegistryRuntimeTest(unittest.TestCase):
             self.assertEqual(ctx.exception.line, "#### R-200: Synthetic title")
 
     def test_frontmatter_with_an_indented_first_key_is_left_out_of_the_heading_check(self) -> None:
-        # The frontmatter parser strips the block before reading it, so this
-        # header is a mapping. A separate boundary check read it unstripped,
+        # The frontmatter parser ignores an indentation of the first field alone,
+        # so this header is a mapping. A separate boundary check read it unstripped,
         # found no mapping, and reported the comment as a damaged heading.
         frontmatter = (
             "---\n"
@@ -244,7 +256,14 @@ class RawRegistryRuntimeTest(unittest.TestCase):
 
         self.assertEqual(
             readable_headers,
-            ["plain", "first key indented", "blank lines before the close", "comment only", "empty"],
+            [
+                "plain",
+                "first key indented",
+                "blank lines before the close",
+                "comment only",
+                "empty",
+                "every key indented",
+            ],
         )
 
     def test_leading_block_that_is_not_readable_frontmatter_is_still_checked(self) -> None:

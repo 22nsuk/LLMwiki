@@ -135,8 +135,20 @@ def dump_simple_yaml(data: dict[str, Any]) -> str:
     return yaml.dump(data, Dumper=WikiDumper, allow_unicode=True, sort_keys=False)
 
 
+# What PyYAML raises for text it cannot read, next to a plain ValueError. Its
+# constructors do not check a value against an explicit tag, so "!!bool maybe"
+# ends in a KeyError, "!!int" without a value in an IndexError and a
+# "!!timestamp" that is none in an AttributeError. Nesting is read recursively.
+_UNREADABLE_YAML = (yaml.YAMLError, ArithmeticError, AttributeError, LookupError, RecursionError, TypeError)
+
+
 def parse_simple_yaml(text: str, *, for_rewrite: bool = False) -> dict[str, Any]:
-    data = yaml.load(text, Loader=_RoundTripLoader if for_rewrite else WikiLoader)
+    """Read a YAML mapping. Raises ValueError for any text that does not hold one."""
+    try:
+        data = yaml.load(text, Loader=_RoundTripLoader if for_rewrite else WikiLoader)
+    except _UNREADABLE_YAML as exc:
+        reason = " ".join(str(exc).split())
+        raise ValueError(f"not valid YAML: {type(exc).__name__}: {reason}") from exc
     if data is None:
         return {}
     if not isinstance(data, dict):
@@ -212,6 +224,28 @@ def frontmatter_closing_line(lines: list[str]) -> int | None:
     raise ValueError("unterminated frontmatter block")
 
 
+def parse_frontmatter_fields(lines: list[str], *, for_rewrite: bool = False) -> dict[str, Any]:
+    """Read the lines between the delimiters of a frontmatter block.
+
+    The lines are read as they stand, so fields that share an indentation and a
+    block string at the end keep their meaning. PyYAML refuses two harmless
+    forms: a tab on a blank line at either end, and an indentation of the first
+    field alone. Those are read without the spacing around the block.
+    """
+    text = "".join(f"{line}\n" for line in lines)
+    try:
+        return parse_simple_yaml(text, for_rewrite=for_rewrite)
+    except YamlKeyCollision:
+        raise
+    except ValueError as exc:
+        try:
+            return parse_simple_yaml(text.strip() + "\n", for_rewrite=for_rewrite)
+        except YamlKeyCollision:
+            raise
+        except ValueError:
+            raise exc from exc.__cause__
+
+
 def read_frontmatter_block(lines: list[str]) -> tuple[dict[str, Any], int] | None:
     """Read the frontmatter mapping that opens ``lines``.
 
@@ -223,12 +257,4 @@ def read_frontmatter_block(lines: list[str]) -> tuple[dict[str, Any], int] | Non
     closing = frontmatter_closing_line(lines)
     if closing is None:
         return None
-    payload = "\n".join(lines[1:closing]).strip()
-    if not payload:
-        return {}, closing + 1
-    try:
-        return parse_simple_yaml(payload), closing + 1
-    except yaml.YAMLError as exc:
-        # YAMLError is not a ValueError. A reader that expects the errors named
-        # above would let one damaged page stop its run over every page.
-        raise ValueError(f"frontmatter is not valid YAML: {' '.join(str(exc).split())}") from exc
+    return parse_frontmatter_fields(lines[1:closing]), closing + 1

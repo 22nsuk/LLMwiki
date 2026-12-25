@@ -38,7 +38,7 @@ def read_page_frontmatter(text: str) -> tuple[dict[str, Any], str]:
         return block[0], "".join(text.splitlines(keepends=True)[block[1] :])
     if opens_like_frontmatter(text):
         raise UnreadableFrontmatterError(
-            "blank lines or unseen characters stand at the opening frontmatter delimiter"
+            "blank lines, spaces or unseen characters stand at the opening frontmatter delimiter"
         )
     return {}, text
 

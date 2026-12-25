@@ -47,6 +47,13 @@ class FrontmatterRuntimeTest(unittest.TestCase):
                 "---\nsummary: |\n  before\n  ---\n  after\ntitle: A\n---\n",
                 {"summary": "before\n---\nafter\n", "title": "A"},
             ),
+            "fields that share an indentation": (
+                "---\n  title: A\n  tags: [x, y]\n---\n",
+                {"title": "A", "tags": ["x", "y"]},
+            ),
+            "an indented first field": ("---\n  title: A\ntags: [x]\n---\n", {"title": "A", "tags": ["x"]}),
+            "a tab on a blank line": ("---\n\t\ntitle: A\n\t\n---\n", {"title": "A"}),
+            "block string at the end": ("---\nsummary: |\n  text\n---\n", {"summary": "text\n"}),
             "no block": ("", {}),
             "indented code block": ("    ---\n    title: shown as code\n    ---\n", {}),
         }
@@ -69,6 +76,11 @@ class FrontmatterRuntimeTest(unittest.TestCase):
             "indented closing delimiter": "---\ntitle: A\n  ---\n",
             "invalid YAML": "---\ntitle: A: b\n---\n",
             "a list, not a mapping": "---\n- item\n---\n",
+            # PyYAML answers these with errors of its own kinds, not YAMLError.
+            "a value that is no boolean": "---\ntitle: !!bool maybe\n---\n",
+            "a number without digits": "---\ntitle: !!int\n---\n",
+            "a value that is no timestamp": "---\ntitle: !!timestamp soon\n---\n",
+            "nesting without end": "---\ntitle: " + "[" * 3000 + "\n---\n",
         }
         for name, header in cases.items():
             with self.subTest(case=name):
@@ -77,18 +89,21 @@ class FrontmatterRuntimeTest(unittest.TestCase):
                     read_page_frontmatter(text)
                 self.assertFalse(split_frontmatter(text)[0])
 
-    def test_one_page_with_invalid_yaml_does_not_stop_the_lint_of_the_others(self) -> None:
+    def test_pages_with_invalid_yaml_do_not_stop_the_lint_of_the_others(self) -> None:
+        damaged = {"concept--colon.md": "Recorded: Title", "concept--tag.md": "!!bool maybe"}
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir)
             seed_minimal_vault(vault)
-            (vault / "wiki" / "concept--damaged.md").write_text(
-                "---\ntitle: Recorded: Title\n---\n\n# concept--damaged\n", encoding="utf-8"
-            )
+            for name, value in damaged.items():
+                (vault / "wiki" / name).write_text(
+                    f"---\ntitle: {value}\n---\n\n# {name}\n", encoding="utf-8"
+                )
 
             issues = [issue for issue in lint(vault)["errors"] if issue["type"] == "invalid_frontmatter"]
 
-            self.assertEqual([Path(issue["page"]).name for issue in issues], ["concept--damaged.md"])
-            self.assertIn("not valid YAML", issues[0]["detail"])
+            self.assertEqual({Path(issue["page"]).name for issue in issues}, set(damaged))
+            for issue in issues:
+                self.assertIn("not valid YAML", issue["detail"])
 
     def test_only_the_shared_module_matches_a_frontmatter_delimiter(self) -> None:
         # Four modules once found the block with a pattern of their own and

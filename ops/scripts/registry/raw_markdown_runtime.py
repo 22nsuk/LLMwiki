@@ -18,7 +18,7 @@ from ops.scripts.core.yaml_runtime import (
     dump_simple_yaml,
     frontmatter_closing_line,
     opens_like_frontmatter,
-    parse_simple_yaml,
+    parse_frontmatter_fields,
 )
 from ops.scripts.registry.raw_capture_review_runtime import (
     capture_review_reasons,
@@ -355,9 +355,8 @@ def _normalized_newlines(text: str) -> str:
 def split_frontmatter(text: str, *, preserve_invalid_header: bool = True, for_rewrite: bool = False) -> tuple[bool, dict[str, Any], str]:
     """Split a page into its metadata and the exact text under the header.
 
-    The shared rule decides where the block ends. The block itself is parsed
-    here, unstripped, because a rewrite must keep its values and report key
-    collisions.
+    The shared rule decides where the block ends and what it says. A rewrite
+    must keep every value, so it also reports key collisions.
     """
     normalized = _normalized_newlines(text)
     lines = normalized.split("\n")
@@ -368,10 +367,9 @@ def split_frontmatter(text: str, *, preserve_invalid_header: bool = True, for_re
     if closing is None:
         return False, {}, normalized
 
-    frontmatter_text = "".join(f"{line}\n" for line in lines[1:closing])
     body = "\n".join(lines[closing + 1:])
     try:
-        frontmatter = parse_simple_yaml(frontmatter_text, for_rewrite=for_rewrite)
+        frontmatter = parse_frontmatter_fields(lines[1:closing], for_rewrite=for_rewrite)
     except YamlKeyCollision:
         raise
     except Exception:  # broad-exception: tolerant_parse_boundary
