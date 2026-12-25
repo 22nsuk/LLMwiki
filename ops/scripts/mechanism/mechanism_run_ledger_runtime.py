@@ -8,7 +8,6 @@ from ops.scripts.core.experiment_telemetry_runtime import (
     load_run_ledger as telemetry_load_run_ledger,
     run_rel as telemetry_run_rel,
     write_command_logs as telemetry_write_command_logs,
-    write_run_ledger as telemetry_write_run_ledger,
     write_run_telemetry,
     write_timeout_failure_artifact as telemetry_write_timeout_failure_artifact,
 )
@@ -24,10 +23,6 @@ def run_rel(run_id: str, filename: str) -> str:
 
 def load_run_ledger(vault: Path, run_id: str) -> dict[str, Any]:
     return telemetry_load_run_ledger(vault, run_id)
-
-
-def write_run_ledger(vault: Path, run_id: str, ledger: dict[str, Any]) -> None:
-    telemetry_write_run_ledger(vault, run_id, ledger)
 
 
 def append_ledger_event(

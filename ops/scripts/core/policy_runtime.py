@@ -140,10 +140,6 @@ def report_path(vault: Path, path: Path) -> str:
     return stable_report_path(vault, path)
 
 
-def subagent_ladder_rungs(policy: dict) -> tuple[int, ...]:
-    return tuple(entry["rung"] for entry in policy["subagent_routing_policy"]["ladder"])
-
-
 def subagent_ladder_model_effort(policy: dict, rung: int) -> tuple[str, str]:
     for entry in policy["subagent_routing_policy"]["ladder"]:
         if entry["rung"] == rung:

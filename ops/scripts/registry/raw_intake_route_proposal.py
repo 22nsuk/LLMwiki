@@ -33,7 +33,6 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         IntakeFile,
         IntakeMatrixError,
         intake_content_inputs,
-        load_intake_matrix,
         load_intake_matrix_snapshot,
         read_intake_inputs,
     )
@@ -58,13 +57,11 @@ else:
         IntakeFile,
         IntakeMatrixError,
         intake_content_inputs,
-        load_intake_matrix,
         load_intake_matrix_snapshot,
         read_intake_inputs,
     )
 
 
-load_matrix = load_intake_matrix
 
 DEFAULT_MATRIX = (
     "runs/run-20260422-raw-intake-registration-and-promotion/"

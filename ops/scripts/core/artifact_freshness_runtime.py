@@ -13,7 +13,6 @@ from typing import Any, TextIO
 
 from .artifact_envelope_runtime import (
     CanonicalReportEnvelopeRequest,
-    artifact_input_fingerprints,
     build_canonical_report_envelope,
     local_corpus_policy_is_current,
     resolve_artifact_path as _resolve_artifact_path,
@@ -57,10 +56,6 @@ from .artifact_freshness_payload_runtime import (
     normalized_artifact_payload as _normalized_artifact_payload,
 )
 from .artifact_freshness_schema_runtime import (
-    NONCANONICAL_ARCHIVED_RUN_AUXILIARY_FILENAMES,
-    NONCANONICAL_JSON_ARCHIVE_PATHS,
-    RAW_INTAKE_RUN_ARTIFACT_PREFIX,
-    SCHEMALESS_HISTORICAL_BOOTSTRAP_REPORTS,
     is_noncanonical_json_archive_path as _is_noncanonical_json_archive_path,
     safe_to_backfill as _safe_to_backfill,
     schema_contract as _schema_contract,
@@ -128,12 +123,6 @@ OWNER_VERIFIED_NON_GRAPH_FRESHNESS_EXCLUSION_PATHS = {
     "ops/reports/release-workflow-order-guard.json",
     "ops/reports/workflow-dependency-planner.json",
 }
-_SCHEMA_COMPAT_EXPORTS = (
-    NONCANONICAL_ARCHIVED_RUN_AUXILIARY_FILENAMES,
-    NONCANONICAL_JSON_ARCHIVE_PATHS,
-    RAW_INTAKE_RUN_ARTIFACT_PREFIX,
-    SCHEMALESS_HISTORICAL_BOOTSTRAP_REPORTS,
-)
 
 
 def _sha256_file(path: Path) -> str:
@@ -300,17 +289,6 @@ class ArtifactFreshnessContext:
         if self.source_revision_cache is None:
             self.source_revision_cache = resolve_source_revision(self.vault).revision
         return self.source_revision_cache
-
-
-def _input_fingerprints(vault: Path, policy_path: Path) -> dict[str, str]:
-    return artifact_input_fingerprints(
-        vault,
-        resolved_policy_path=policy_path,
-        schema_path=ARTIFACT_FRESHNESS_REPORT_SCHEMA_PATH,
-        text_inputs={
-            "root_ephemeral_patterns": "\n".join(ROOT_EPHEMERAL_PATTERNS),
-        },
-    )
 
 
 def _glob_files(vault: Path, pattern: str) -> list[Path]:

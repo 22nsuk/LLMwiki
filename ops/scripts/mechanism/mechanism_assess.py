@@ -624,18 +624,6 @@ def change_surface_evidence(
     }
 
 
-def change_surface_score(
-    target_count: int,
-    structural_metrics: dict,
-    target_profiles: list[dict] | None = None,
-) -> int:
-    return change_surface_evidence(
-        target_count,
-        structural_metrics,
-        target_profiles or [],
-    )["selected_score"]
-
-
 def dependency_impact_score(target_paths: list[str]) -> int:
     sensitive: set[str] = set()
     if any(path.startswith("ops/scripts/") for path in target_paths):
@@ -737,24 +725,6 @@ def verification_cost_evidence(
         "reasons": reasons,
         "selected_score": min(score, 5),
     }
-
-
-def verification_cost_score(
-    target_count: int,
-    test_file_count: int,
-    risk_flags: list[str],
-    target_paths: list[str],
-    test_case_count: int = 0,
-    test_guardrail_count: int = 0,
-) -> int:
-    return verification_cost_evidence(
-        target_count,
-        test_file_count,
-        test_case_count,
-        risk_flags,
-        target_paths,
-        test_guardrail_count,
-    )["selected_score"]
 
 
 def artifact_heterogeneity_score(target_paths: list[str]) -> int:

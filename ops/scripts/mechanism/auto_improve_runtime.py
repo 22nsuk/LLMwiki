@@ -54,7 +54,6 @@ from .auto_improve_execute_runtime import (
 from .auto_improve_execution_runtime import mutation_command
 from .auto_improve_iteration_persistence_runtime import (
     PersistIterationDependencies,
-    PersistIterationPhaseResult,
     persist_iteration_phase,
     write_iteration_telemetry,
 )
@@ -90,7 +89,6 @@ from .auto_improve_maintenance_decision_runtime import (
 )
 from .auto_improve_outcome_runtime import (
     apply_execution_outcome,
-    detect_executor_failure,
     evaluate_experiment_error,
     evaluate_experiment_result,
     evaluate_mutation_error,
@@ -101,7 +99,6 @@ from .auto_improve_promotion_stop_runtime import (
     promotion_maintenance_stop_decision as _promotion_maintenance_stop_decision,
 )
 from .auto_improve_queue_runtime import (
-    build_proposal_queue,
     select_next_proposal,
 )
 from .auto_improve_readiness_runtime import (
@@ -153,10 +150,8 @@ MAINTENANCE_ACTION_PLAN_ENVELOPE_FIELDS = frozenset(
 )
 
 
-_build_proposal_queue = build_proposal_queue
 _select_next_proposal = select_next_proposal
 _role_report_path = role_report_path
-_detect_executor_failure = detect_executor_failure
 _mutation_command = mutation_command
 _write_iteration_telemetry = write_iteration_telemetry
 _load_session_report = _session_report_runtime._load_session_report
@@ -167,22 +162,7 @@ refresh_auto_improve_session_report = (
 _coerce_auto_improve_session_request = (
     _session_start_runtime._coerce_auto_improve_session_request
 )
-_resolve_budget_value = _session_start_runtime._resolve_budget_value
-_apply_resume_budget_overrides = _session_start_runtime._apply_resume_budget_overrides
-_canonical_json_digest = _session_start_runtime._canonical_json_digest
-_positive_contract_int = _session_start_runtime._positive_contract_int
-_goal_contract_snapshot = _session_start_runtime._goal_contract_snapshot
-_load_goal_contract_snapshot = _session_start_runtime._load_goal_contract_snapshot
-_validate_goal_contract_budget = _session_start_runtime._validate_goal_contract_budget
-_session_goal_contract_path = _session_start_runtime._session_goal_contract_path
-_session_allows_maintenance_action_budget_increment = (
-    _session_start_runtime._session_allows_maintenance_action_budget_increment
-)
-_compatible_goal_contract_refresh = _session_start_runtime._compatible_goal_contract_refresh
 _attach_goal_contract_snapshot = _session_start_runtime._attach_goal_contract_snapshot
-_new_session_id = _session_start_runtime._new_session_id
-_validate_auto_improve_request = _session_start_runtime._validate_auto_improve_request
-_validate_resume_executor = _session_start_runtime._validate_resume_executor
 _new_auto_improve_session = _session_start_runtime._new_auto_improve_session
 _start_auto_improve_session = _session_start_runtime._start_auto_improve_session
 _learning_uncertain_contract_authorization = (
@@ -441,37 +421,6 @@ def _route_scaffold_phase(
 
 def _execute_evaluate_phase(request: ExecuteEvaluateRequest) -> ExecuteEvaluatePhaseResult:
     return execute_evaluate_phase(request)
-
-
-def _persist_iteration_phase(
-    vault: Path,
-    session: dict,
-    *,
-    session_id: str,
-    iteration: int,
-    proposal: dict,
-    route_scaffold: RouteScaffoldPhaseResult,
-    execution: ExecuteEvaluatePhaseResult,
-    quarantined: set[str],
-    context: RuntimeContext,
-) -> PersistIterationPhaseResult:
-    return persist_iteration_phase(
-        vault,
-        session,
-        session_id=session_id,
-        iteration=iteration,
-        proposal=proposal,
-        route_scaffold=route_scaffold,
-        execution=execution,
-        quarantined=quarantined,
-        context=context,
-        dependencies=PersistIterationDependencies(
-            apply_execution_outcome=apply_execution_outcome,
-            write_iteration_telemetry=_write_iteration_telemetry,
-            write_run_artifact_fingerprint=write_run_artifact_fingerprint,
-            write_session_report=_write_session_report,
-        ),
-    )
 
 
 def _run_auto_improve_iteration(

@@ -47,10 +47,6 @@ def implemented_artifact_report(vault: Path, rel_path: str, artifact_kind: str) 
     return payload.get("artifact_kind") == artifact_kind and bool(payload.get("producer"))
 
 
-def canonical_json_digest(payload: dict[str, Any]) -> str:
-    return semantic_goal_contract_digest(payload)
-
-
 def current_contract_digest(vault: Path) -> str:
     contract = load_json_object(vault / "ops/reports/codex-goal-contract.json")
     return semantic_goal_contract_digest(contract) if contract else ""
@@ -141,7 +137,7 @@ def release_authority_service_complete(vault: Path) -> bool:
         vault / "ops/scripts/mechanism/auto_improve_readiness_release_authority_runtime.py"
     )
     lifecycle_text = read_text_or_empty(
-        vault / "ops/scripts/release/external_report_lifecycle_runtime.py"
+        vault / "ops/scripts/release/external_report_release_verification_runtime.py"
     )
     inventory_text = read_text_or_empty(vault / "ops/scripts/release/release_authority_inventory.py")
     facade_uses_service = (

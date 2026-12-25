@@ -30,21 +30,6 @@ class RuleMetadata:
     summary_template: str
 
 
-def single_check_rule(
-    rule_id: str,
-    build_check: Callable[[], dict],
-    *,
-    reduce_decision: Callable[[list[dict]], RuleDecision] | None = None,
-    metadata: RuleMetadata | None = None,
-) -> RuleSpec:
-    return RuleSpec(
-        rule_id=rule_id,
-        build_checks=lambda: [build_check()],
-        reduce_decision=reduce_decision,
-        metadata=metadata,
-    )
-
-
 def status_rule_reducer(
     *,
     fail: RuleDecision = None,
@@ -236,17 +221,3 @@ def collapse_rule_decision_contract(
     )
 
 
-def collapse_rule_decisions(
-    triggered_decisions: list[dict],
-    *,
-    default: str = "PROMOTE",
-) -> str:
-    contract = collapse_rule_decision_contract(
-        triggered_decisions,
-        subject_id="compat",
-        subject_kind="unknown",
-        policy_version=0,
-        source_pass="compat",
-        default=default,
-    )
-    return str(contract["decision"])

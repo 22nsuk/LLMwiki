@@ -36,6 +36,11 @@
   `--overwrite-existing` still writes there, by replacing.
 - Raw registry parsing rejects an entry that gives a field more than once,
   instead of keeping the last value and dropping the others without a word.
+- Removed code that no Make target, console script, tool or CI job uses: unused
+  re-exports and functions, two runtime modules, the one-off alias import
+  codemod, which has no flat import left to rewrite, and the Make aliases
+  `test-serial`, `test-parallel`, `test-slow-serial`, `test-integration-serial`
+  and `test-integration-heavy-serial`. Every other module CLI is unchanged.
 
 ## 2026-10 — Git-based distribution
 

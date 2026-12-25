@@ -5,6 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from ops.scripts.core.release_authority_state_runtime import (
+    release_authority_reports_verified,
+)
 from ops.scripts.release.release_status_v2 import (
     decide_legacy_strict_clean_sealed_status,
     decide_sealed_release_status,
@@ -214,6 +217,37 @@ def test_release_status_v2_consumer_inventory_is_actionable() -> None:
             )
             source = (REPO_ROOT / consumer["path"]).read_text(encoding="utf-8")
             assert "release_status_v2_view" in source
+
+
+def test_inventory_records_that_report_verification_requires_legacy_pass() -> None:
+    closeout = {
+        "status": "pass",
+        "summary": {"live_make_check_status": "pass"},
+        "status_v2": release_status_v2_payload(
+            status="pass",
+            release_authority_status="clean_pass",
+            semantic_release_status="clean_pass",
+            sealed_release_status="sealed_clean_pass",
+            release_authority_vocabulary={},
+        ),
+    }
+
+    assert release_authority_reports_verified(closeout=closeout, dashboard={})
+    # A complete status_v2 does not make up for the top-level status.
+    for legacy in ({"status": "fail"}, {"status": None}):
+        assert not release_authority_reports_verified(
+            closeout={**closeout, **legacy}, dashboard={}
+        )
+
+    inventory = json.loads(CONSUMER_INVENTORY_PATH.read_text(encoding="utf-8"))
+    declared = {
+        consumer["path"]: consumer["legacy_status_allowed"]
+        for consumer in inventory["consumers"]
+    }
+    assert (
+        declared["ops/scripts/release/external_report_release_verification_runtime.py"]
+        == "top_level_pass_required"
+    )
 
 
 def test_compatibility_status_consumers_are_declared_in_inventory() -> None:

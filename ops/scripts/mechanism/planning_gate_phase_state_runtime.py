@@ -80,20 +80,6 @@ def mechanism_phase_state(
     )
 
 
-def mechanism_phase(
-    artifact_dir_report: str,
-    loaded_data: dict[str, ArtifactPayload],
-    *,
-    starter_bundle: StarterBundleDefinition | None,
-) -> str:
-    phase_state = mechanism_phase_state(
-        artifact_dir_report,
-        loaded_data,
-        starter_bundle=starter_bundle,
-    )
-    return phase_state.phase if phase_state is not None else "starter"
-
-
 def placeholder_mechanism_bundle(run_ledger: ArtifactPayload) -> MechanismArtifactBundle:
     return normalize_mechanism_artifact_bundle(
         {

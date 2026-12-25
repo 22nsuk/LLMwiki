@@ -1,5 +1,3 @@
-OUTCOME_METRICS_OUT ?= ops/reports/outcome-metrics.json
-PROMOTION_DECISION_TRENDS_OUT ?= ops/reports/promotion-decision-trends.json
 PROMOTION_DECISION_TRENDS_RECENT_WINDOW ?= 20
 OUTCOME_PROVENANCE_GATE_POLICY_OUT ?= ops/reports/outcome-provenance-gate-policy.json
 OUTCOME_PROVENANCE_GATE_POLICY_CANDIDATE_OUT ?= tmp/outcome-provenance-gate-policy.candidate.json

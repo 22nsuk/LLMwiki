@@ -33,7 +33,6 @@ from .codex_exec_integrity_runtime import (
     _apply_non_worker_integrity_guard,
     _workspace_integrity_digests,
 )
-from .codex_exec_prompt_runtime import load_agent_profile
 from .codex_exec_report_runtime import build_executor_report as _build_executor_report
 from .codex_exec_workspace_runtime import (
     expected_external_workspace_python_shim as _expected_external_workspace_python_shim,
@@ -131,6 +130,5 @@ _EXECUTOR_REEXPORTS = (
     assess_execution_result,
     build_execution_request,
     capture_execution_artifacts,
-    load_agent_profile,
     persist_execution_outcome,
 )

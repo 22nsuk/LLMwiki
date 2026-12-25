@@ -313,10 +313,6 @@ def _blocked_proposal_ids_by_reason(
     return proposal_ids_by_reason
 
 
-def _blocked_reasons(mutation_proposal_report: dict[str, Any]) -> list[str]:
-    return list(_blocked_reason_counts(mutation_proposal_report))
-
-
 def _blocked_reason_count_items(
     blocked_reason_counts: dict[str, int],
 ) -> list[dict[str, Any]]:

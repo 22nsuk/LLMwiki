@@ -30,22 +30,18 @@ from ops.scripts.test.test_execution_command_runtime import (
 )
 
 from .release_closeout_gate_decision_runtime import (
-    FAILED_NODEID_RE,
     RELEASE_READINESS_STATES,
     RELEASE_STATE_BLOCKED,
     RELEASE_STATE_CLEAN_PASS,
     RELEASE_STATE_CONDITIONAL_PASS,
     RELEASE_STATE_UNKNOWN,
-    TEST_FAILURE_LANES,
     CloseoutComponentCollection,
     CloseoutGates,
     CloseoutReadinessState,
     CloseoutRiskState,
     build_closeout_test_failure_lanes as test_failure_lanes,
     closeout_readiness_state,
-    failed_test_nodeids,
     live_make_check_gate,
-    release_readiness_state,
     release_smoke_boundedness_gate,
 )
 from .release_closeout_risk_runtime import (
@@ -1023,15 +1019,11 @@ def closeout_risk_state(
 
 
 _GATE_DECISION_COMPAT_EXPORTS = (
-    FAILED_NODEID_RE,
     RELEASE_READINESS_STATES,
     RELEASE_STATE_BLOCKED,
     RELEASE_STATE_CLEAN_PASS,
     RELEASE_STATE_CONDITIONAL_PASS,
     RELEASE_STATE_UNKNOWN,
-    TEST_FAILURE_LANES,
     CloseoutReadinessState,
     closeout_readiness_state,
-    failed_test_nodeids,
-    release_readiness_state,
 )

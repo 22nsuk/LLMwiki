@@ -52,16 +52,6 @@ def lane_by_marker(registry: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {_non_empty_str(lane["marker"]): lane for lane in lanes}
 
 
-def lane_by_ci_tier(registry: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    lanes = persistent_lanes(registry)
-    return {_non_empty_str(lane["ci_tier"]): lane for lane in lanes}
-
-
-def lane_by_make_target(registry: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    lanes = persistent_lanes(registry)
-    return {_non_empty_str(lane["make_target"]): lane for lane in lanes}
-
-
 def pack_by_id(registry: dict[str, Any]) -> dict[str, dict[str, Any]]:
     packs = derived_packs(registry)
     return {_non_empty_str(pack["pack_id"]): pack for pack in packs}
@@ -101,30 +91,8 @@ def selection_by_make_target(registry: dict[str, Any]) -> dict[str, str]:
     }
 
 
-def lane_ci_steps(registry: dict[str, Any], lane_id: str) -> tuple[str, ...]:
-    for lane in persistent_lanes(registry):
-        if _non_empty_str(lane.get("lane_id")) == lane_id:
-            return tuple(_non_empty_str(item) for item in lane.get("ci_steps", []) if _non_empty_str(item))
-    raise KeyError(lane_id)
-
-
-def lane_ci_entrypoint(registry: dict[str, Any], lane_id: str) -> str:
-    for lane in persistent_lanes(registry):
-        if _non_empty_str(lane.get("lane_id")) == lane_id:
-            return _non_empty_str(lane.get("ci_entrypoint"))
-    raise KeyError(lane_id)
-
-
 def authoritative_markers(registry: dict[str, Any]) -> set[str]:
     return set(lane_by_marker(registry))
-
-
-def authoritative_ci_tiers(registry: dict[str, Any]) -> set[str]:
-    return set(lane_by_ci_tier(registry))
-
-
-def authoritative_make_targets(registry: dict[str, Any]) -> set[str]:
-    return set(lane_by_make_target(registry))
 
 
 def compatibility_names(registry: dict[str, Any], kind: str) -> tuple[str, ...]:
@@ -285,29 +253,9 @@ def pack_mark_expr(registry: dict[str, Any], pack_id: str) -> str:
     return _non_empty_str(pack_selection(pack).get("pytest_mark_expr"))
 
 
-def pack_deselection_policy(registry: dict[str, Any], pack_id: str) -> str:
-    pack = pack_by_id(registry)[pack_id]
-    return _non_empty_str(pack_selection(pack).get("deselection_policy"))
-
-
-def pack_backing_targets(registry: dict[str, Any], pack_id: str) -> tuple[str, ...]:
-    pack = pack_by_id(registry)[pack_id]
-    return tuple(_non_empty_str(item) for item in pack.get("backing_targets", []) if _non_empty_str(item))
-
-
 def pack_documented_entrypoints(registry: dict[str, Any], pack_id: str) -> tuple[str, ...]:
     pack = pack_by_id(registry)[pack_id]
     return tuple(_non_empty_str(item) for item in pack.get("documented_entrypoints", []) if _non_empty_str(item))
-
-
-def pack_ci_steps(registry: dict[str, Any], pack_id: str) -> tuple[str, ...]:
-    pack = pack_by_id(registry)[pack_id]
-    return tuple(_non_empty_str(item) for item in pack.get("ci_steps", []) if _non_empty_str(item))
-
-
-def pack_ci_entrypoint(registry: dict[str, Any], pack_id: str) -> str:
-    pack = pack_by_id(registry)[pack_id]
-    return _non_empty_str(pack.get("ci_entrypoint"))
 
 
 def pack_summary_suite(registry: dict[str, Any], pack_id: str) -> dict[str, Any]:

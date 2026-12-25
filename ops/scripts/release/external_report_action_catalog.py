@@ -1085,7 +1085,7 @@ ACTION_CATALOG: list[dict[str, Any]] = [
             "ops/scripts/core/learning_claim_state_runtime.py",
             "ops/scripts/release/release_status_v2.py",
             "ops/scripts/mechanism/auto_improve_readiness_release_authority_runtime.py",
-            "ops/scripts/release/external_report_lifecycle_runtime.py",
+            "ops/scripts/release/external_report_release_verification_runtime.py",
             "ops/scripts/release/release_authority_inventory.py",
             "ops/scripts/release/release_evidence_cohort.py",
             "ops/scripts/release/release_evidence_dashboard.py",

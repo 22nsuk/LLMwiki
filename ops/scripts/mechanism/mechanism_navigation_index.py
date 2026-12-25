@@ -33,14 +33,6 @@ def _read_text(path: Path) -> str:
         return ""
 
 
-def _makefile_text(vault: Path) -> str:
-    parts: list[str] = []
-    for path in [vault / "Makefile", *sorted((vault / "mk").glob("*.mk"))]:
-        if path.is_file():
-            parts.append(_read_text(path))
-    return "\n".join(parts)
-
-
 def _target_blocks(vault: Path) -> dict[str, str]:
     blocks: dict[str, list[str]] = {}
     current: str | None = None

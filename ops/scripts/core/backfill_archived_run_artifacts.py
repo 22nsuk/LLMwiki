@@ -147,12 +147,6 @@ def _normalized_timestamp(value: str, *, context: str) -> str:
     return _isoformat_z(_parse_timestamp(value, context=context))
 
 
-def _artifact_mtime_is_newer(path: Path, generated_at: str, *, context: str) -> bool:
-    generated = _parse_timestamp(generated_at, context=context).replace(microsecond=0)
-    mtime = dt.datetime.fromtimestamp(path.stat().st_mtime, tz=dt.UTC).replace(microsecond=0)
-    return mtime > generated
-
-
 def _timestamp_candidate(label: str, value: Any, *, context: str) -> TimestampCandidate | None:
     if not isinstance(value, str) or not value.strip():
         return None
@@ -996,10 +990,6 @@ def _build_backfilled_payload(
 def _is_supported_run_artifact_path(rel_path: str) -> bool:
     normalized = rel_path.replace("\\", "/")
     return normalized.startswith("runs/") and "/tmp/" not in normalized
-
-
-def _is_archive_run_artifact_path(rel_path: str) -> bool:
-    return rel_path.replace("\\", "/").startswith("runs/archive/")
 
 
 def _archived_run_artifact_spec_for_filename(filename: str) -> ArchivedRunArtifactSpec | None:

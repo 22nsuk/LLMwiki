@@ -195,13 +195,6 @@ def _coerce_non_negative_int(value: Any, *, default: int = 0) -> int:
     return default
 
 
-def _file_mtime_iso_z(path: Path) -> str:
-    if not path.exists():
-        return ""
-    modified_at = dt.datetime.fromtimestamp(path.stat().st_mtime, tz=dt.UTC)
-    return modified_at.replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
 def _modified_after_generated_at(report_mtime: str, generated_at: str) -> bool:
     modified_at = _parse_iso_z(report_mtime)
     generated = _parse_iso_z(generated_at)

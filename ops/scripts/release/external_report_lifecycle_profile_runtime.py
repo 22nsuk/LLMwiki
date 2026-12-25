@@ -101,10 +101,6 @@ def report_lifecycle_profiles(vault: Path, paths: list[Path]) -> list[dict[str, 
     return profiles
 
 
-def content_lifecycle_inventory(vault: Path) -> list[dict[str, Any]]:
-    return report_lifecycle_profiles(vault, active_report_paths(vault))
-
-
 def _unresolved_action_ids(profile: dict[str, Any], statuses: dict[str, str]) -> set[str]:
     return {
         str(action_id)

@@ -55,7 +55,6 @@ from .mechanism_run_scaffold_resolution_runtime import (
     _resolve_experiment_inputs,
 )
 from .mechanism_run_scaffold_templates_runtime import (
-    default_log_summary,
     initial_planning_validation,
     initial_run_ledger,
     placeholder_promotion_report,
@@ -63,7 +62,6 @@ from .mechanism_run_scaffold_templates_runtime import (
     starter_open_questions,
     starter_plan_text,
     starter_seed_text,
-    yaml_quoted,
 )
 from .planning_gate_validate import validate_run_dir
 
@@ -103,8 +101,6 @@ RUNTIME_OWNED_STARTER_FILES = {
     "proposal-snapshot.json",
 }
 
-_default_log_summary = default_log_summary
-_yaml_quoted = yaml_quoted
 _proposal_snapshot = proposal_snapshot
 _starter_seed_text = starter_seed_text
 _starter_plan_text = starter_plan_text
