@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from itertools import takewhile
 from pathlib import Path
 
 from .shell_command_runtime import python_starts
@@ -13,6 +14,20 @@ VARIABLE_ASSIGNMENT_RE = re.compile(
 )
 VARIABLE_REFERENCE_RE = re.compile(
     r"\$\((?P<paren>[A-Za-z0-9_.-]+)\)|\$\{(?P<brace>[A-Za-z0-9_.-]+)\}"
+)
+_OPERATOR = r"(?P<operator>:{1,3}=|[?+!]?=)"
+ASSIGNMENT_RE = re.compile(
+    rf"(?:(?:export|override|private)\s+)*(?P<name>[^\s:#=?+!]+)\s*{_OPERATOR}\s*(?P<value>.*)",
+    re.DOTALL,
+)
+DEFINITION_RE = re.compile(
+    rf"(?:override\s+)?define\s+(?P<name>[^\s:#=?+!]+)\s*{_OPERATOR}?"
+)
+RULE_RE = re.compile(r"(?P<targets>[^:=#]+?)\s*::?(?!=)(?P<rest>.*)", re.DOTALL)
+# "$(NAME)", "${NAME}" and "$(call NAME,...)".
+CONTINUED_RE = re.compile(r"(?<!\\)(?:\\\\)*\\$")
+REFERENCE_RE = re.compile(
+    r"\$\((?P<paren>[\w.-]+)\)|\$\{(?P<brace>[\w.-]+)\}|\$\(call\s+(?P<call>[\w.-]+)[^()]*\)"
 )
 
 
@@ -126,101 +141,126 @@ def load_makefile_text(vault: Path, root: str = "Makefile") -> tuple[str, list[s
     return "\n".join(chunks), source_paths
 
 
-def _makefile_scan_paths(vault: Path) -> list[Path]:
-    return [vault / "Makefile", *sorted((vault / "mk").glob("*.mk"))]
+def _logical_lines(vault: Path) -> Iterator[str]:
+    """Yield the lines of the Makefile and what it includes, with continued lines in one."""
+    if not (vault / "Makefile").is_file():
+        return
+    for path in makefile_source_paths(vault):
+        lines = iter((vault / path).read_text(encoding="utf-8").splitlines())
+        for line in lines:
+            while (
+                CONTINUED_RE.search(line)
+                and (following := next(lines, None)) is not None
+            ):
+                line = f"{line}\n{following}"
+            yield line
 
 
-def _target_names(line: str) -> list[str]:
-    target_text, separator, _tail = line.partition(":")
-    if not separator:
-        return []
-    return [item.strip() for item in target_text.split() if item.strip()]
+def _one_line(text: str) -> str:
+    """Join a continued line and drop its comment, as Make does outside recipes."""
+    joined = re.sub(r"\s*\\\n\s*", " ", text)
+    return re.split(r"(?<!\\)#", joined, maxsplit=1)[0].strip().replace("\\#", "#")
 
 
-def _without_comment(value: str) -> str:
-    """Drop the comment that ends the value of a Make variable."""
-    return re.split(r"(?:^|(?<=[\s;]))#", value, maxsplit=1)[0]
+class MakefileReader:
+    """Read the recipes and variables of every side of every condition.
 
-
-def _with_variable_values(
-    text: str,
-    assignments: dict[str, list[str]],
-    *,
-    expanding: frozenset[str] = frozenset(),
-) -> str:
-    """Put the values of Make variables in their places, as Make hands them to the shell.
-
-    PYTHON stays: its value asks Make which interpreter there is.
+    "make -p" prints what Make itself read, but only the sides that hold, and a
+    module that another side runs is in use too. The tests compare this reading
+    with that print, so a rule of Make that is missing here fails there.
     """
 
-    def value(match: re.Match[str]) -> str:
-        name = _variable_name(match)
-        if name == "PYTHON" or name in expanding or name not in assignments:
-            return match.group(0)
-        return " ".join(
-            _with_variable_values(_without_comment(part), assignments, expanding=expanding | {name})
-            for part in assignments[name]
+    def __init__(self, vault: Path) -> None:
+        self.recipes: list[tuple[list[str], str]] = []
+        self.values: dict[str, list[str]] = {}
+        self.values_for_targets: dict[str, list[str]] = {}
+        # The targets of the rule above a condition, and those that its sides leave open.
+        self._conditions: list[tuple[list[str], list[str]]] = []
+        self._lines = _logical_lines(vault)
+        targets: list[str] = []
+        for line in self._lines:
+            if line.startswith("\t") and targets:
+                self.recipes.append((targets, line.replace("\\\n\t", "\\\n")))
+                continue
+            text = _one_line(line)
+            word = text.split(maxsplit=1)[0] if text else ""
+            # Blank lines, comments and conditions leave the rule above open. All else ends it.
+            if word in {"ifeq", "ifneq", "ifdef", "ifndef"}:
+                self._conditions.append((targets, targets))
+            elif word == "else":
+                above, sides = self._conditions.pop()
+                self._conditions.append((above, [*sides, *targets]))
+                targets = above
+            elif word == "endif":
+                _above, sides = self._conditions.pop()
+                targets = list(dict.fromkeys([*sides, *targets]))
+            elif text:
+                targets = self._read_statement(line, text)
+
+    def _read_statement(self, line: str, text: str) -> list[str]:
+        """Read a line that is no recipe and return the targets of the rule that it opens."""
+        if definition := DEFINITION_RE.fullmatch(text):
+            body = takewhile(lambda part: _one_line(part) != "endef", self._lines)
+            self._set(
+                definition["name"], definition["operator"] or "=", "\n".join(body)
+            )
+        elif assignment := ASSIGNMENT_RE.fullmatch(text):
+            self._set(assignment["name"], assignment["operator"], assignment["value"])
+        elif rule := RULE_RE.match(line):
+            targets = _one_line(rule["targets"]).split()
+            if own := ASSIGNMENT_RE.fullmatch(_one_line(rule["rest"])):
+                self.values_for_targets.setdefault(own["name"], []).append(own["value"])
+                return []
+            if ";" in rule["rest"].split("#")[0]:
+                self.recipes.append((targets, rule["rest"].partition(";")[2]))
+            return targets
+        return []
+
+    def _set(self, name: str, operator: str, value: str) -> None:
+        earlier = self.values.get(name, [])
+        if operator == "?=" and earlier and not self._conditions:
+            return
+        new = (
+            [f"{one} {value}" for one in earlier] or [value]
+            if operator == "+="
+            else [value]
         )
+        self.values[name] = [*earlier, *new] if self._conditions else new
 
-    return VARIABLE_REFERENCE_RE.sub(value, text)
+    def readings(self, text: str) -> set[str]:
+        """Put the values of variables in their places, once for each value that they may have.
 
+        PYTHON stays: its value asks Make which interpreter there is.
+        """
 
-def _read_makefile_lines(vault: Path) -> list[str]:
-    lines: list[str] = []
-    for path in _makefile_scan_paths(vault):
-        if path.is_file():
-            lines.extend(path.read_text(encoding="utf-8").splitlines())
-    return lines
+        choices = {
+            name: [*self.values.get(name, []), *self.values_for_targets.get(name, [])]
+            for name in self.values | self.values_for_targets
+        }
 
+        def with_values(part: str, choice: int, expanding: frozenset[str]) -> str:
+            def value(match: re.Match[str]) -> str:
+                name = match["paren"] or match["brace"] or match["call"]
+                values = choices.get(name)
+                if name == "PYTHON" or name in expanding or not values:
+                    return match[0]
+                return with_values(
+                    values[min(choice, len(values) - 1)], choice, expanding | {name}
+                )
 
-def _makefile_assignments(lines: list[str]) -> dict[str, list[str]]:
-    assignments: dict[str, list[str]] = {}
-    index = 0
-    while index < len(lines):
-        line = lines[index]
-        index += 1
-        if line.startswith("\t"):
-            continue
-        assignment_match = VARIABLE_ASSIGNMENT_RE.match(line)
-        if assignment_match is None:
-            continue
-        value = assignment_match.group("value")
-        while value.rstrip().endswith("\\") and index < len(lines):
-            value = value.rstrip()[:-1] + " " + lines[index].strip()
-            index += 1
-        _record_makefile_assignment(
-            assignments,
-            f"{assignment_match.group('name')} {assignment_match.group('operator')} {value}",
-        )
-    return assignments
+            return REFERENCE_RE.sub(value, part)
+
+        most = max(map(len, choices.values()), default=1)
+        return {with_values(text, choice, frozenset()) for choice in range(most)}
 
 
 def makefile_recipes(vault: Path) -> Iterator[tuple[list[str], str]]:
     """Yield the shell text of every recipe line with the targets it belongs to."""
-    source = _read_makefile_lines(vault)
-    assignments = _makefile_assignments(source)
-    lines = iter(source)
-    targets: list[str] = []
-    for line in lines:
-        while line.rstrip().endswith("\\") and (following := next(lines, None)) is not None:
-            line = line.rstrip() + "\n" + following.removeprefix("\t")
-        recipe = ""
-        if line.startswith("\t"):
-            recipe = line
-        elif (
-            not line.strip()
-            or line.lstrip().startswith(("#", ".PHONY:"))
-            or VARIABLE_ASSIGNMENT_RE.match(line) is not None
-        ):
-            targets = []
-        else:
-            rule, _separator, recipe = line.partition(";")
-            targets = _target_names(rule)
-            if "#" in rule:  # The rest of the line is a comment.
-                recipe = ""
-        if targets and recipe.strip():
+    reader = MakefileReader(vault.resolve())
+    for targets, recipe in reader.recipes:
+        for text in sorted(reader.readings(recipe)):
             # "@", "-" and "+" in front of a recipe line speak to Make.
-            yield targets, _with_variable_values(recipe.lstrip("\t @+-"), assignments)
+            yield targets, text.lstrip("\t @+-")
 
 
 def makefile_script_module_targets(vault: Path) -> dict[str, list[str]]:

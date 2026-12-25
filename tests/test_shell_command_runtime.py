@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import os
+import re
+import subprocess
+from pathlib import Path
+
 import pytest
 
 from ops.scripts.core.shell_command_runtime import (
@@ -13,6 +18,33 @@ pytestmark = [pytest.mark.public, pytest.mark.report_contract]
 RUN = "python -m ops.x"
 CODE = "import ops.x"
 HERE = "<<'END'\n{}\nEND\n"
+
+
+def _started_by_bash(text: str, folder: Path) -> str:
+    """Run the text with a Python that only writes down what it is given."""
+    if os.name != "posix":
+        pytest.skip("needs bash")
+    log = folder / "started"
+    log.touch()
+    for name in ("bin/python", ".venv/bin/python3.12"):
+        python = folder / name
+        python.parent.mkdir(parents=True)
+        python.write_text(f'#!/bin/sh\necho "$@" >> "{log}"\n', encoding="utf-8")
+        python.chmod(0o755)
+    subprocess.run(
+        # The argument and the last line reach the case and the function in the texts.
+        ["bash", "-c", f"{text}\ncheck", "bash", "all"],
+        cwd=folder,
+        env={
+            "PATH": f"{folder / 'bin'}{os.pathsep}{os.environ['PATH']}",
+            "PYTHON": "python",
+        },
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+    return log.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -39,8 +71,11 @@ HERE = "<<'END'\n{}\nEND\n"
         f"cat {HERE.format('text')}{RUN}",
     ],
 )
-def test_a_module_that_a_command_runs_is_found(text: str) -> None:
+def test_a_module_that_a_command_runs_is_found(text: str, tmp_path: Path) -> None:
     assert PythonStart(module="ops.x") in list(python_starts(text))
+    # Make puts the value of PYTHON in its place and hands "$$" on as "$".
+    as_shell = text.replace("$(PYTHON)", "$PYTHON").replace("$$", "$")
+    assert re.search(r"m ops\.x|ops/x\.py", _started_by_bash(as_shell, tmp_path))
 
 
 @pytest.mark.parametrize(
@@ -82,8 +117,11 @@ def test_code_that_python_is_given_is_found(text: str) -> None:
         f"echo 'never closed {RUN}",
     ],
 )
-def test_text_that_is_only_shown_written_or_searched_for_starts_nothing(text: str) -> None:
+def test_text_that_is_only_shown_written_or_searched_for_starts_nothing(
+    text: str, tmp_path: Path
+) -> None:
     assert list(python_starts(text)) == []
+    assert _started_by_bash(text, tmp_path) == ""
 
 
 @pytest.mark.parametrize(

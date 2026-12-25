@@ -40,6 +40,8 @@ otherwise:
   or the imports in the code of `-c` or `python - <<`); in Python code, an import
   statement. Tests do not count. A flat name such as `ops.scripts.<stem>` counts
   only when it is a registered import alias, because no other can be imported.
+  Recipes on every side of a Makefile condition are read, and a test compares what
+  is read with what GNU Make prints for the same Makefile.
 - Every other module needs a reason under `kept_without_entry_point` in
   `ops/script-lifecycle-overrides.json`; what it imports is then covered too. That
   holds for a command run by hand, for a module that Python code starts by name,
