@@ -15,14 +15,20 @@ from typing import Any
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-    from ops.scripts.core.output_runtime import display_path, write_output_text
-    from ops.scripts.core.path_runtime import normalize_repo_path_text
+    from ops.scripts.core.output_runtime import (
+        display_path,
+        resolve_vault_path,
+        write_output_text,
+    )
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.eval.wiki_page_runtime import discover_pages
 else:
-    from ops.scripts.core.output_runtime import display_path, write_output_text
-    from ops.scripts.core.path_runtime import normalize_repo_path_text
+    from ops.scripts.core.output_runtime import (
+        display_path,
+        resolve_vault_path,
+        write_output_text,
+    )
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.eval.wiki_page_runtime import discover_pages
@@ -34,17 +40,29 @@ SURFACE_ROOTS = ("wiki", "system", "raw", "runs", "ops", "docs")
 
 
 class ReviewSurfaceOutputContractError(ValueError):
-    """Raised when a review surface output would leave ``tmp/``."""
+    """Raised when an output would leave ``tmp/`` or replace the other one."""
 
 
-def validate_review_surface_output_paths(*, json_out: str, md_out: str) -> None:
-    for label, out in (("JSON", json_out), ("markdown", md_out)):
-        path = normalize_repo_path_text(out)
-        if path is None or not path.startswith("tmp/"):
+def review_surface_output_paths(vault: Path, *, json_out: str, md_out: str) -> tuple[Path, Path]:
+    """Return the files to write, after checking where they really are."""
+
+    def path_under_tmp(label: str, out: str) -> Path:
+        path = resolve_vault_path(vault, out).resolve()
+        if vault.resolve() / "tmp" not in path.parents:
             raise ReviewSurfaceOutputContractError(
                 f"review surface {label} must stay under tmp/, not {out!r}: "
                 "it counts the files of the vault it was run in"
             )
+        return path
+
+    json_path = path_under_tmp("JSON", json_out)
+    md_path = path_under_tmp("markdown", md_out)
+    # Names that differ only in case are one file on macOS and Windows.
+    if str(json_path).casefold() == str(md_path).casefold():
+        raise ReviewSurfaceOutputContractError(
+            f"review surface JSON and markdown need two files, not {json_out!r} and {md_out!r}"
+        )
+    return json_path, md_path
 
 
 def _count_paths(vault: Path, relative_prefix: str) -> tuple[int, int]:
@@ -158,9 +176,7 @@ def render_markdown(manifest: dict[str, Any]) -> str:
 
 
 def write_outputs(vault: Path, manifest: dict[str, Any], *, json_out: str, md_out: str) -> tuple[Path, Path]:
-    validate_review_surface_output_paths(json_out=json_out, md_out=md_out)
-    json_path = vault / json_out
-    md_path = vault / md_out
+    json_path, md_path = review_surface_output_paths(vault, json_out=json_out, md_out=md_out)
     json_path.parent.mkdir(parents=True, exist_ok=True)
     md_path.parent.mkdir(parents=True, exist_ok=True)
     write_output_text(json_path, json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
