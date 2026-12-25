@@ -34,7 +34,7 @@ CONDITION_RE = re.compile(r"(?P<side>else\s+)?if(?P<negated>n?)(?P<kind>eq|def)\
 # The first comma that stands in no parentheses parts the two sides.
 EQUALITY_RE = re.compile(r"\(((?:[^(),]|\([^()]*\))*),(.*)\)|(['\"])(.*)\3\s*(['\"])(.*)\5")
 RULE_RE = re.compile(
-    r"(?P<targets>(?:\$\([^()]*\)|(?!\$\()[^:=#])+)(?P<colons>::?)(?!=)(?P<rest>.*)", re.DOTALL
+    r"(?P<targets>(?:\$\([^()]*\)|\$[^(:=#]|[^:=#$])+)(?P<colons>::?)(?!=)(?P<rest>.*)", re.DOTALL
 )
 INCLUDE_RE = re.compile(r"(?P<optional>-|s)?include\s+(?P<paths>.+)")
 EXPORT_RE = re.compile(r"(?:un)?export\s+(?P<names>.+)")
