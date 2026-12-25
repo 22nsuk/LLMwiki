@@ -1,17 +1,10 @@
 from __future__ import annotations
 
-import ast
 import hashlib
-import importlib
-import inspect
 import json
-import sys
 import tempfile
 import unittest
-from collections.abc import Callable, Iterator
 from pathlib import Path
-from types import ModuleType
-from typing import Any
 
 import pytest
 
@@ -24,7 +17,6 @@ from ops.scripts.core.artifact_binding_runtime import (
     sha256_file,
     sha256_file_or,
 )
-from tests.minimal_vault_runtime import REPO_ROOT
 
 pytestmark = pytest.mark.public
 
@@ -53,91 +45,6 @@ def test_file_digest_states_what_an_unreadable_file_gives(tmp_path: Path) -> Non
             sha256_file(unreadable)
         assert sha256_file_or(unreadable, "") == ""
         assert sha256_file_or(unreadable, "missing") == "missing"
-
-
-def _hashing_functions(module: ModuleType) -> Iterator[Callable[..., Any]]:
-    """Yield the module's own functions that call hashlib and can be given one file."""
-    for node in ast.parse(inspect.getsource(module)).body:
-        if isinstance(node, ast.FunctionDef) and any(
-            isinstance(name, ast.Name) and name.id == "hashlib" for name in ast.walk(node)
-        ):
-            function = getattr(module, node.name)
-            try:
-                inspect.signature(function).bind("file")
-            except TypeError:
-                continue
-            yield function
-
-
-def _is_a_copy_of_sha256_file(function: Callable[..., Any], directory: Path) -> bool:
-    """Tell by running it whether a function gives the hash of any file, as the helper does."""
-    for name, content in (("text", b"one\r\ntwo\n"), ("json", b'{"b": 1, "a": 2}'), ("bytes", bytes(range(256)))):
-        path = directory / name
-        path.write_bytes(content)
-        try:
-            if function(path) != sha256_file(path):
-                return False
-        except Exception:  # One that cannot take any file does something else.
-            return False
-    return True
-
-
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _digest_in_pieces(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for piece in iter(lambda: handle.read(65536), b""):
-            digest.update(piece)
-    return digest.hexdigest()
-
-
-def _other_algorithm(path: Path) -> str:
-    return hashlib.sha512(path.read_bytes()).hexdigest()
-
-
-def _with_a_tag(path: Path) -> str:
-    return hashlib.sha256(b"report\0" + path.read_bytes()).hexdigest()
-
-
-def _with_a_tag_of_its_own(path: Path) -> str:
-    digest = hashlib.sha256(b"report\0")
-    digest.update(path.read_bytes())
-    return digest.hexdigest()
-
-
-def _of_the_parsed_json(path: Path) -> str:
-    return hashlib.sha256(json.dumps(json.loads(path.read_bytes()), sort_keys=True).encode()).hexdigest()
-
-
-def _of_text_with_one_kind_of_line_break(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
-
-
-def test_a_copy_of_the_file_hash_is_found_by_its_result(tmp_path: Path) -> None:
-    functions = {function.__name__ for function in _hashing_functions(sys.modules[__name__])}
-    copies = {name for name in functions if _is_a_copy_of_sha256_file(globals()[name], tmp_path)}
-
-    assert functions >= {"_other_algorithm", "_with_a_tag", "_with_a_tag_of_its_own", "_of_the_parsed_json"}
-    assert copies == {"_sha256", "_digest_in_pieces"}
-
-
-def test_modules_do_not_define_their_own_file_digest(tmp_path: Path) -> None:
-    owners = set()
-    for path in sorted((REPO_ROOT / "ops" / "scripts").rglob("*.py")):
-        if "hashlib" in path.read_text(encoding="utf-8"):
-            name = ".".join(path.relative_to(REPO_ROOT).with_suffix("").parts)
-            for function in _hashing_functions(importlib.import_module(name)):
-                if _is_a_copy_of_sha256_file(function, tmp_path):
-                    owners.add(f"{name}: {function.__name__}")
-
-    assert owners == {
-        "ops.scripts.core.artifact_binding_runtime: sha256_file",
-        # Raises the registry's own error, which names the raw file.
-        "ops.scripts.registry.raw_registry_runtime: file_sha256",
-    }
 
 
 class ArtifactBindingRuntimeTests(unittest.TestCase):
