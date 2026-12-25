@@ -23,6 +23,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     from ops.scripts.core.output_runtime import display_path
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
+    from ops.scripts.core.yaml_runtime import opens_like_frontmatter
     from ops.scripts.eval.source_page_substance_runtime import (
         evaluate_source_page_substance,
     )
@@ -56,6 +57,7 @@ else:
     from ops.scripts.core.output_runtime import display_path
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
+    from ops.scripts.core.yaml_runtime import opens_like_frontmatter
     from ops.scripts.eval.source_page_substance_runtime import (
         evaluate_source_page_substance,
     )
@@ -211,6 +213,8 @@ def _source_quality_for_entry(
         issues.append("cleaned_raw_lead_below_min_chars")
     if raw.status == "present" and Path(raw_path).suffix.lower() in {".md", ".markdown", ".txt"}:
         frontmatter_present, metadata, body = split_frontmatter(raw.text, preserve_invalid_header=False)
+        if not frontmatter_present and opens_like_frontmatter(raw.text):
+            issues.append("raw_frontmatter_unreadable")
         issues.extend(raw_markdown_capture_review_reasons(RawMarkdownDocument(
             path=Path(raw_path), text=raw.text, frontmatter_present=frontmatter_present,
             frontmatter=metadata, body=body,
@@ -296,6 +300,7 @@ def build_report(
                 "ops/scripts/registry/raw_intake_input_runtime.py",
                 "ops/scripts/registry/raw_capture_review_runtime.py",
                 "ops/scripts/registry/raw_markdown_runtime.py",
+                "ops/scripts/core/yaml_runtime.py",
             ],
             text_inputs={
                 "matrix": matrix_text,

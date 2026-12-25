@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from copy import deepcopy
 from typing import Any
@@ -161,28 +162,73 @@ def yaml_line_is_scalar_text(lines: list[str], index: int) -> bool:
 
 FRONTMATTER_DELIMITER = "---"
 
+# What shows nothing on a line: Unicode whitespace other than the line break,
+# and the format characters without a glyph (soft hyphen, zero-width and
+# direction marks, byte order mark).
+_UNSEEN_FORMAT = r"\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff"
+_UNSEEN = rf"(?:[^\S\n]|[{_UNSEEN_FORMAT}])"
+_UNSEEN_NOT_INDENTATION = rf"(?:[^\S \t\n]|[{_UNSEEN_FORMAT}])"
+# Lines that show nothing may come first: a line holding only a no-break
+# space, say, looks blank to a person, and the block under it still reads as
+# frontmatter. Four columns of indentation make the line an indented code
+# block, which is body text and not a frontmatter delimiter. On the
+# delimiter's own line, characters that do not show may stand before or after
+# the "---". The pattern is matched after the file's byte order mark is taken
+# off, so the mark cannot pass for such a character in front of an indented
+# code block.
+_FRONTMATTER_LIKE_START_RE = re.compile(
+    rf"\A(?:{_UNSEEN}*\n)* {{0,3}}(?:{_UNSEEN_NOT_INDENTATION}{_UNSEEN}*)?---{_UNSEEN}*(?:\n|\Z)"
+)
+
+
+def opens_like_frontmatter(text: str) -> bool:
+    """Tell whether a page opens like frontmatter to a person who reads it.
+
+    True for every page whose first line is a delimiter, and for one where only
+    blank lines or characters that show nothing keep it from being one.
+    """
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").removeprefix("\ufeff")
+    return _FRONTMATTER_LIKE_START_RE.match(normalized) is not None
+
+
+def _is_frontmatter_delimiter(line: str) -> bool:
+    # Spacing after the dashes does not show. Before them it does: an indented
+    # "---" is a line of a block string or of a code block.
+    return line.rstrip() == FRONTMATTER_DELIMITER
+
+
+def frontmatter_closing_line(lines: list[str]) -> int | None:
+    """Find the line that closes the frontmatter block opening ``lines``.
+
+    Returns None when the first line is not a delimiter and raises ValueError
+    when no line closes the block. Every reader of a page's frontmatter goes
+    through here, so they agree on where the block ends.
+    """
+    if not lines or not _is_frontmatter_delimiter(lines[0]):
+        return None
+    for index in range(1, len(lines)):
+        if _is_frontmatter_delimiter(lines[index]):
+            return index
+    raise ValueError("unterminated frontmatter block")
+
 
 def read_frontmatter_block(lines: list[str]) -> tuple[dict[str, Any], int] | None:
     """Read the frontmatter mapping that opens ``lines``.
 
     Returns the mapping and the number of lines the block takes, closing
     delimiter included, or None when the first line is not a delimiter. Raises
-    ValueError or a YAML error when the block is not closed or is not a mapping.
-    Every reader of a page's frontmatter goes through here, so they agree on
-    where the block ends.
+    ValueError when the block is not closed, is not valid YAML or is not a
+    mapping.
     """
-    if not lines or lines[0].strip() != FRONTMATTER_DELIMITER:
+    closing = frontmatter_closing_line(lines)
+    if closing is None:
         return None
-
-    for index in range(1, len(lines)):
-        if lines[index].strip() != FRONTMATTER_DELIMITER:
-            continue
-        payload = "\n".join(lines[1:index]).strip()
-        if not payload:
-            return {}, index + 1
-        data = parse_simple_yaml(payload)
-        if not isinstance(data, dict):
-            raise ValueError("frontmatter root must be a mapping")
-        return data, index + 1
-
-    raise ValueError("unterminated frontmatter block")
+    payload = "\n".join(lines[1:closing]).strip()
+    if not payload:
+        return {}, closing + 1
+    try:
+        return parse_simple_yaml(payload), closing + 1
+    except yaml.YAMLError as exc:
+        # YAMLError is not a ValueError. A reader that expects the errors named
+        # above would let one damaged page stop its run over every page.
+        raise ValueError(f"frontmatter is not valid YAML: {' '.join(str(exc).split())}") from exc

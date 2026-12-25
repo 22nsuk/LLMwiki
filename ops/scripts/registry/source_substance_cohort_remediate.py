@@ -24,7 +24,10 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         write_schema_backed_report,
     )
     from ops.scripts.core.filesystem_runtime import AtomicTextUpdate, atomic_multi_write
-    from ops.scripts.core.frontmatter_runtime import parse_frontmatter
+    from ops.scripts.core.frontmatter_runtime import (
+        UnreadableFrontmatterError,
+        parse_frontmatter,
+    )
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.core.schema_runtime import (
@@ -57,7 +60,10 @@ else:
         write_schema_backed_report,
     )
     from ops.scripts.core.filesystem_runtime import AtomicTextUpdate, atomic_multi_write
-    from ops.scripts.core.frontmatter_runtime import parse_frontmatter
+    from ops.scripts.core.frontmatter_runtime import (
+        UnreadableFrontmatterError,
+        parse_frontmatter,
+    )
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.core.schema_runtime import (
@@ -381,9 +387,13 @@ def _build_page_candidate(
         entry["reason_codes"] = ["raw_changed_during_extraction"]
         return entry, None
 
-    normalized_raw = _normalize_raw_text(
-        raw_text, markdown=raw_path.suffix.casefold() in {".md", ".markdown"}
-    )
+    try:
+        normalized_raw = _normalize_raw_text(
+            raw_text, markdown=raw_path.suffix.casefold() in {".md", ".markdown"}
+        )
+    except UnreadableFrontmatterError:
+        entry["reason_codes"] = ["raw_frontmatter_unreadable"]
+        return entry, None
     repair = _build_source_substance_section_repair(
         page_text=page_text,
         normalized_raw=normalized_raw,

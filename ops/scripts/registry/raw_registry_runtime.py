@@ -5,8 +5,6 @@ import json
 import re
 from pathlib import Path
 
-import yaml
-
 from ops.scripts.core.path_portability_runtime import infozip_c_locale_escape_path
 from ops.scripts.core.path_runtime import normalize_repo_path_text
 from ops.scripts.core.registry_exceptions_runtime import (
@@ -641,7 +639,7 @@ def frontmatter_line_count(lines: list[str]) -> int:
     """
     try:
         block = read_frontmatter_block(lines)
-    except (ValueError, yaml.YAMLError):
+    except ValueError:
         return 0
     return 0 if block is None else block[1]
 

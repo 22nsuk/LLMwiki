@@ -183,6 +183,22 @@ def test_closeout_rejects_source_without_prose(intake, body):
     }
 
 
+def test_closeout_takes_no_evidence_from_a_header_it_cannot_read(intake):
+    vault, entry = intake
+    # Read as body text, this header would supply both the prose and the link.
+    header = 'title: Recorded: Title\nrelated: "[[source--fake]]"\n'
+    page = f"---\n{header}---\n"
+    (vault / entry["source_page"]).write_text(page, encoding="utf-8")
+    (vault / "wiki/synthesis--target.md").write_text(page, encoding="utf-8")
+
+    checks = report_for(vault, entry)["proposals"][0]["absorption_audit"]["checks"]
+
+    observed = {check["name"]: (check["status"], check["observed"]) for check in checks}
+    assert observed["source_page_readable"] == ("fail", "unreadable_frontmatter")
+    assert observed["target_page_readable"] == ("fail", "unreadable_frontmatter")
+    assert observed["target_links_source"] == ("fail", "not_linked")
+
+
 @pytest.mark.parametrize(
     "state", ["missing", "directory", "unreadable", "outside", "symlink"]
 )

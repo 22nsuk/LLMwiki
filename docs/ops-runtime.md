@@ -316,22 +316,36 @@ historical `ok` alone did not imply the configured length threshold was met.
 
 `raw_markdown_normalize` leaves a file unchanged and reports
 `unreadable_frontmatter` when the file opens like frontmatter but no block can
-be read from it: a byte order mark or blank line before the opening `---`,
-whitespace after a delimiter, a missing closing delimiter, or invalid YAML. The
-report row then carries empty `metadata`; repair the header by hand before
-normalizing. An opening `---` indented by four or more spaces or a tab is an
-indented code block, not a header, so that file is normalized as body text. A
-character that does not show counts as whitespace here: a no-break space,
-another Unicode space, or a zero-width or direction mark. A line above the
-opening `---` that holds only such characters is a blank line, and such a
-character before or after the `---` on its own line does not make it text, so
-both files are reported as `unreadable_frontmatter` too.
+be read from it: a byte order mark or blank line before the opening `---`, a
+missing closing delimiter, or invalid YAML. The report row then carries empty
+`metadata`; repair the header by hand before normalizing. An opening `---`
+indented by four or more spaces or a tab is an indented code block, not a
+header, so that file is normalized as body text. A line above the opening `---`
+that holds only characters that do not show (a no-break space, another Unicode
+space, a zero-width or direction mark) is a blank line, and such a character
+before the `---` on its own line, or a zero-width or direction mark after it,
+does not make it text, so those files are reported as `unreadable_frontmatter`
+too.
 Duplicate or colliding YAML keys are the exception to the per-file report: the
 command stops with an error before it writes any source file or the report,
 in report-only mode as well, so fix the keys and rerun. A numeric `published`
 or `created` value whose day-first and month-first readings differ, such as
 `05/01/2024`, is kept as recorded, whitespace around it included, and reported
 as `ambiguous_date`.
+
+Every command reads a page's header by one rule, kept in
+`ops/scripts/core/yaml_runtime.py`: a delimiter is a line with `---` at its
+start and nothing but spaces after it, and the header ends at the first such
+line below the opening one. An indented `---` is text of the header or the
+body. No command falls back to lines that look like metadata when a header
+cannot be read. The route proposal and absorption closeout add a failing
+`raw_frontmatter_readable` or `source_page_frontmatter_readable` check to the
+row, and absorption reports `unreadable_frontmatter` for the source or target
+page. The source-quality report adds `raw_frontmatter_unreadable` to `issues`,
+and substance remediation leaves the page to an operator with the same code.
+`raw_intake_promotion scaffold` stops with an error that names the refresh
+target. Lint reports a page with invalid YAML in its header as
+`invalid_frontmatter` and goes on with the others.
 
 Markdown capture review runs through the existing normalization report, wiki
 lint and intake source-quality report. `raw_markdown_normalize` adds

@@ -280,7 +280,7 @@
     },
     "identityAudit": {
       "type": "object",
-      "description": "Unavailable canonical raw adds a failing raw_file_readable check, including binary raw. Skipped metadata comparisons never excuse this failure.",
+      "description": "Unavailable canonical raw adds a failing raw_file_readable check, including binary raw. A raw file or source page whose frontmatter cannot be read adds a failing raw_frontmatter_readable or source_page_frontmatter_readable check. Skipped metadata comparisons never excuse these failures.",
       "additionalProperties": false,
       "required": ["status", "checks"],
       "properties": {

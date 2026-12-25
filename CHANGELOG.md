@@ -25,6 +25,16 @@
   lower than intended.
 - Goal session selection honors later changes to promotion history. Pytest
   collection and evidence reuse share the selected launcher and its runtime options.
+- Every command reads a page's frontmatter by one rule. The intake route
+  proposal, absorption closeout, promotion scaffold and substance remediation
+  had patterns of their own: some took `title:`, `source:` or `raw_path:` lines
+  from the body, or from a header that is not valid YAML, for metadata. They and
+  the source-quality report now name a page whose header cannot be read. Raw
+  Markdown normalization accepts spaces after a `---` delimiter, as lint does,
+  instead of reporting `unreadable_frontmatter`. An indented `---` no longer
+  opens or closes a header anywhere. One page with invalid YAML in its header no
+  longer stops lint and evaluation of the whole vault; lint reports it as
+  `invalid_frontmatter`.
 - Raw intake promotion rejects page stems that contain path separators, and
   `render` refuses to replace an existing wiki page unless a refresh declares it
   as `target_stem` or `--overwrite-existing` is passed. The check uses the path

@@ -180,7 +180,7 @@ def _require_no_hidden_shard_frontmatter(vault: Path, path: Path, text: str) -> 
     repair = "remove the blank lines or unseen characters at its opening delimiter"
     try:
         frontmatter, frontmatter_lines = read_frontmatter_block(lines) or ({}, 0)
-    except (ValueError, yaml.YAMLError) as exc:
+    except ValueError as exc:
         # What a block says is only known once the parser reads it. Where it
         # ends and which of its lines are keys is not: "#" opens a YAML comment
         # and a Markdown heading, "---" closes a block and draws a rule, and a

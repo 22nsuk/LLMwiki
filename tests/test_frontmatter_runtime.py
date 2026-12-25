@@ -1,18 +1,23 @@
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
 from ops.scripts.core.frontmatter_runtime import (
+    UnreadableFrontmatterError,
     parse_frontmatter,
+    read_page_frontmatter,
     validate_frontmatter,
     validate_frontmatter_metadata,
     validate_frontmatter_pending_required_fields,
     validate_source_frontmatter_against_registry,
 )
 from ops.scripts.core.policy_runtime import load_policy
-from tests.minimal_vault_runtime import seed_minimal_vault
+from ops.scripts.eval.wiki_lint import lint
+from ops.scripts.registry.raw_markdown_runtime import split_frontmatter
+from tests.minimal_vault_runtime import REPO_ROOT, seed_minimal_vault
 
 
 class FrontmatterRuntimeTest(unittest.TestCase):
@@ -30,6 +35,73 @@ class FrontmatterRuntimeTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "must be a mapping"):
             parse_frontmatter("---\n- item\n---\n# Body\n")
+
+    def test_every_reader_agrees_on_the_metadata_and_where_the_body_starts(self) -> None:
+        body = "\n# Page\n\ntitle: from the body\n\n---\n\nMore text.\n"
+        cases = {
+            "plain block": ("---\ntitle: A\n---\n", {"title": "A"}),
+            "empty block": ("---\n---\n", {}),
+            "spacing after the delimiters": ("--- \ntitle: A\n---\u00a0 \n", {"title": "A"}),
+            "YAML comment after a value": ("---\ntitle: A # note\n---\n", {"title": "A"}),
+            "dashes inside a block string": (
+                "---\nsummary: |\n  before\n  ---\n  after\ntitle: A\n---\n",
+                {"summary": "before\n---\nafter\n", "title": "A"},
+            ),
+            "no block": ("", {}),
+            "indented code block": ("    ---\n    title: shown as code\n    ---\n", {}),
+        }
+        for name, (header, expected) in cases.items():
+            text = header + body
+            has_block = header.startswith("---")
+            with self.subTest(case=name):
+                self.assertEqual(read_page_frontmatter(text), (expected, body if has_block else text))
+                self.assertEqual(split_frontmatter(text), (has_block, expected, body if has_block else text))
+                self.assertEqual(parse_frontmatter(text), expected if has_block else None)
+
+    def test_a_header_that_cannot_be_read_is_refused_and_never_taken_for_none(self) -> None:
+        block = "---\ntitle: A\n---\n"
+        cases = {
+            "byte order mark": "\ufeff" + block,
+            "blank line above": "\n" + block,
+            "zero-width space after the dashes": "---\u200b\ntitle: A\n---\n",
+            "three spaces before the dashes": "   " + block,
+            "no closing delimiter": "---\ntitle: A\n",
+            "indented closing delimiter": "---\ntitle: A\n  ---\n",
+            "invalid YAML": "---\ntitle: A: b\n---\n",
+            "a list, not a mapping": "---\n- item\n---\n",
+        }
+        for name, header in cases.items():
+            with self.subTest(case=name):
+                text = header + "\nBody.\n"
+                with self.assertRaises(UnreadableFrontmatterError):
+                    read_page_frontmatter(text)
+                self.assertFalse(split_frontmatter(text)[0])
+
+    def test_one_page_with_invalid_yaml_does_not_stop_the_lint_of_the_others(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            (vault / "wiki" / "concept--damaged.md").write_text(
+                "---\ntitle: Recorded: Title\n---\n\n# concept--damaged\n", encoding="utf-8"
+            )
+
+            issues = [issue for issue in lint(vault)["errors"] if issue["type"] == "invalid_frontmatter"]
+
+            self.assertEqual([Path(issue["page"]).name for issue in issues], ["concept--damaged.md"])
+            self.assertIn("not valid YAML", issues[0]["detail"])
+
+    def test_only_the_shared_module_matches_a_frontmatter_delimiter(self) -> None:
+        # Four modules once found the block with a pattern of their own and
+        # read other values than the shared reader. Dashes that a module
+        # writes, or splits a log at, are not anchored to the start of a text.
+        own_pattern = re.compile(r"(?:\\A|\^)-{3}|startswith\(\s*[\"']-{3}")
+        offenders = [
+            path.relative_to(REPO_ROOT).as_posix()
+            for root in ("ops/scripts", "tools")
+            for path in sorted((REPO_ROOT / root).rglob("*.py"))
+            if own_pattern.search(path.read_text(encoding="utf-8"))
+        ]
+        self.assertEqual(offenders, [])
 
     def test_validate_frontmatter_applies_conditional_rules(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

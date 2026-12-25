@@ -16,6 +16,8 @@ from ops.scripts.core.policy_runtime import report_path
 from ops.scripts.core.yaml_runtime import (
     YamlKeyCollision,
     dump_simple_yaml,
+    frontmatter_closing_line,
+    opens_like_frontmatter,
     parse_simple_yaml,
 )
 from ops.scripts.registry.raw_capture_review_runtime import (
@@ -26,25 +28,6 @@ from ops.scripts.registry.raw_capture_review_runtime import (
 
 RAW_NORMALIZATION_RECOVERY_PATH = Path("ops/operator/raw-normalization-recovery")
 
-FRONTMATTER_END = re.compile(r"^---(?:\n|\Z)", re.MULTILINE)
-# What shows nothing on a line: Unicode whitespace other than the line break,
-# and the format characters without a glyph (soft hyphen, zero-width and
-# direction marks, byte order mark).
-_UNSEEN_FORMAT = r"\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff"
-_UNSEEN = rf"(?:[^\S\n]|[{_UNSEEN_FORMAT}])"
-_UNSEEN_NOT_INDENTATION = rf"(?:[^\S \t\n]|[{_UNSEEN_FORMAT}])"
-# Lines that show nothing may come first: a line holding only a no-break
-# space, say, looks blank to a person, and writing a new header above the block
-# under it would leave two. Four columns of indentation make the line an
-# indented code block, which is body text and not a frontmatter delimiter.
-# On the delimiter's own line, characters that do not show may stand before or
-# after the "---": the block still reads as frontmatter to a person, and the
-# parser cannot read it. The pattern is matched after the file's byte order
-# mark is taken off, so the mark cannot pass for such a character in front of
-# an indented code block.
-FRONTMATTER_LIKE_START_RE = re.compile(
-    rf"\A(?:{_UNSEEN}*\n)* {{0,3}}(?:{_UNSEEN_NOT_INDENTATION}{_UNSEEN}*)?---{_UNSEEN}*(?:\n|\Z)"
-)
 # The numeric formats the date converter reads month-first.
 MONTH_FIRST_NUMERIC_DATE_FORMATS = ("%m/%d/%Y", "%m-%d-%Y")
 FRONTMATTER_FIELD_ORDER = [
@@ -370,16 +353,23 @@ def _normalized_newlines(text: str) -> str:
 
 
 def split_frontmatter(text: str, *, preserve_invalid_header: bool = True, for_rewrite: bool = False) -> tuple[bool, dict[str, Any], str]:
-    normalized = _normalized_newlines(text)
-    if not normalized.startswith("---\n"):
-        return False, {}, normalized
+    """Split a page into its metadata and the exact text under the header.
 
-    closing = FRONTMATTER_END.search(normalized, 4)
+    The shared rule decides where the block ends. The block itself is parsed
+    here, unstripped, because a rewrite must keep its values and report key
+    collisions.
+    """
+    normalized = _normalized_newlines(text)
+    lines = normalized.split("\n")
+    try:
+        closing = frontmatter_closing_line(lines)
+    except ValueError:
+        closing = None
     if closing is None:
         return False, {}, normalized
 
-    frontmatter_text = normalized[4:closing.start()]
-    body = normalized[closing.end():]
+    frontmatter_text = "".join(f"{line}\n" for line in lines[1:closing])
+    body = "\n".join(lines[closing + 1:])
     try:
         frontmatter = parse_simple_yaml(frontmatter_text, for_rewrite=for_rewrite)
     except YamlKeyCollision:
@@ -808,9 +798,7 @@ def normalize_raw_markdown_file(vault: Path, path: Path) -> RawMarkdownNormaliza
     cleaned_body, removed_noise_classes = _cleanup_body(document, metadata)
     quality = _quality_report(vault, document, cleaned_body, removed_noise_classes)
     # The file opens like frontmatter, but no block could be read from it.
-    unreadable_frontmatter = not document.frontmatter_present and bool(
-        FRONTMATTER_LIKE_START_RE.match(_normalized_newlines(document.text).removeprefix("\ufeff"))
-    )
+    unreadable_frontmatter = not document.frontmatter_present and opens_like_frontmatter(document.text)
 
     manual_review_reasons: list[str] = []
     if unreadable_frontmatter:
