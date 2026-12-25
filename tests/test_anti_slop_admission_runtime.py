@@ -16,7 +16,6 @@ from ops.scripts.core.anti_slop_admission_runtime import (
 )
 from ops.scripts.core.gate_effect_vocabulary import GATE_EFFECTS
 from ops.scripts.core.make_target_inventory import build_report
-from ops.scripts.core.makefile_runtime import script_modules_in_shell
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_runtime import load_schema
 from ops.scripts.core.script_reachability_runtime import scan_script_references
@@ -204,6 +203,14 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
                 "\t$(PYTHON) -m ops.scripts.made\n"
                 "\t@$(PYTHON) -m ops.scripts.core.made || echo '$(PYTHON) -m ops.scripts.core.printed_by_make'\n"
                 "\t$(PYTHON) -m ops.scripts.unregistered\n"
+                "\t@echo $(SHOWN) # $(PYTHON) -m ops.scripts.core.commented_out\n"
+                "\t$(RUN) -m ops.scripts.core.shown_by_variable\n"
+                "\t$(COMMAND) --check\n"
+                "\t$(PYTHON) -c 'from ops.scripts.core import inline_in_make'\n"
+                "again: run # once; $(PYTHON) -m ops.scripts.core.commented_out\n"
+                "SHOWN = $(PYTHON) -m ops.scripts.core.shown_in_make\n"
+                "RUN = echo $(PYTHON)\n"
+                "COMMAND = $(PYTHON) -m ops.scripts.core.variable_part # $(PYTHON) -m ops.scripts.core.commented_out\n"
             ),
             "pyproject.toml": '[project.scripts]\nwiki = "ops.scripts.core.console:main"\n',
             ".github/workflows/ci.yml": (
@@ -226,6 +233,13 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
                 "            inline_part,\n"
                 "        )\n"
                 "        PY\n"
+                "        python -c 'import ops.scripts.core.argument_part'\n"
+                "        cat <<'PY'\n"
+                "        from ops.scripts.core import shown_by_step\n"
+                "        PY\n"
+                "    - shell: python\n"
+                "      run: import ops.scripts.core.python_step\n"
+                "    - run: ${{ matrix.python }} -m ops.scripts.core.matrix_step\n"
                 "  reused:\n"
                 "    uses: ./.github/workflows/other.yml\n"
             ),
@@ -250,12 +264,14 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
         }
         used = (
             "workflow_step", "action_step", "inline_part", "tool_part", "nested_tool_part",
-            "package_part", "lazy", "launched", "copied",
+            "package_part", "lazy", "launched", "copied", "variable_part", "inline_in_make",
+            "argument_part", "python_step", "matrix_step",
         )
         # The text names these modules, but nothing runs or can import them.
         unused = {
             "commented_out", "only_tested", "only_named", "workflow_name", "job_name", "step_name",
-            "step_env", "printed_by_step", "printed_by_make", "unregistered",
+            "step_env", "printed_by_step", "printed_by_make", "unregistered", "shown_in_make",
+            "shown_by_variable", "shown_by_step",
         }
         for name in (*used, *unused):
             files[f"ops/scripts/core/{name}.py"] = ""
@@ -266,32 +282,6 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
             unreached = scan_script_references(vault).unreached()
 
         self.assertEqual(unreached, {f"ops.scripts.core.{name}" for name in unused})
-
-    def test_a_command_that_is_only_printed_runs_no_module(self) -> None:
-        run = "$(PYTHON) -m ops.scripts.core.a"
-        runs = (
-            f"@{run} --check",
-            f"echo start; {run}",
-            f"printf '%s; ' start && {run}",
-            f'echo "$$({run})"',
-            f"echo `{run}`",
-            f'if {run}; then echo "ok"; fi',
-            f"echo start\n{run}",
-        )
-        prints = (
-            f"@echo {run}",
-            f'echo "first; {run}"',
-            f'printf "%s\\n" "{run}"',
-            f"echo $$(date) {run}",
-            f'if true; then echo "{run}"; fi',
-            f"(echo '{run}')",
-        )
-        for command in runs:
-            with self.subTest(runs=command):
-                self.assertEqual(script_modules_in_shell(command), {"ops.scripts.core.a"})
-        for command in prints:
-            with self.subTest(prints=command):
-                self.assertEqual(script_modules_in_shell(command), set())
 
     def test_an_unreached_module_needs_a_reason_and_a_reached_one_must_not_have_one(self) -> None:
         def violations_with(*kept: str) -> list[str]:

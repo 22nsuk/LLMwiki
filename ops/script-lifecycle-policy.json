@@ -926,6 +926,15 @@
       "replacement": "python -m ops.scripts.core.select_subagent_rung"
     },
     {
+      "canonical_module": "ops.scripts.core.shell_command_runtime",
+      "console_scripts": [],
+      "install_state": "not_installed",
+      "lifecycle": "helper",
+      "rationale": "Generated from ops_scripts_scan; lifecycle and replacement may be overridden.",
+      "removal_ready": false,
+      "replacement": "python -m ops.scripts.core.shell_command_runtime"
+    },
+    {
       "canonical_module": "ops.scripts.core.source_package_clean_extract",
       "console_scripts": [],
       "install_state": "not_installed",

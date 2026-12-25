@@ -35,11 +35,15 @@ otherwise:
   must exist in the Makefile inventory.
 - Every module under `ops/scripts` must be reached from an entry point: a Make
   recipe, a console script, a workflow or composite action step, or a file under
-  `tools/`. The check follows imports and modules started by name (`-m`), not
-  tests and not names that only stand in a string, in the `name:` of a step or
-  in what an `echo` prints. A flat name such as `ops.scripts.<stem>` counts only
-  when it is a registered import alias, because no other can be imported. A
-  module that nothing reaches, such as a command run by hand, needs a reason
+  `tools/`. The check follows imports, modules started by name (`-m`) and the
+  Python that a recipe or step hands to the interpreter (`-c`, `python - <<`).
+  Tests do not count, and neither does a name that only stands in a string, in
+  the `name:` of a step or in text that a command prints or writes. A flat name
+  such as `ops.scripts.<stem>` counts only when it is a registered import alias,
+  because no other can be imported. A command in a form that
+  `ops/scripts/core/shell_command_runtime.py` does not recognize counts for
+  nothing, so the check asks about it instead of passing it.
+- A module that nothing reaches, such as a command run by hand, needs a reason
   under `kept_without_entry_point` in `ops/script-lifecycle-overrides.json`; what
   it uses is then covered too. The reason must go when an entry point reaches the
   module. The `rationale` in the generated policy only names the sources an entry

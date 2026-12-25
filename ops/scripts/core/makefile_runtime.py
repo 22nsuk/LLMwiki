@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from .shell_command_runtime import python_starts
+
 INCLUDE_RE = re.compile(r"^(?P<optional>-)?include\s+(?P<paths>.+)$")
-SCRIPT_MODULE_RE = re.compile(
-    r"-m\s+(ops\.scripts\.[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)\b"
-)
-SHELL_KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{"})
 VARIABLE_ASSIGNMENT_RE = re.compile(
     r"^(?P<name>[A-Za-z0-9_.-]+)\s*(?P<operator>\?=|:=|\+=|=)\s*(?P<value>.*)$"
 )
@@ -138,96 +137,29 @@ def _target_names(line: str) -> list[str]:
     return [item.strip() for item in target_text.split() if item.strip()]
 
 
-def without_shell_comment(text: str) -> str:
-    comment_index = text.find("#")
-    if comment_index < 0:
-        return text
-    before_comment = text[:comment_index]
-    if (
-        not before_comment.strip()
-        or before_comment[-1].isspace()
-        or before_comment[-1] == ";"
-    ):
-        return before_comment
-    return text
+def _without_comment(value: str) -> str:
+    """Drop the comment that ends the value of a Make variable."""
+    return re.split(r"(?:^|(?<=[\s;]))#", value, maxsplit=1)[0]
 
 
-def _is_only_printed(text: str, position: int) -> bool:
-    """Tell whether ``position`` stands in what an ``echo`` or ``printf`` shows.
-
-    A command substitution among the arguments does run, so it counts as a
-    command of its own.
-    """
-    quote = ""
-    starts = [0]
-    index = 0
-    while index < position:
-        character = text[index]
-        if character == "\\" and quote != "'":
-            index += 2
-            continue
-        if quote != "'" and text.startswith("$(", index):
-            starts.append(index + 2)
-            index += 2
-            continue
-        if character == ")" and len(starts) > 1:
-            starts.pop()
-        elif character == "`" and quote != "'":
-            starts[-1] = index + 1
-        elif quote:
-            quote = "" if character == quote else quote
-        elif character in "\"'":
-            quote = character
-        elif character in ";&|(\n":
-            starts[-1] = index + 1
-        index += 1
-    words = (word.lstrip("@-+") for word in text[starts[-1] : position].split())
-    command = next((word for word in words if word and word not in SHELL_KEYWORDS), "")
-    return command in {"echo", "printf"}
-
-
-def script_modules_in_shell(text: str) -> set[str]:
-    """Return the script modules that the commands in a shell text run with ``-m``."""
-    return {
-        match.group(1)
-        for match in SCRIPT_MODULE_RE.finditer(text)
-        if not _is_only_printed(text, match.start())
-    }
-
-
-def _modules_in_text(
+def _with_variable_values(
     text: str,
     assignments: dict[str, list[str]],
     *,
-    seen_variables: frozenset[str] = frozenset(),
-) -> set[str]:
-    text = without_shell_comment(text)
-    modules = script_modules_in_shell(text)
-    for match in VARIABLE_REFERENCE_RE.finditer(text):
-        variable = _variable_name(match)
-        if not variable or variable in seen_variables:
-            continue
-        for value in assignments.get(variable, []):
-            modules.update(
-                _modules_in_text(
-                    value,
-                    assignments,
-                    seen_variables=seen_variables | {variable},
-                )
-            )
-    return modules
+    expanding: frozenset[str] = frozenset(),
+) -> str:
+    """Put the values of Make variables in their places, as Make hands them to the shell."""
 
+    def value(match: re.Match[str]) -> str:
+        name = _variable_name(match)
+        if name in expanding or name not in assignments:
+            return match.group(0)
+        return " ".join(
+            _with_variable_values(_without_comment(part), assignments, expanding=expanding | {name})
+            for part in assignments[name]
+        )
 
-def _record_modules(
-    modules_by_target: dict[str, set[str]],
-    targets: list[str],
-    recipe_text: str,
-    assignments: dict[str, list[str]],
-) -> None:
-    if not targets:
-        return
-    for module in _modules_in_text(recipe_text, assignments):
-        modules_by_target.setdefault(module, set()).update(targets)
+    return VARIABLE_REFERENCE_RE.sub(value, text)
 
 
 def _read_makefile_lines(vault: Path) -> list[str]:
@@ -260,50 +192,38 @@ def _makefile_assignments(lines: list[str]) -> dict[str, list[str]]:
     return assignments
 
 
-def makefile_script_module_targets(vault: Path) -> dict[str, list[str]]:
-    lines = _read_makefile_lines(vault)
-    assignments = _makefile_assignments(lines)
-    modules: dict[str, set[str]] = {}
-    current_targets: list[str] = []
-    continuation_targets: list[str] = []
-
+def makefile_recipes(vault: Path) -> Iterator[tuple[list[str], str]]:
+    """Yield the shell text of every recipe line with the targets it belongs to."""
+    source = _read_makefile_lines(vault)
+    assignments = _makefile_assignments(source)
+    lines = iter(source)
+    targets: list[str] = []
     for line in lines:
-        if continuation_targets:
-            recipe_text = line[1:] if line.startswith("\t") else line
-            _record_modules(modules, continuation_targets, recipe_text, assignments)
-            if not recipe_text.rstrip().endswith("\\"):
-                continuation_targets = []
-            continue
-
+        while line.rstrip().endswith("\\") and (following := next(lines, None)) is not None:
+            line = line.rstrip() + "\n" + following.removeprefix("\t")
+        recipe = ""
         if line.startswith("\t"):
-            recipe_text = line[1:]
-            _record_modules(modules, current_targets, recipe_text, assignments)
-            continuation_targets = (
-                list(current_targets) if recipe_text.rstrip().endswith("\\") else []
-            )
-            continue
-
-        stripped = line.strip()
-        if (
-            not stripped
-            or stripped.startswith(("#", ".PHONY:"))
+            recipe = line
+        elif (
+            not line.strip()
+            or line.lstrip().startswith(("#", ".PHONY:"))
             or VARIABLE_ASSIGNMENT_RE.match(line) is not None
         ):
-            current_targets = []
-            continue
-
-        if ":" in line:
-            current_targets = _target_names(line)
-            _prerequisites, separator, recipe_text = line.partition(";")
-            if separator:
-                _record_modules(modules, current_targets, recipe_text, assignments)
-                continuation_targets = (
-                    list(current_targets) if recipe_text.rstrip().endswith("\\") else []
-                )
+            targets = []
         else:
-            current_targets = []
+            rule, _separator, recipe = line.partition(";")
+            targets = _target_names(rule)
+            if "#" in rule:  # The rest of the line is a comment.
+                recipe = ""
+        if targets and recipe.strip():
+            # "@", "-" and "+" in front of a recipe line speak to Make.
+            yield targets, _with_variable_values(recipe.lstrip("\t @+-"), assignments)
 
-    return {
-        module: sorted(target for target in targets if target)
-        for module, targets in sorted(modules.items())
-    }
+
+def makefile_script_module_targets(vault: Path) -> dict[str, list[str]]:
+    modules: dict[str, set[str]] = {}
+    for targets, command in makefile_recipes(vault):
+        for start in python_starts(command):
+            if start.module.startswith("ops.scripts."):
+                modules.setdefault(start.module, set()).update(targets)
+    return {module: sorted(targets) for module, targets in sorted(modules.items())}

@@ -12,19 +12,12 @@ from typing import Any
 import yaml
 
 from .._compatibility_alias_policy import discover_flat_reexport_targets
-from .makefile_runtime import (
-    makefile_script_module_targets,
-    script_modules_in_shell,
-    without_shell_comment,
-)
+from .makefile_runtime import makefile_recipes
 from .script_lifecycle_policy import project_scripts
+from .shell_command_runtime import PythonStart, python_starts
 from .workflow_action_pins import workflow_files
 
-# An import statement in the Python that a step hands to the interpreter.
-INLINE_IMPORT_RE = re.compile(
-    r"^[ \t]*(?:from|import)[ \t]+(ops\.scripts[\w.]*)(?:[ \t]+import[ \t]+(\([^)]*\)|[^\n;]+))?",
-    re.MULTILINE,
-)
+WORKFLOW_EXPRESSION_RE = re.compile(r"\$\{\{\s*(.*?)\s*\}\}", re.DOTALL)
 
 
 def _module_name(vault: Path, path: Path) -> str:
@@ -65,16 +58,31 @@ def _launched_names(node: ast.AST, package: list[str]) -> Iterator[str]:
         yield ".".join([*package, str(node.args[0].value).removesuffix(".py")])
 
 
-def _referenced_names(path: Path, package: list[str]) -> set[str]:
+def _names_in_tree(tree: ast.AST, package: list[str]) -> set[str]:
     names: set[str] = set()
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+    for node in ast.walk(tree):
         names.update(_imported_names(node, package))
         names.update(_launched_names(node, package))
     return names
 
 
-def _step_commands(document: Any) -> Iterator[str]:
-    """Yield what the steps of a workflow or a composite action run.
+def _referenced_names(path: Path, package: list[str]) -> set[str]:
+    return _names_in_tree(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)), package)
+
+
+def _started_names(starts: Iterable[PythonStart]) -> set[str]:
+    names: set[str] = set()
+    for start in starts:
+        names.add(start.module)
+        try:
+            names.update(_names_in_tree(ast.parse(start.code), []))
+        except (SyntaxError, ValueError):
+            continue  # Code that a shell variable completes cannot be read here.
+    return names
+
+
+def _step_starts(document: Any) -> Iterator[PythonStart]:
+    """Yield the Python that the steps of a workflow or a composite action start.
 
     The rest of the file, such as the name of a step, runs nothing.
     """
@@ -82,25 +90,22 @@ def _step_commands(document: Any) -> Iterator[str]:
         return
     for holder in (*(document.get("jobs") or {}).values(), document.get("runs") or {}):
         for step in holder.get("steps") or []:
-            if "run" in step:
-                yield "\n".join(without_shell_comment(line) for line in str(step["run"]).splitlines())
-
-
-def _names_in_step(command: str) -> set[str]:
-    names = script_modules_in_shell(command)
-    for base, imported in INLINE_IMPORT_RE.findall(command):
-        names.add(base)
-        names.update(f"{base}.{name}" for name in re.findall(r"\w+", imported))
-    return names
+            # An expression such as "${{ matrix.python }}" is one word to the shell.
+            command = WORKFLOW_EXPRESSION_RE.sub(r"${{\1}}", str(step.get("run", "")))
+            if str(step.get("shell", "")).startswith("python"):
+                yield PythonStart(code=command)
+            else:
+                yield from python_starts(command)
 
 
 def _entry_point_names(vault: Path) -> set[str]:
-    names = set(makefile_script_module_targets(vault))
+    names: set[str] = set()
+    for _targets, command in makefile_recipes(vault):
+        names.update(_started_names(python_starts(command)))
     names.update(target.split(":", maxsplit=1)[0].strip() for target in project_scripts(vault).values())
     for path in workflow_files(vault):
         with path.open(encoding="utf-8") as stream:
-            for command in _step_commands(yaml.safe_load(stream)):
-                names.update(_names_in_step(command))
+            names.update(_started_names(_step_starts(yaml.safe_load(stream))))
     for path in sorted((vault / "tools").rglob("*.py")):
         names.update(_referenced_names(path, list(path.parent.relative_to(vault).parts)))
     return names
