@@ -24,8 +24,9 @@ DEFINITION_RE = re.compile(
     rf"(?:override\s+)?define\s+(?P<name>[^\s:#=?+!]+)\s*{_OPERATOR}?"
 )
 RULE_RE = re.compile(r"(?P<targets>[^:=#]+?)\s*::?(?!=)(?P<rest>.*)", re.DOTALL)
-# "$(NAME)", "${NAME}" and "$(call NAME,...)".
+# An odd number of backslashes at the end: the last one is not itself escaped.
 CONTINUED_RE = re.compile(r"(?<!\\)(?:\\\\)*\\$")
+# "$(NAME)", "${NAME}" and "$(call NAME,...)".
 REFERENCE_RE = re.compile(
     r"\$\((?P<paren>[\w.-]+)\)|\$\{(?P<brace>[\w.-]+)\}|\$\(call\s+(?P<call>[\w.-]+)[^()]*\)"
 )
