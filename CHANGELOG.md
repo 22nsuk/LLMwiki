@@ -36,6 +36,11 @@
   `--overwrite-existing` still writes there, by replacing.
 - Raw registry parsing rejects an entry that gives a field more than once,
   instead of keeping the last value and dropping the others without a word.
+- The anti-slop admission check fails when nothing outside the tests uses a
+  module under `ops/scripts`: no Make target, console script, workflow step,
+  file under `tools/` or other module. It used to ask for a rationale that the
+  policy generator filled in for every module, so it could not fail. Commands
+  run by hand carry a written reason in `ops/script-lifecycle-overrides.json`.
 - Removed code that no Make target, console script, tool or CI job uses: unused
   re-exports and functions, two runtime modules, the one-off alias import
   codemod, which has no flat import left to rewrite, and the Make aliases

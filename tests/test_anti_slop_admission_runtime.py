@@ -12,11 +12,13 @@ import pytest
 from ops.scripts.core.anti_slop_admission_runtime import (
     validate_operator_inventory_admission,
     validate_script_lifecycle_admission,
+    validate_script_reachability,
 )
 from ops.scripts.core.gate_effect_vocabulary import GATE_EFFECTS
 from ops.scripts.core.make_target_inventory import build_report
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_runtime import load_schema
+from ops.scripts.core.script_reachability_runtime import scan_script_references
 from tests.minimal_vault_runtime import REPO_ROOT, seed_minimal_vault
 
 pytestmark = [pytest.mark.public, pytest.mark.report_contract]
@@ -183,6 +185,87 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
 
         self.assertEqual(len(violations), 1)
         self.assertEqual(violations[0]["field"], "path")
+
+    def _write_script_tree(self, vault: Path, files: dict[str, str]) -> None:
+        for relative_path, text in files.items():
+            path = vault / relative_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+    def test_reachability_follows_every_kind_of_entry_point_and_use(self) -> None:
+        files = {
+            "Makefile": "run:\n\t$(PYTHON) -m ops.scripts.made\n",
+            "pyproject.toml": '[project.scripts]\nwiki = "ops.scripts.core.console:main"\n',
+            ".github/workflows/ci.yml": (
+                "      run: python -m ops.scripts.core.workflow_step --out x\n"
+                "      # python -m ops.scripts.core.commented_out\n"
+            ),
+            "tools/check.py": "from ops.scripts.core import tool_part\n",
+            "tests/test_x.py": "from ops.scripts.core import only_tested\n",
+            "ops/scripts/__init__.py": "",
+            "ops/scripts/core/__init__.py": "from . import package_part\n",
+            "ops/scripts/core/made.py": (
+                "def main():\n"
+                "    from .lazy import value\n"
+                '    run([PYTHON, "-m", "ops.scripts.launched"])\n'
+                '    copy(Path(__file__).with_name("copied.py"))\n'
+                '    PRODUCER = "ops.scripts.core.only_named"\n'
+            ),
+            "ops/scripts/core/console.py": "import ops.scripts.release.absolute\n",
+            "ops/scripts/release/absolute.py": "",
+        }
+        for name in (
+            "workflow_step", "commented_out", "tool_part", "only_tested", "package_part",
+            "lazy", "launched", "copied", "only_named",
+        ):
+            files[f"ops/scripts/core/{name}.py"] = ""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            self._write_script_tree(vault, files)
+
+            unreached = scan_script_references(vault).unreached()
+
+        self.assertEqual(
+            unreached,
+            {f"ops.scripts.core.{name}" for name in ("commented_out", "only_tested", "only_named")},
+        )
+
+    def test_an_unreached_module_needs_a_reason_and_a_reached_one_must_not_have_one(self) -> None:
+        def violations_with(*kept: str) -> list[str]:
+            with tempfile.TemporaryDirectory() as temp_dir:
+                vault = Path(temp_dir)
+                overrides = {
+                    "$schema": "ops/schemas/script-lifecycle-overrides.schema.json",
+                    "version": 1,
+                    "description": "test",
+                    "overrides": [],
+                    "kept_without_entry_point": [
+                        {"canonical_module": f"ops.scripts.core.{name}", "reason": "Run by hand."}
+                        for name in kept
+                    ],
+                }
+                self._write_script_tree(
+                    vault,
+                    {
+                        "Makefile": "run:\n\t$(PYTHON) -m ops.scripts.core.made\n",
+                        "ops/scripts/core/made.py": "",
+                        "ops/scripts/core/by_hand.py": "from .by_hand_part import x\n",
+                        "ops/scripts/core/by_hand_part.py": "",
+                        "ops/script-lifecycle-overrides.json": json.dumps(overrides),
+                    },
+                )
+                return [
+                    f"{item['surface'].rpartition('.')[2]}: {item['message'].split(';')[0]}"
+                    for item in validate_script_reachability(vault)
+                ]
+
+        unused = "no Make target, console script, workflow step, tool or other module uses this module"
+        self.assertEqual(violations_with(), [f"by_hand: {unused}", f"by_hand_part: {unused}"])
+        self.assertEqual(violations_with("by_hand"), [])
+        self.assertEqual(
+            violations_with("by_hand", "made", "removed"),
+            ["made: an entry point reaches this module", "removed: this module does not exist"],
+        )
 
     def test_make_inventory_derives_script_lifecycle_when_stored_policy_is_absent(
         self,

@@ -14,9 +14,12 @@ from ops.scripts.core.schema_constants_runtime import (
 )
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
 from ops.scripts.core.script_lifecycle_policy import (
+    DEFAULT_OVERRIDES,
     ScriptLifecyclePolicyError,
     load_script_lifecycle_policy,
+    modules_kept_without_entry_point,
 )
+from ops.scripts.core.script_reachability_runtime import scan_script_references
 
 OPERATOR_INVENTORY_PATH = "ops/make-target-inventory-operator.json"
 SCRIPT_LIFECYCLE_POLICY_PATH = "ops/script-lifecycle-policy.json"
@@ -161,8 +164,6 @@ def validate_script_lifecycle_admission(
                     f"canonical module path `{derived_path}` does not exist",
                 )
             )
-        if not _non_empty(module.get("rationale")):
-            violations.append(_violation(surface, "rationale", "rationale is required"))
         if not _non_empty(module.get("replacement")) and module.get("lifecycle") != "public_cli":
             violations.append(_violation(surface, "replacement", "replacement is required"))
         if bool(module.get("removal_ready")) and _parse_calendar_date(module.get("remove_after")) is None:
@@ -181,6 +182,32 @@ def validate_script_lifecycle_admission(
         if expired is not None:
             violations.append(expired)
     return violations
+
+
+def validate_script_reachability(vault: Path) -> list[dict[str, str]]:
+    """Require a written reason for every module that no entry point reaches.
+
+    The generated policy cannot give one: it describes whatever is in the tree.
+    What a module with a reason uses counts as reached through it.
+    """
+    kept = modules_kept_without_entry_point(vault)
+    references = scan_script_references(vault)
+    unused = references.unreached()
+    messages = dict.fromkeys(
+        references.unreached(also_run=kept),
+        "no Make target, console script, workflow step, tool or other module uses this "
+        "module; connect it, remove it, or record here why it stays",
+    )
+    for module in kept - unused:
+        messages[module] = (
+            "an entry point reaches this module; remove the reason for keeping it without one"
+            if module in references.uses
+            else "this module does not exist; remove its reason"
+        )
+    return [
+        _violation(f"{DEFAULT_OVERRIDES}#{module}", "kept_without_entry_point", message)
+        for module, message in sorted(messages.items())
+    ]
 
 
 def _cli_surface_inventory_report(
@@ -274,6 +301,7 @@ def evaluate_anti_slop_admission(
                 vault=vault.resolve(),
             )
         )
+        violations.extend(validate_script_reachability(vault.resolve()))
 
     operator_path = vault / OPERATOR_INVENTORY_PATH
     operator_payload = _read_json_object(operator_path)

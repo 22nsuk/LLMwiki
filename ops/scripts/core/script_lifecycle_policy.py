@@ -104,12 +104,12 @@ def _resolve_module_path(vault: Path, module_name: str) -> str:
     return ""
 
 
-def _canonical_module(vault: Path, module_name: str) -> str:
+def canonical_script_module(vault: Path, module_name: str) -> str:
     path = _resolve_module_path(vault, module_name)
     return _canonical_module_from_path(path) if path else module_name
 
 
-def _project_scripts(vault: Path) -> dict[str, str]:
+def project_scripts(vault: Path) -> dict[str, str]:
     path = vault / "pyproject.toml"
     if not path.is_file():
         return {}
@@ -123,10 +123,10 @@ def _project_scripts(vault: Path) -> dict[str, str]:
 
 def _project_scripts_by_module(vault: Path) -> dict[str, list[str]]:
     modules: dict[str, set[str]] = {}
-    for command, target in _project_scripts(vault).items():
+    for command, target in project_scripts(vault).items():
         module = str(target).split(":", maxsplit=1)[0].strip()
         if module:
-            modules.setdefault(_canonical_module(vault, module), set()).add(command)
+            modules.setdefault(canonical_script_module(vault, module), set()).add(command)
     return {
         module: sorted(commands)
         for module, commands in sorted(modules.items())
@@ -136,7 +136,7 @@ def _project_scripts_by_module(vault: Path) -> dict[str, list[str]]:
 def _makefile_script_module_targets(vault: Path) -> dict[str, list[str]]:
     modules: dict[str, set[str]] = {}
     for module, targets in makefile_script_module_targets(vault).items():
-        modules.setdefault(_canonical_module(vault, module), set()).update(targets)
+        modules.setdefault(canonical_script_module(vault, module), set()).update(targets)
     return {
         module: sorted(target for target in targets if target)
         for module, targets in sorted(modules.items())
@@ -313,6 +313,12 @@ def _policy_inputs(
             + ", ".join(extra_overrides)
         )
     return entries, override_records
+
+
+def modules_kept_without_entry_point(vault: Path) -> set[str]:
+    """Return the modules whose place in the tree a person has accounted for."""
+    kept = _read_overrides(vault.resolve()).get("kept_without_entry_point", [])
+    return {str(item["canonical_module"]) for item in kept if str(item["reason"]).strip()}
 
 
 def redundant_override_fields(

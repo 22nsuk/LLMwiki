@@ -908,6 +908,15 @@
       "replacement": "make goal-runtime-closeout-candidate-script-output-surfaces"
     },
     {
+      "canonical_module": "ops.scripts.core.script_reachability_runtime",
+      "console_scripts": [],
+      "install_state": "not_installed",
+      "lifecycle": "helper",
+      "rationale": "Generated from ops_scripts_scan; lifecycle and replacement may be overridden.",
+      "removal_ready": false,
+      "replacement": "python -m ops.scripts.core.script_reachability_runtime"
+    },
+    {
       "canonical_module": "ops.scripts.core.select_subagent_rung",
       "console_scripts": [],
       "install_state": "not_installed",

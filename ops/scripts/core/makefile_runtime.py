@@ -137,7 +137,7 @@ def _target_names(line: str) -> list[str]:
     return [item.strip() for item in target_text.split() if item.strip()]
 
 
-def _without_shell_comment(text: str) -> str:
+def without_shell_comment(text: str) -> str:
     comment_index = text.find("#")
     if comment_index < 0:
         return text
@@ -157,7 +157,7 @@ def _modules_in_text(
     *,
     seen_variables: frozenset[str] = frozenset(),
 ) -> set[str]:
-    text = _without_shell_comment(text)
+    text = without_shell_comment(text)
     modules = set(SCRIPT_MODULE_RE.findall(text))
     for match in VARIABLE_REFERENCE_RE.finditer(text):
         variable = _variable_name(match)
