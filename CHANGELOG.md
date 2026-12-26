@@ -67,6 +67,10 @@
 - The external report action matrix recommends only Make targets that exist, and
   the queue-unblock proposal for `mutation_proposal_runtime` names the test files
   that hold its tests instead of one that ran none.
+- A test names every module under `ops/scripts` that no command starts and no
+  other file imports, unless the test gives a reason for keeping it. The
+  admission check for a `rationale` is gone: the generator writes one for every
+  module, so it always passed.
 
 ## 2026-11 — Raw intake admission and capture review
 

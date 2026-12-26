@@ -33,8 +33,7 @@ otherwise:
 
 - Operator inventory entries require `purpose` and `replacement`; each `target`
   must exist in the Makefile inventory.
-- Lifecycle modules require `rationale`; `replacement` is required except when
-  `lifecycle` is `public_cli`.
+- Lifecycle modules require `replacement`, except when `lifecycle` is `public_cli`.
 - Runnable script surfaces discovered from pyproject scripts, Make
   `python -m ops.scripts...` calls, or direct fallback markers must resolve to
   an `ops/scripts` file and have a lifecycle policy entry.
@@ -53,6 +52,11 @@ otherwise:
 
 Regression coverage: `tests/test_anti_slop_admission_runtime.py` and
 `tests/test_make_target_inventory.py`.
+
+`tests/test_script_modules_in_use.py` fails when a module under `ops/scripts` is
+neither started by a command nor imported by another file. It lists the modules
+that stay without such a use, each with the reason. It compares names, so a
+command that is only printed counts as a use.
 
 ## Retirement rule
 
