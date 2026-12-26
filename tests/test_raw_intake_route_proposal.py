@@ -407,6 +407,23 @@ source: "https://example.test/source"
         self.assertEqual(observed["matrix_raw_path_matches_source_page_raw_path"], "raw/source.md")
         self.assertEqual(identity["status"], "pass")
 
+    def test_route_identity_audit_does_not_read_sections_from_the_header(self) -> None:
+        raw = "---\ntitle: Stable Identity\nsource: https://example.test/source\n---\n"
+        example = "## Source\n#- `raw/source.md`\n#- <https://example.test/source>\n"
+        other = "\n## Title\nStable Identity\n\n## Source\n- `raw/other.md`\n- <https://other.test/>\n"
+        for name, source_page, status in (
+            ("another document", f"---\n{example}page_type: source\n---\n{other}", "fail"),
+            ("no source", f"---\n{example}page_type: source\n---\n\n## Title\nStable Identity\n", "fail"),
+            (
+                "the same document",
+                f"---\n{example}page_type: source\n---\n"
+                + other.replace("raw/other.md", "raw/source.md").replace("other.test/", "example.test/source"),
+                "pass",
+            ),
+        ):
+            with self.subTest(case=name):
+                self.assertEqual(self._identity_audit_for(raw=raw, source_page=source_page)["status"], status)
+
     def test_route_identity_audit_fails_on_a_header_it_cannot_read(self) -> None:
         good = "---\ntitle: Stable Identity\nsource: https://example.test/source\nraw_path: raw/source.md\n---\n"
         section = "\n## Title\nStable Identity\n\n## Source\n- <https://example.test/source>\n"

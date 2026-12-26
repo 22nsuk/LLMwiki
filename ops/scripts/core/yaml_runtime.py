@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from copy import deepcopy
+from functools import lru_cache
 from typing import Any
 
 try:
@@ -242,6 +243,20 @@ def frontmatter_closing_line(lines: list[str]) -> int | None:
         if _is_frontmatter_delimiter(lines[index]):
             return index
     raise ValueError("unterminated frontmatter block")
+
+
+@lru_cache(maxsize=1)  # A page is asked for one section after another.
+def page_body(text: str) -> str:
+    """Return the text under a page's header, where its headings and sections stand.
+
+    In the header a "## Source" line is a comment. Where there is no header, or
+    nothing closes it, that is the whole page. The fields are not read.
+    """
+    try:
+        closing = frontmatter_closing_line(page_lines(text))
+    except ValueError:
+        return text
+    return text if closing is None else text_below(text, closing + 1)
 
 
 # A line as PyYAML counts it, with its break. A page has fewer of them: there

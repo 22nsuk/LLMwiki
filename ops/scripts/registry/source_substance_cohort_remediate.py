@@ -35,6 +35,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         validate_or_raise,
     )
     from ops.scripts.core.source_trace_runtime import extract_source_trace_refs
+    from ops.scripts.core.yaml_runtime import page_body
     from ops.scripts.eval.source_page_substance_runtime import (
         evaluate_source_page_substance,
     )
@@ -71,6 +72,7 @@ else:
         validate_or_raise,
     )
     from ops.scripts.core.source_trace_runtime import extract_source_trace_refs
+    from ops.scripts.core.yaml_runtime import page_body
     from ops.scripts.eval.source_page_substance_runtime import (
         evaluate_source_page_substance,
     )
@@ -181,16 +183,17 @@ def _discover_source_pages(vault: Path) -> list[Path]:
 
 
 def _replace_section(text: str, heading: str, body: str) -> str:
-    heading_match = re.search(rf"^##\s+{re.escape(heading)}\s*$", text, re.MULTILINE)
+    page = page_body(text)
+    heading_match = re.search(rf"^##\s+{re.escape(heading)}\s*$", page, re.MULTILINE)
     if heading_match is None:
         return text
-    next_heading = re.search(r"^#{1,2}\s+", text[heading_match.end() :], re.MULTILINE)
+    next_heading = re.search(r"^#{1,2}\s+", page[heading_match.end() :], re.MULTILINE)
     end = (
         heading_match.end() + next_heading.start()
         if next_heading is not None
-        else len(text)
+        else len(page)
     )
-    return text[: heading_match.end()] + f"\n\n{body}\n\n" + text[end:]
+    return text.removesuffix(page) + page[: heading_match.end()] + f"\n\n{body}\n\n" + page[end:]
 
 
 def _extract_raw_text(

@@ -37,6 +37,7 @@ from ops.scripts.registry.raw_registry_runtime import (
 from ops.scripts.registry.raw_registry_shard_policy_sync import (
     SCHEMA_PATH,
     build_report,
+    discover_raw_registry_shards,
     main as sync_main,
     write_policy,
 )
@@ -164,6 +165,21 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
         self.assertEqual(report["status"], "pass")
         self.assertEqual(report["summary"]["drift_count"], 0)
         self.assertEqual(validate_with_schema(report, load_schema(SCHEMA_PATH)), [])
+
+    def test_a_comment_in_the_header_is_no_required_section(self) -> None:
+        relative = "system/system-raw-registry/wiki/new-test-shard.md"
+        page = _new_shard_page(relative)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            shard = vault / relative
+            shard.parent.mkdir(parents=True)
+            shard.write_text(page.replace("---\n", "---\n## Not a section\n", 1), encoding="utf-8")
+
+            found = discover_raw_registry_shards(vault)
+
+        self.assertEqual(
+            found[0]["required_sections"], ["Summary", "Registered raw sources", "Related pages", "Source trace"]
+        )
 
     def test_export_rejects_omitted_nested_shards_until_policy_is_restored(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -559,6 +575,12 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
                 page.replace("---\n", "-\u200b--\n", 1),
                 "has shard frontmatter",
             ),
+            "indented delimiter": ("    " + page, "has shard frontmatter"),
+            "indented header": (
+                "".join(f"\t{line}\n" for line in page.split("\n\n# ")[0].splitlines()) + page.split("\n---\n")[1],
+                "has shard frontmatter",
+            ),
+            "block not closed": (page.replace("\n---\n\n# ", "\n\n# ", 1), "frontmatter that cannot be read"),
             "byte order mark, no entries": ("\ufeff" + empty, "has shard frontmatter"),
             "byte order mark, block not closed": (
                 "\ufeff" + page.replace("\n---\n\n# ", "\n\n# ", 1),
@@ -713,6 +735,14 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
                     f'\ufeff---\ntitle: "Working note"\npage_type: "note"\n---\n\n{body}'
                 ),
                 "text above a shard header": f"draft\n{_new_shard_page(note.relative_to(vault).as_posix())}{body}",
+                # Its closing dashes stand as far in as its opening ones.
+                "code example": f"    ---\n    title: Example\n    ---\n\n{body}",
+                "code example under a blank line": f"\n    ---\n    title: Example\n    ---\n\n{body}",
+                "code example with tabs": f"\t---\n\tparent:\n\t\tchild: Example\n\t---\n\n{body}",
+                "code example with tabs and spaces": f"\t---\n    title: Example\n  \t---\n\n{body}",
+                "code example with dashes in a value": (
+                    f"    ---\n    title: |\n      ---\n    page: Example\n    ---\n\n{body}"
+                ),
             }
             for label, content in notes.items():
                 with self.subTest(note=label):

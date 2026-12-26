@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ops.scripts.core.yaml_runtime import page_body
 from ops.scripts.eval.wiki_page_runtime import section_body
 
 GENERIC_OPEN_QUESTION_FINGERPRINTS = (
@@ -32,7 +33,7 @@ def _page_title(text: str) -> str:
     title_section = (section_body(text, "Title") or "").strip()
     if title_section:
         return title_section.splitlines()[0].strip()
-    for line in text.splitlines():
+    for line in page_body(text).splitlines():
         stripped = line.strip()
         if stripped.startswith("# "):
             return stripped[2:].strip()

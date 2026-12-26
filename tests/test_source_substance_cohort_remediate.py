@@ -342,6 +342,15 @@ class SourceSubstanceCohortRemediateTest(unittest.TestCase):
         self.assertEqual(report["entries"][0]["status"], "operator_review")
         self.assertEqual(report["entries"][0]["reason_codes"], ["raw_frontmatter_unreadable"])
 
+    def test_section_repair_leaves_a_comment_in_the_header_alone(self) -> None:
+        header = "---\n## Summary\ntitle: Page\n---\n\n"
+
+        self.assertEqual(
+            remediation._replace_section(header + "## Summary\nold\n\n## Key points\n- kept\n", "Summary", "new"),
+            header + "## Summary\n\nnew\n\n## Key points\n- kept\n",
+        )
+        self.assertEqual(remediation._replace_section(header + "text\n", "Summary", "new"), header + "text\n")
+
     def test_missing_raw_path_is_operator_review(self) -> None:
         page = self._write_page(raw_path="raw/does-not-exist.md")
         before = page.read_bytes()

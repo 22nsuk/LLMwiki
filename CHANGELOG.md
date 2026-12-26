@@ -35,7 +35,9 @@
   opens or closes a header anywhere; a page whose first line is a `---` after one
   to three spaces is refused. One page with invalid YAML in its header no longer
   stops lint and evaluation of the whole vault; lint reports it as
-  `invalid_frontmatter`.
+  `invalid_frontmatter`. A `## Source` comment in a header is no longer taken for
+  a section of the page, neither when sections are read nor when they are
+  rewritten. Shard discovery names the file whose header cannot be read.
 - Raw intake promotion rejects page stems that contain path separators, and
   `render` refuses to replace an existing wiki page unless a refresh declares it
   as `target_stem` or `--overwrite-existing` is passed. The check uses the path

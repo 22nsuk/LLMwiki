@@ -355,6 +355,13 @@ is refused; with four or more spaces or a tab it is a code block and the page ha
 no header. Below an opening delimiter it is text of the header, which then ends
 at a later delimiter or is refused because none follows.
 
+The sections of a page stand under its header. A `## Source` line in the header
+is a YAML comment, so no command reads it as a section, rewrites it or counts it
+among the required ones. Under the raw registry shard root a note may open with
+an indented example of a header. It is read without its indentation, and the
+file is refused only when the example is a shard's header or cannot be read,
+because a shard that is passed over would drop its registrations.
+
 No command falls back to lines that look like metadata when a header cannot be
 read. The route proposal and absorption closeout add a failing
 `raw_frontmatter_readable` or `source_page_frontmatter_readable` check to the

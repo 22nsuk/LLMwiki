@@ -10,6 +10,7 @@ from ops.scripts.eval.wiki_page_runtime import (
     heading_body,
     open_question_severity_counts,
     required_sections_for_page,
+    section_exists,
     source_trace_item_count,
 )
 from tests.minimal_vault_runtime import seed_minimal_vault
@@ -53,6 +54,17 @@ line two
         self.assertIn("line one", body)
         self.assertIn("### Detail", body)
         self.assertNotIn("## Related pages", body)
+
+    def test_a_heading_in_the_header_is_a_comment_and_no_section(self) -> None:
+        header = "---\n## Summary\n# in the header\ntitle: Page\n---\n"
+        section = "\n## Summary\nin the body\n"
+
+        self.assertEqual(heading_body(header + section, "Summary"), "\nin the body\n")
+        self.assertTrue(section_exists(header + section, "Summary"))
+        self.assertIsNone(heading_body(header + "text\n", "Summary"))
+        self.assertFalse(section_exists(header + "text\n", "Summary"))
+        # With no end to the header nothing tells it from the page.
+        self.assertTrue(section_exists(header.removesuffix("---\n") + "text\n", "Summary"))
 
     def test_source_trace_item_count_supports_refs_and_plain_bullets(self) -> None:
         self.assertEqual(
