@@ -659,6 +659,13 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
             "shard, closed block with a line that YAML cannot read": (
                 "\ufeff---\n" + quoted.replace('corpus: "system"', 'corpus: "system') + f"\n---\n{rest}"
             ),
+            # YAML takes no tab for indentation, so what stands behind one is not known.
+            "shard, role keys behind a tab": (
+                f"\ufeff---\ntitle: A\nroles:\n\tpage_type: registry-shard\n\tspecial_role: raw-registry-shard\n---\n{rest}"
+            ),
+            "note, code example with a tab in front of a key": (
+                f"\t---\n\tparent:\n\t\tchild: Example\n\t---\n\n{body}"
+            ),
             "note, one rule": f"\n---\n{body}",
             "note, rules around text": f"\ufeff---\ntext\n---\n{body}",
             "note, rules around text, YAML example in the body": f"\n---\ntext\n---\n{body}{example}",
@@ -742,7 +749,7 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
                 # Its closing dashes stand as far in as its opening ones.
                 "code example": f"    ---\n    title: Example\n    ---\n\n{body}",
                 "code example under a blank line": f"\n    ---\n    title: Example\n    ---\n\n{body}",
-                "code example with tabs": f"\t---\n\tparent:\n\t\tchild: Example\n\t---\n\n{body}",
+                "code example with tabs": f"\t---\n\ttitle: Example\n\t---\n\n{body}",
                 "code example with tabs and spaces": f"\t---\n    title: Example\n  \t---\n\n{body}",
                 "code example with a shard header inside a field": (
                     "    ---\n    example:\n      special_role: raw-registry-shard\n    text: |\n"

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import base64
+import datetime as dt
+import json
 import re
 from collections.abc import Iterator
 from copy import deepcopy
@@ -134,6 +137,43 @@ class _RoundTripLoader(WikiLoader):
 
 def dump_simple_yaml(data: dict[str, Any]) -> str:
     return yaml.dump(data, Dumper=WikiDumper, allow_unicode=True, sort_keys=False)
+
+
+def json_value(value: Any, *, strict: bool = False) -> Any:
+    """Return a value of a page as a JSON report can hold it.
+
+    YAML has values that JSON has not: a tagged date, bytes, a set, a key that
+    is no text, and a list or mapping that holds itself. "..." stands where such
+    a value would start again. Two keys can become one name. With ``strict``
+    that is an error; without it the last one stands.
+    """
+
+    def project(value: Any, around: tuple[int, ...]) -> Any:
+        if isinstance(value, dt.date):
+            return value.isoformat()
+        if isinstance(value, bytes):
+            return base64.b64encode(value).decode("ascii")
+        if isinstance(value, set):
+            return sorted((project(item, around) for item in value), key=json.dumps)
+        if not isinstance(value, list | tuple | dict):
+            return value
+        if id(value) in around:
+            return "..."
+        around = (*around, id(value))
+        if not isinstance(value, dict):
+            return [project(item, around) for item in value]
+        projected = {}
+        for key, item in value.items():
+            name = project(key, around)
+            # JSON object names are strings, including numeric, boolean and null keys.
+            if not isinstance(name, str):
+                name = json.dumps(name)
+            if strict and name in projected:
+                raise ValueError(f"duplicate JSON key in YAML metadata: {name!r}")
+            projected[name] = project(item, around)
+        return projected
+
+    return project(value, ())
 
 
 # What PyYAML raises for text it cannot read, next to a plain ValueError. Its

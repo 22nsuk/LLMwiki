@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import tempfile
 import unittest
@@ -17,7 +18,9 @@ from ops.scripts.core.frontmatter_runtime import (
 )
 from ops.scripts.core.policy_runtime import load_policy
 from ops.scripts.core.yaml_runtime import parse_frontmatter_fields, parse_simple_yaml
+from ops.scripts.eval.wiki_eval import evaluate
 from ops.scripts.eval.wiki_lint import lint
+from ops.scripts.eval.wiki_stage2_eval import evaluate as evaluate_stage2
 from ops.scripts.registry.raw_markdown_runtime import split_frontmatter
 from tests.minimal_vault_runtime import REPO_ROOT, seed_minimal_vault
 
@@ -233,6 +236,34 @@ class FrontmatterRuntimeTest(unittest.TestCase):
             self.assertEqual({Path(issue["page"]).name for issue in issues}, set(damaged))
             for issue in issues:
                 self.assertIn("not valid YAML", issue["detail"])
+
+    def test_a_value_of_any_kind_is_reported_and_stops_no_check(self) -> None:
+        # JSON has no date, bytes, set or list that holds itself, and a list is no key to look up.
+        values = (
+            "[a, b]", "{a: b}", "&own [*own]", "&own {a: *own}", "!!set {a, b}", "!!binary aGk=",
+            "!!timestamp 2026-01-02", "{!!timestamp 2026-01-02: a}", "12",
+        )
+        fields = {
+            "page_type": "source", "corpus": "wiki", "created": '"2026-01-02"', "source_type": "article",
+            "aliases": "[a]", "tags": "[a]", "source_count": "1",
+        }
+        for name in fields:
+            with self.subTest(field=name), tempfile.TemporaryDirectory() as temp_dir:
+                vault = Path(temp_dir)
+                seed_minimal_vault(vault)
+                for number, value in enumerate(values):
+                    for kind, link in (("source", "synthesis"), ("synthesis", "source"), ("concept", "source")):
+                        held = {**fields, "page_type": kind, name: value}
+                        header = "".join(f"{field}: {text}\n" for field, text in held.items())
+                        (vault / f"wiki/{kind}--{number}.md").write_text(
+                            f"---\n{header}---\n# A\n\n## Related pages\n- [[{link}--{number}]]\n", encoding="utf-8"
+                        )
+
+                reports = json.loads(json.dumps([lint(vault), evaluate(vault), evaluate_stage2(vault)]))
+
+                pages = {issue["page"] for issue in reports[0]["errors"] if issue["type"].startswith("frontmatter_")}
+                # One of the values is right for a list of names or for a number.
+                self.assertGreaterEqual(len([page for page in pages if "/source--" in page]), len(values) - 1)
 
     def test_an_indented_first_field_may_hold_itself(self) -> None:
         for value in ("&own [*own]", "&own {again: *own}", "&own\n    - *own"):

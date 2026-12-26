@@ -115,9 +115,10 @@ def validate_frontmatter(
     allowed_value_mismatches = {}
     for trigger_field, trigger_map in conditional_rules.items():
         trigger_value = frontmatter.get(trigger_field)
-        if trigger_value not in trigger_map:
+        # A list or a mapping is no key to look up. Its type is reported below.
+        rule = next((rule for value, rule in trigger_map.items() if value == trigger_value), None)
+        if rule is None:
             continue
-        rule = trigger_map[trigger_value]
         required_fields.extend(rule.get("required", []))
         for field, expected_value in rule.get("expected", {}).items():
             page_contract["expected"][field] = expected_value

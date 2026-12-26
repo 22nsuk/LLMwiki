@@ -144,18 +144,29 @@ def _indentation(line: str) -> int:
     return len(line[: len(line) - len(line.lstrip(" \t"))].expandtabs(4))
 
 
+def _without_indentation(line: str, indentation: int) -> str | None:
+    """Take that many columns off a line and nothing else. None when it stands further out."""
+    column = index = 0
+    while column < indentation and line[index : index + 1] in {" ", "\t"}:
+        column += 1 if line[index] == " " else 4 - column % 4
+        index += 1
+    if column < indentation and line[index:].strip():
+        return None
+    return " " * (column - indentation) + line[index:]
+
+
 def _unindented_block(lines: list[str], indentation: int) -> list[str] | None:
     """Return ``lines`` without the indentation, up to the delimiter that closes them.
 
     None when a line stands further out than the block or no delimiter closes it.
     """
-    block = []
+    block: list[str] = []
     for line in lines:
-        depth = _indentation(line) - indentation
-        if depth < 0 and line.strip():
+        rest = _without_indentation(line, indentation)
+        if rest is None:
             return None
-        block.append(" " * depth + line.lstrip(" \t"))
-        if block[-1].rstrip() == FRONTMATTER_DELIMITER:
+        block.append(rest)
+        if rest.rstrip() == FRONTMATTER_DELIMITER:
             return block
     return None
 
