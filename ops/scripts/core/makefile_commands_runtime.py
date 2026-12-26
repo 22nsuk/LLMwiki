@@ -48,13 +48,15 @@ PASSED_OVER_RE = re.compile(r"vpath\b.*|(?:un)?export|\$\((?:info|warning|error)
 CONTINUED_RE = re.compile(r"(?<!\\)(?:\\\\)*\\\Z")
 CONTINUATION_RE = re.compile(r"(?:(?<![ \t])[ \t]+|(?<!\\)(?P<slashes>(?:\\\\)*))(?:\\\n[ \t]*)+")
 LINE_BREAK_RE = re.compile(r"(?<!\\)((?:\\\\)*)\n")
-# "$$", which is a "$" for the shell, "$(NAME)", "${NAME}", "$N" and "$(call NAME,...)".
+# "$(NAME)", "${NAME}", "$N" and "$(call NAME,...)".
 REFERENCE_RE = re.compile(
-    r"\$\$|\$\((?P<paren>[\w.-]+)\)|\$\{(?P<brace>[\w.-]+)\}|\$(?P<letter>\w)"
-    r"|\$\(call\s+(?P<call>[\w.-]+)(?P<arguments>(?:,(?:[^()]|\$\([\w.-]+\))*)?)\)"
+    r"\$\((?P<paren>[\w.-]+)\)|\$\{(?P<brace>[\w.-]+)\}|\$(?P<letter>\w)"
+    r"|\$\(call\s+(?P<call>[\w.-]+)\s*(?:,(?P<arguments>.*))?\)",
+    re.ASCII | re.DOTALL,
 )
-COMMA_RE = re.compile(r",(?![^()]*\))")
 TARGET_RE = re.compile(r"\$\$|\$@|\$\(@\)")
+# What "+=" adds for one target goes behind the expanded value, with a space unless that is empty.
+JOINT = "\1"
 REFERENCE_WORD_RE = re.compile(r"\$[({]([^\s(){}:,]+)")
 # With one of these a recipe would have to be read in another way.
 CHANGES_RECIPES = frozenset({".ONESHELL", ".RECIPEPREFIX", ".SECONDEXPANSION", ".SHELLFLAGS", "SHELL"})
@@ -192,6 +194,36 @@ class _Rule:
     recipe: list[tuple[str, Sides]] = field(default_factory=list)
 
 
+def _arguments(text: str) -> list[str]:
+    """Part the arguments of a function at the commas that stand in no parentheses."""
+    arguments = [""]
+    depth = 0
+    for character in text:
+        depth += {"(": 1, ")": -1}.get(character, 0)
+        if character == "," and not depth:
+            arguments.append("")
+        else:
+            arguments[-1] += character
+    return arguments
+
+
+def _own_values(settings: Iterable[_Setting], sides: Sides) -> list[tuple[str | None, bool, Sides]]:
+    """Return what the settings of one target make of a variable, and whether that is only added to its value."""
+    ways: list[tuple[str | None, bool, Sides]] = [(None, False, sides)]
+    for setting in settings:
+        after = []
+        for held, adds, before in ways:
+            for way, holds in _decide(before, setting.sides):
+                if not holds:
+                    after.append((held, adds, way))
+                elif setting.appends:
+                    after.append((" ".join(filter(None, [held, setting.value])), adds or held is None, way))
+                else:
+                    after.append((setting.value, False, way))
+        ways = after
+    return ways
+
+
 def _expanded_before(settings: Sequence[_Setting], sides: Sides) -> Iterator[tuple[Sides, bool]]:
     """Yield in each way whether a variable was last set with ":=", which "+=" then goes on with."""
     if not settings:
@@ -267,11 +299,17 @@ class MakefileReader:
                 if "$" in name:  # A given value that is not known names a variable, set or not.
                     yield from ((is_set, last) for last, is_set in _decide(before, {(f"{name} is set", ""): True}))
                     continue
-                for held, way in self._values(name, (), before):
-                    if held != f"$({name})":
-                        yield bool(held), way
+                for held, given_or_set in self._values(name, (), before):
+                    if held is None or "$" not in held:
+                        yield bool(held), given_or_set
                         continue
-                    yield from ((not empty, last) for last, empty in _decide(way, {(held, ""): True}))
+                    # The text of a variable set with "=" counts as it is written. A given value and one
+                    # set with ":=" are final: where they hold what only Make can answer, that may be empty.
+                    for way, expanded in _expanded_before(self.settings.get(name, []), given_or_set):
+                        if expanded or held == f"$({name})":
+                            yield from ((not empty, last) for last, empty in _decide(way, {(held, ""): True}))
+                        else:
+                            yield True, way
             return
         pieces = EQUALITY_RE.fullmatch(test)
         if pieces is None:
@@ -385,24 +423,15 @@ class MakefileReader:
 
     def _values_set(self, name: str, made_for: tuple[str, ...], sides: Sides) -> Iterator[tuple[str | None, Sides]]:
         """Yield what the Makefile sets a variable to, for all targets first and then for these."""
-        every = self.settings.get(name, [])
-        settings = [setting for target in ("", *made_for) for setting in every if setting.target == target]
-
-        def after(place: int, held: str | None, sides: Sides) -> Iterator[tuple[str | None, Sides]]:
-            if place == len(settings):
-                yield held, sides
-                return
-            setting = settings[place]
-            for way, holds in _decide(sides, setting.sides):
-                now = held
-                if holds:
-                    now = setting.value
-                    # An empty value adds nothing, except to the variable of one target.
-                    if setting.appends and held:
-                        now = f"{held} {now}" if now or setting.target else held
-                yield from after(place + 1, now, way)
-
-        return after(0, None, sides)
+        ways: list[tuple[str | None, Sides]] = [(None, sides)]
+        for target in ("", *made_for):
+            settings = [setting for setting in self.settings.get(name, []) if setting.target == target]
+            ways = [
+                (held if own is None else f"{held}{JOINT}{own}" if adds and held else own, way)
+                for held, before in ways
+                for own, adds, way in _own_values(settings, before)
+            ]
+        yield from ways
 
     def expand(
         self,
@@ -414,31 +443,39 @@ class MakefileReader:
         inside: frozenset[str] = frozenset(),
     ) -> Iterator[tuple[str, Sides]]:
         """Yield a text with the variables in their places, once for each way."""
-        for match in REFERENCE_RE.finditer(text):
-            name = match["paren"] or match["brace"] or match["letter"] or match["call"]
-            if name is None or name in LEFT_AS_WRITTEN or name in inside:
-                continue
-            values: Iterable[tuple[str | None, Sequence[str], Sides]]
-            if name.isdigit():
-                values = [((*arguments, *[""] * int(name))[int(name) - 1], (), sides)]
-            elif match["call"]:
-                given = COMMA_RE.sub("\0", match["arguments"])
-                values = (
-                    (held, listed.split("\0")[1:], way)
-                    for listed, before in self.expand(given, made_for, sides, arguments=arguments, inside=inside)
-                    for held, way in self._values(name, made_for, before)
-                )
-            else:
-                values = ((held, arguments, way) for held, way in self._values(name, made_for, sides))
-            for held, passed, way in values:
-                ways = self.expand(held or "", made_for, way, arguments=passed, inside=inside | {name})
-                for own, inner in [(held or "", way)] if name.isdigit() else ways:
-                    for rest, last in self.expand(
-                        text[match.end() :], made_for, inner, arguments=arguments, inside=inside
-                    ):
-                        yield text[: match.start()] + own + rest, last
-            return
-        yield text, sides
+        ways = [("", sides)]
+        for before, reference in _parts(text):
+            ways = [
+                (done + before + own, last)
+                for done, way in ways
+                for own, last in self._expand_reference(reference, made_for, way, arguments, inside)
+            ]
+        yield from ways
+
+    def _expand_reference(
+        self, reference: str, made_for: tuple[str, ...], sides: Sides, arguments: Sequence[str], inside: frozenset[str]
+    ) -> Iterator[tuple[str, Sides]]:
+        match = REFERENCE_RE.fullmatch(reference)
+        name: str = next(filter(None, match.group("paren", "brace", "letter", "call"))) if match else ""
+        if match is None and "$" in reference[2:]:
+            # The variables in what only Make can answer still tell one such text from another.
+            for held, way in self.expand(reference[2:-1], made_for, sides, arguments=arguments, inside=inside):
+                yield reference[:2] + held + reference[-1], way
+        elif match is None or name in LEFT_AS_WRITTEN or name in inside:
+            yield reference, sides
+        elif name.isdigit():
+            yield (*arguments, *[""] * (int(name) + 1))[int(name)], sides
+        else:
+            given = [(tuple(arguments), sides)]
+            if match["call"]:
+                # The first argument is the name of the called variable itself.
+                listed = "\0".join([name, *_arguments(match["arguments"] or "")])
+                ways = self.expand(listed, made_for, sides, arguments=arguments, inside=inside)
+                given = [(tuple(passed.split("\0")), way) for passed, way in ways]
+            for passed_on, before in given:
+                for value, way in self._values(name, made_for, before):
+                    inner = self.expand(value or "", made_for, way, arguments=passed_on, inside=inside | {name})
+                    yield from ((own.lstrip(JOINT).replace(JOINT, " "), last) for own, last in inner)
 
     def _ways(self) -> Iterator[tuple[str, tuple[str, ...], Sides]]:
         """Yield every target as a goal, and as a need of each target with variables of its own."""

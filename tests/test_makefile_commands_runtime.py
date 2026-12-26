@@ -140,9 +140,19 @@ endef
 export SHOWN = [$(SPACE)] # a comment ; no recipe
 t: OWN = x ; y # a comment
 t: NAME +=
+NAMED = <$(0) $(1)|$2$3>
+CALLS = $(call NAMED,$(call NAMED,$(1),x),(a,(b))) $(call NAMED) $(call NAMED ,$(NAMED),,3)
+t: EMPTY += joined
+t: ONE = part
+t: ONE +=
+t: ONE_NOW := part
+t: ONE_NOW += $(LATER_EMPTY)
+t: TWO +=
+t: TWO += second
 t : $(if ,:;#) d \
  d ; echo inline [$(NAME)] # for the shell
 	echo [$(NAME)_x] [$(SPACE)] [$(HASH)] [$(MORE)] [$(LATER)] [$(SHOWN)] [$(OWN)]
+	echo $(ONE)_x $(ONE_NOW)_x [$(TWO)] $(call CALLS,1) $(1)$(0)
 	echo $(call TEXT_AGAIN,a \
 	   b) \
 	   c # for the shell
@@ -167,7 +177,17 @@ ifdef $(WHICH)
 	echo only when given
 endif
 part = set
+FOUND := $(shell echo)
+LATER_FOUND = $(shell echo)
 e:
+ifdef FOUND
+	echo only when given
+else
+	echo nothing is found
+endif
+ifdef LATER_FOUND
+	echo found
+endif
 ifdef $(WHICH)
 	echo set
 endif
@@ -236,7 +256,7 @@ def test_space_and_comments_are_those_of_make(tmp_path: Path) -> None:
         if not command.startswith("make: ")
     }
 
-    assert len(made) > 12
+    assert len(made) > 13
     # Only a given value, "NAME=part" for example, makes the other side of these conditions hold.
     assert {command for _target, command in makefile_commands(tmp_path)} == made | {"echo only when given"}
 
