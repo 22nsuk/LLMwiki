@@ -4,8 +4,9 @@ Only one form counts: a command that is Python itself. What other commands do
 with their arguments and input is not guessed, so Python behind ``env``, in
 ``bash -c`` or in the arguments of a script counts for nothing, and a check built
 on this asks about the module instead of passing it. The same goes for a file that
-is run behind ``cd``. Whether a command is ever reached, behind a condition for
-example, is not read.
+is run behind ``cd``, also behind a group in braces or a loop with a ``cd`` in it
+that has a subshell only because it is piped or in the background. Whether a
+command is ever reached, behind a condition for example, is not read.
 """
 
 from __future__ import annotations
@@ -55,7 +56,7 @@ class ShellCommand:
     words: list[str] = field(default_factory=list)
     # The subshells around it, "(...)" and substitutions. What "cd" does in one ends with it.
     subshells: tuple[int, ...] = ()
-    # Beside a "|" or in front of a "&" a command has a subshell of its own.
+    # Beside a "|" or in front of a "&" a single command has a subshell of its own.
     is_apart: bool = False
     input: _Redirection | None = None
     unfinished: _Redirection | None = None

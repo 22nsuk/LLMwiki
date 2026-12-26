@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Iterable, Iterator
+from itertools import product
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -170,19 +171,25 @@ def _files_that_github_runs(vault: Path) -> list[Path]:
     return sorted([*workflows, *actions])
 
 
+def _matrix_jobs(matrix: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the jobs of a matrix. None of them, when an expression computes a part of it."""
+    if not all(isinstance(part, list) for part in matrix.values()):
+        return []
+    axes = {name: values for name, values in matrix.items() if name not in {"include", "exclude"}}
+    jobs = [dict(zip(axes, values, strict=True)) for values in product(*axes.values())] if axes else []
+    left_out = [entry for entry in matrix.get("exclude", []) if isinstance(entry, dict)]
+    jobs = [job for job in jobs if not any(entry.items() <= job.items() for entry in left_out)]
+    # An included entry adds to a job with the same values or is a job itself.
+    return jobs + [entry for entry in matrix.get("include", []) if isinstance(entry, dict)]
+
+
 def _runs_beside_windows(holder: dict[str, Any]) -> bool:
     """Tell whether a job, or one of its matrix, has a runner that is known not to be Windows."""
     runner = str(holder.get("runs-on", ""))
     matrix = (holder.get("strategy") or {}).get("matrix")
     runners = [runner]
     if (found := MATRIX_VALUE_RE.search(runner)) and isinstance(matrix, dict):
-        name = found[1]
-        # A part that an expression computes is no list, and gives nothing.
-        listed, included, left_out = (
-            part if isinstance(part, list) else [] for part in map(matrix.get, (name, "include", "exclude"))
-        )
-        values = [value for value in listed if {name: value} not in left_out]
-        values += [entry[name] for entry in included if isinstance(entry, dict) and name in entry]
+        values = [job[found[1]] for job in _matrix_jobs(matrix) if found[1] in job]
         runners = [f"{runner[: found.start()]}{value}{runner[found.end() :]}" for value in values]
     return any("windows" not in name.lower() and "${{" not in name for name in runners)
 
