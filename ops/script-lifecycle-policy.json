@@ -557,6 +557,15 @@
       "replacement": "python -m ops.scripts.core.make_target_operator_surface_runtime"
     },
     {
+      "canonical_module": "ops.scripts.core.makefile_commands_runtime",
+      "console_scripts": [],
+      "install_state": "not_installed",
+      "lifecycle": "helper",
+      "rationale": "Generated from ops_scripts_scan; lifecycle and replacement may be overridden.",
+      "removal_ready": false,
+      "replacement": "python -m ops.scripts.core.makefile_commands_runtime"
+    },
+    {
       "canonical_module": "ops.scripts.core.makefile_runtime",
       "console_scripts": [],
       "install_state": "not_installed",
@@ -908,6 +917,15 @@
       "replacement": "make goal-runtime-closeout-candidate-script-output-surfaces"
     },
     {
+      "canonical_module": "ops.scripts.core.script_reachability_runtime",
+      "console_scripts": [],
+      "install_state": "not_installed",
+      "lifecycle": "helper",
+      "rationale": "Generated from ops_scripts_scan; lifecycle and replacement may be overridden.",
+      "removal_ready": false,
+      "replacement": "python -m ops.scripts.core.script_reachability_runtime"
+    },
+    {
       "canonical_module": "ops.scripts.core.select_subagent_rung",
       "console_scripts": [],
       "install_state": "not_installed",
@@ -915,6 +933,15 @@
       "rationale": "Generated from direct_fallback_modules, ops_scripts_scan, script_output_surfaces; lifecycle and replacement may be overridden.",
       "removal_ready": false,
       "replacement": "python -m ops.scripts.core.select_subagent_rung"
+    },
+    {
+      "canonical_module": "ops.scripts.core.shell_command_runtime",
+      "console_scripts": [],
+      "install_state": "not_installed",
+      "lifecycle": "helper",
+      "rationale": "Generated from ops_scripts_scan; lifecycle and replacement may be overridden.",
+      "removal_ready": false,
+      "replacement": "python -m ops.scripts.core.shell_command_runtime"
     },
     {
       "canonical_module": "ops.scripts.core.source_package_clean_extract",

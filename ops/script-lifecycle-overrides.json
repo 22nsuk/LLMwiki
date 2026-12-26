@@ -1,7 +1,7 @@
 {
   "$schema": "ops/schemas/script-lifecycle-overrides.schema.json",
   "version": 1,
-  "description": "Manual lifecycle and replacement overrides applied to the source-derived script lifecycle policy.",
+  "description": "Manual lifecycle and replacement overrides applied to the source-derived script lifecycle policy, and the reasons for keeping modules that no entry point reaches.",
   "overrides": [
     {
       "canonical_module": "ops.scripts.core.backfill_historical_bootstrap_reports",
@@ -70,6 +70,72 @@
       "canonical_module": "ops.scripts.test.test_execution_summary",
       "lifecycle": "test_only",
       "replacement": "make test-execution-summary-current-check"
+    }
+  ],
+  "kept_without_entry_point": [
+    {
+      "canonical_module": "ops.scripts.core.backfill_historical_bootstrap_reports",
+      "reason": "Run by hand, once per vault, to archive historical bootstrap reports."
+    },
+    {
+      "canonical_module": "ops.scripts.core.executor",
+      "reason": "Started by name: ops.scripts.mechanism.auto_improve_execution_runtime writes its command line."
+    },
+    {
+      "canonical_module": "ops.scripts.core.public_mirror_boundary_runtime",
+      "reason": "No command calls it. The external report action catalog names it as the evidence that public_mirror_boundary_helper is implemented."
+    },
+    {
+      "canonical_module": "ops.scripts.core.report_bucket_runtime",
+      "reason": "No command calls it yet. It states the four report buckets that docs/repository-surfaces.md requires."
+    },
+    {
+      "canonical_module": "ops.scripts.core.select_subagent_rung",
+      "reason": "Run by the parent agent before it dispatches a subagent, as AGENTS.md and .codex/agents/README.md say."
+    },
+    {
+      "canonical_module": "ops.scripts.core.source_slug_curation",
+      "reason": "Run by hand to scaffold and validate reviewed renames of source pages."
+    },
+    {
+      "canonical_module": "ops.scripts.core.stale_report_resolution_runtime",
+      "reason": "No command calls it yet. It states the one-decision-per-stale-report rule that docs/repository-surfaces.md and docs/release.md require."
+    },
+    {
+      "canonical_module": "ops.scripts.eval.wiki_eval_coverage",
+      "reason": "Run by hand to list policy gaps in wiki evaluation coverage."
+    },
+    {
+      "canonical_module": "ops.scripts.mechanism.set_mechanism_run_history",
+      "reason": "Run by hand to archive or quarantine a run in review history, as the maintainer policy asks."
+    },
+    {
+      "canonical_module": "ops.scripts.public.public_surface_snapshot",
+      "reason": "Run by hand. The external report action catalog names it as the evidence that public_surface_snapshot is implemented."
+    },
+    {
+      "canonical_module": "ops.scripts.registry.raw_intake_promotion",
+      "reason": "Run by hand to scaffold, validate and render reviewed intake promotions."
+    },
+    {
+      "canonical_module": "ops.scripts.registry.raw_markdown_normalize",
+      "reason": "Run by hand on raw captures, as docs/ops-runtime.md describes."
+    },
+    {
+      "canonical_module": "ops.scripts.registry.source_substance_cohort_remediate",
+      "reason": "Run by hand to preview or apply repairs of failing source pages."
+    },
+    {
+      "canonical_module": "ops.scripts.release.release_remote_sync_governance",
+      "reason": "No command calls it. Only tests/test_release_run_manifest.py uses it; remove it with the next change to the remote sync records."
+    },
+    {
+      "canonical_module": "ops.scripts.test.ci_tier_lane_bridge",
+      "reason": "Run by hand. The external report action catalog names it as the evidence that ci_tier_lane_bridge is implemented."
+    },
+    {
+      "canonical_module": "ops.scripts.test.pytest_evidence_observer",
+      "reason": "Started by name: ops.scripts.test.test_execution_command_runtime copies the file and loads it into pytest as a plugin."
     }
   ]
 }

@@ -158,6 +158,7 @@ def build_report(
                 "ops/scripts/core/anti_slop_admission_runtime.py",
                 "ops/scripts/core/make_target_operator_surface_runtime.py",
                 "ops/scripts/core/script_lifecycle_policy.py",
+                "ops/scripts/core/script_reachability_runtime.py",
                 "ops/make-target-inventory-operator.json",
                 "ops/script-lifecycle-policy.json",
                 "ops/script-lifecycle-overrides.json",

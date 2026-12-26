@@ -26,6 +26,13 @@
       "items": {
         "$ref": "#/$defs/moduleOverride"
       }
+    },
+    "kept_without_entry_point": {
+      "type": "array",
+      "description": "Modules that stay although no Make target, console script, workflow step, tool or other module uses them.",
+      "items": {
+        "$ref": "#/$defs/keptModule"
+      }
     }
   },
   "$defs": {
@@ -39,6 +46,24 @@
         "test_only",
         "legacy_delete"
       ]
+    },
+    "keptModule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "canonical_module",
+        "reason"
+      ],
+      "properties": {
+        "canonical_module": {
+          "type": "string",
+          "pattern": "^ops\\.scripts(\\.[A-Za-z0-9_]+)+$"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
     },
     "moduleOverride": {
       "type": "object",

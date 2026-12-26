@@ -11,7 +11,9 @@ from typing import Any
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-    from ops.scripts.core.makefile_runtime import makefile_script_module_targets
+    from ops.scripts.core.makefile_commands_runtime import (
+        makefile_script_module_targets,
+    )
     from ops.scripts.core.output_runtime import display_path
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.core.script_lifecycle_policy import (
@@ -19,7 +21,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         load_script_lifecycle_policy,
     )
 else:
-    from .makefile_runtime import makefile_script_module_targets
+    from .makefile_commands_runtime import makefile_script_module_targets
     from .output_runtime import display_path
     from .runtime_context import RuntimeContext
     from .script_lifecycle_policy import (

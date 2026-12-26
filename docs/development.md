@@ -165,7 +165,8 @@ track only scripts with `--out`/`*-out`, `resolve_output_path`,
 `resolve_repo_output_path`, or an explicit direct-script fallback marker.
 `ops/script-lifecycle-policy.json` and `ops/script-module-surfaces.json` are
 tracked projections refreshed by `make sync-derived`. Their small override
-files keep only the manual judgments: lifecycle/replacement guidance in
+files keep only the manual judgments: lifecycle/replacement guidance, and the
+reason a module stays that no entry point reaches, in
 `ops/script-lifecycle-overrides.json`, and module surface roles in
 `ops/script-module-surface-overrides.json`. Legacy flat import re-exports are
 retained separately in `ops/script-flat-import-aliases.json`, so changing script

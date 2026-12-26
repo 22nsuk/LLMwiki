@@ -60,7 +60,7 @@ def _pin_rules() -> tuple[PinRule, ...]:
     return tuple(rules)
 
 
-def _workflow_files(vault: Path) -> tuple[Path, ...]:
+def workflow_files(vault: Path) -> tuple[Path, ...]:
     roots = (vault / ".github" / "workflows", vault / ".github" / "actions")
     files: list[Path] = []
     for root in roots:
@@ -73,7 +73,7 @@ def _workflow_files(vault: Path) -> tuple[Path, ...]:
 
 def _uses_occurrences(vault: Path) -> tuple[UsesOccurrence, ...]:
     occurrences: list[UsesOccurrence] = []
-    for path in _workflow_files(vault):
+    for path in workflow_files(vault):
         rel_path = path.relative_to(vault).as_posix()
         for line_number, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
             match = USES_LINE_RE.match(raw_line)
@@ -127,7 +127,7 @@ def _validated_pins(vault: Path) -> tuple[dict[str, str], list[str]]:
     pins: dict[str, str] = {}
     cohorts: dict[str, set[tuple[str, str]]] = {}
     occurrences = _uses_occurrences(vault)
-    for path in _workflow_files(vault):
+    for path in workflow_files(vault):
         relative = path.relative_to(vault).as_posix()
         try:
             uses = _yaml_uses(yaml.safe_load(path.read_text(encoding="utf-8")))
