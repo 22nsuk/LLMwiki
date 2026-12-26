@@ -238,10 +238,10 @@ class FrontmatterRuntimeTest(unittest.TestCase):
                 self.assertIn("not valid YAML", issue["detail"])
 
     def test_a_value_of_any_kind_is_reported_and_stops_no_check(self) -> None:
-        # JSON has no date, bytes, set or list that holds itself, and a list is no key to look up.
+        # JSON has no date, bytes, set, infinity or list that holds itself, and a list is no key to look up.
         values = (
             "[a, b]", "{a: b}", "&own [*own]", "&own {a: *own}", "!!set {a, b}", "!!binary aGk=",
-            "!!timestamp 2026-01-02", "{!!timestamp 2026-01-02: a}", "12",
+            "!!timestamp 2026-01-02", "{!!timestamp 2026-01-02: a}", ".nan", "[-.inf]", "12",
         )
         fields = {
             "page_type": "source", "corpus": "wiki", "created": '"2026-01-02"', "source_type": "article",
@@ -259,11 +259,23 @@ class FrontmatterRuntimeTest(unittest.TestCase):
                             f"---\n{header}---\n# A\n\n## Related pages\n- [[{link}--{number}]]\n", encoding="utf-8"
                         )
 
-                reports = json.loads(json.dumps([lint(vault), evaluate(vault), evaluate_stage2(vault)]))
+                reports = [lint(vault), evaluate(vault), evaluate_stage2(vault)]
+                json.dumps(reports, ensure_ascii=False, allow_nan=False).encode("utf-8")
 
                 pages = {issue["page"] for issue in reports[0]["errors"] if issue["type"].startswith("frontmatter_")}
-                # One of the values is right for a list of names or for a number.
-                self.assertGreaterEqual(len([page for page in pages if "/source--" in page]), len(values) - 1)
+                # A few of the values are right for a list of names or for a number.
+                self.assertGreaterEqual(len([page for page in pages if "/source--" in page]), len(values) - 2)
+
+    def test_a_number_too_long_to_be_written_is_refused_in_any_base(self) -> None:
+        for number in ("9" * 5000, "0x" + "f" * 5000):
+            with self.subTest(number=number[:3]), self.assertRaises(ValueError):
+                parse_frontmatter(f"---\ncount: {number}\n---\n")
+
+    def test_an_escaped_surrogate_pair_is_one_character_and_half_of_one_is_refused(self) -> None:
+        self.assertEqual(parse_simple_yaml(r'{title: "\uD83D\uDE00", "\uD83D\uDE00": a}'), {"title": "\U0001f600", "\U0001f600": "a"})
+        for text in (r'title: "\uD800"', r'aliases: ["a\uDE00"]', r'"\uD83D": a', r'title: "\uDE00\uD83D"'):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "half a surrogate pair at line 1"):
+                parse_simple_yaml(text)
 
     def test_an_indented_first_field_may_hold_itself(self) -> None:
         for value in ("&own [*own]", "&own {again: *own}", "&own\n    - *own"):

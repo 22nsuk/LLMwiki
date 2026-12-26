@@ -354,6 +354,9 @@ Body text.
                 ("title: first\ntitle: second", "duplicate YAML keys"),
                 ("extra: {name: first, name: second}", "duplicate YAML keys"),
                 ("extra: {<<: {name: first, name: second}}", "duplicate YAML keys"),
+                ("extra: &own [*own]", "holds itself"),
+                # Only the copy would get the new date.
+                ("&own\ncreated: May 15, 2024\nmirror: *own", "holds itself"),
                 ("samples: !!set {.inf}", "JSON compliant"),
                 (r'extra: "\uD800"', "surrogates not allowed"),
             ]

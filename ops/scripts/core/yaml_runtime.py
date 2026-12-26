@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import json
+import math
 import re
 from collections.abc import Iterator
 from copy import deepcopy
@@ -38,6 +39,33 @@ def _drop_implicit_resolver(tag: str) -> None:
 
 
 _drop_implicit_resolver("tag:yaml.org,2002:timestamp")
+
+
+def _construct_int(loader: WikiLoader, node: yaml.ScalarNode) -> int:
+    value = loader.construct_yaml_int(node)
+    # Python reads and writes no decimal number of more than 4,300 digits. A
+    # hexadecimal one of that size would be read, and fail where it is written.
+    str(value)
+    return value
+
+
+_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
+def _construct_text(loader: WikiLoader, node: yaml.ScalarNode) -> str:
+    # PyYAML takes "\ud83d\ude00" for two characters. Together they are one, and
+    # half of such a pair is no text: no file and no report can hold it.
+    value = loader.construct_yaml_str(node)
+    if not _SURROGATE_RE.search(value):
+        return value
+    try:
+        return value.encode("utf-16", "surrogatepass").decode("utf-16")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"not valid YAML: half a surrogate pair at line {node.start_mark.line + 1}") from exc
+
+
+WikiLoader.add_constructor("tag:yaml.org,2002:int", _construct_int)
+WikiLoader.add_constructor("tag:yaml.org,2002:str", _construct_text)
 
 
 class WikiDumper(yaml.SafeDumper):
@@ -97,6 +125,8 @@ class YamlKeyCollision(ValueError):
 
 
 class _RoundTripLoader(WikiLoader):
+    """Keep what a header says as it is. A rewrite refuses what it cannot write itself."""
+
     def __init__(self, stream: str) -> None:
         super().__init__(stream)
         self._checked_mappings: set[yaml.MappingNode] = set()
@@ -135,17 +165,32 @@ class _RoundTripLoader(WikiLoader):
                     raise YamlKeyCollision(f"colliding YAML keys at line {key_node.start_mark.line + 1}")
 
 
+def _construct_text_as_it_is(loader: _RoundTripLoader, node: yaml.ScalarNode) -> str:
+    return loader.construct_yaml_str(node)
+
+
+_RoundTripLoader.add_constructor("tag:yaml.org,2002:str", _construct_text_as_it_is)
+
+
 def dump_simple_yaml(data: dict[str, Any]) -> str:
     return yaml.dump(data, Dumper=WikiDumper, allow_unicode=True, sort_keys=False)
+
+
+def _shown_scalar(value: Any) -> Any:
+    return str(value) if isinstance(value, float) and not math.isfinite(value) else value
 
 
 def json_value(value: Any, *, strict: bool = False) -> Any:
     """Return a value of a page as a JSON report can hold it.
 
-    YAML has values that JSON has not: a tagged date, bytes, a set, a key that
-    is no text, and a list or mapping that holds itself. "..." stands where such
-    a value would start again. Two keys can become one name. With ``strict``
-    that is an error; without it the last one stands.
+    YAML has values that JSON has not. A tagged date, bytes, a set and a key
+    that is no text have a form of their own there. For the others, a report that
+    quotes a value to describe a fault takes a text that shows it: "..." where a
+    list or mapping would start again inside itself, "nan" and "inf". Of two keys
+    with one name it takes the last.
+
+    With ``strict`` the value has to be told exactly. What JSON cannot tell is an
+    error then, or left for the encoder to refuse.
     """
 
     def project(value: Any, around: tuple[int, ...]) -> Any:
@@ -156,8 +201,10 @@ def json_value(value: Any, *, strict: bool = False) -> Any:
         if isinstance(value, set):
             return sorted((project(item, around) for item in value), key=json.dumps)
         if not isinstance(value, list | tuple | dict):
-            return value
+            return value if strict else _shown_scalar(value)
         if id(value) in around:
+            if strict:
+                raise ValueError("YAML metadata holds itself through an alias")
             return "..."
         around = (*around, id(value))
         if not isinstance(value, dict):
