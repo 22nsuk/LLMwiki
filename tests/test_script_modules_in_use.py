@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from ops.scripts._compatibility_alias_policy import discover_flat_reexport_targets
+from ops.scripts.public.public_surface_policy import is_public_excluded_by_local_state
 from tests.minimal_vault_runtime import REPO_ROOT
 
 pytestmark = pytest.mark.public
@@ -36,6 +37,15 @@ KEPT = {
 }
 
 
+def _python_files(root: Path, folder: str) -> list[Path]:
+    """Files of the repository, not those of a virtual environment or a cache in it."""
+    return [
+        path
+        for path in (root / folder).rglob("*.py")
+        if not is_public_excluded_by_local_state(path.relative_to(root).as_posix())
+    ]
+
+
 def _imported(root: Path, path: Path) -> set[str]:
     package = path.relative_to(root).parent.parts
     names: set[str] = set()
@@ -50,7 +60,7 @@ def _imported(root: Path, path: Path) -> set[str]:
 
 
 def _unused(root: Path) -> set[str]:
-    scripts = root / "ops" / "scripts"
+    scripts = _python_files(root, "ops/scripts")
     commands = [
         root / "Makefile",
         root / "pyproject.toml",
@@ -63,16 +73,16 @@ def _unused(root: Path) -> set[str]:
         for match in COMMAND_RE.findall(path.read_text(encoding="utf-8"))
         for name in match
     }
-    for path in [*scripts.rglob("*.py"), *(root / "tools").rglob("*.py")]:
+    for path in [*scripts, *_python_files(root, "tools")]:
         used |= _imported(root, path)
     used |= {
         target.canonical_module
-        for target in discover_flat_reexport_targets(scripts).values()
+        for target in discover_flat_reexport_targets(root / "ops" / "scripts").values()
         if target.alias_name in used
     }
     modules = {
         ".".join(path.relative_to(root).with_suffix("").parts)
-        for path in scripts.rglob("*.py")
+        for path in scripts
         if path.name != "__init__.py"
     }
     return modules - used
