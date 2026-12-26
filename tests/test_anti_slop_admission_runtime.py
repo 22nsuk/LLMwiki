@@ -242,7 +242,7 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
                 "      run: import ops.scripts.core.python_step\n"
                 "    - run: ${{ matrix.python }} -m ops.scripts.core.matrix_step\n"
                 "    - run: python run_report.py && python -m checks.report && python .github/scripts/step.py\n"
-                "    - run: python tests/run_x.py\n"
+                "    - run: python tests/run_x.py; python -P -m never_run; cd docs && python -m never_run\n"
                 "    - {working-directory: docs, run: python build.py}\n"
                 "  reused:\n"
                 "    uses: ./.github/workflows/other.yml\n"
@@ -252,9 +252,13 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
             "run_part.py": "import run_report, tests.test_x\nimport ops.scripts.core.root_part\n",
             "checks/__init__.py": "import ops.scripts.core.local_package\n",
             "checks/__main__.py": "from ops.scripts.core import not_run\n",
-            "checks/report.py": "from . import part\n",
+            # "helpers" is the file beside a script, but the one in the working directory for "-m".
+            "checks/report.py": "from . import part\nimport helpers\n",
+            "helpers.py": "import ops.scripts.core.root_helper\n",
+            "checks/helpers.py": "import ops.scripts.core.not_run\n",
+            ".github/scripts/helpers.py": "import ops.scripts.core.script_helper\n",
             "checks/part.py": "from ops.scripts.core import local_part\n",
-            ".github/scripts/step.py": "import step_part\n",
+            ".github/scripts/step.py": "import step_part, helpers\n",
             ".github/scripts/step_part.py": "import ops.scripts.core.beside_part\n",
             "docs/build.py": "import ops.scripts.core.other_folder\n",
             "never_run.py": "from ops.scripts.core import not_run\n",
@@ -312,7 +316,7 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
             "argument_part", "python_step", "matrix_step", "file_part",
             "workflow_shell", "step_shell", "job_shell", "job_directory",
             "root_file", "root_part", "local_package", "local_part", "beside_part", "other_folder",
-            "through_shared",
+            "through_shared", "root_helper", "script_helper",
         )
         # The text names these modules, but nothing runs or can import them. For
         # "started_by_name" that cannot be told from the text, so it needs a reason.

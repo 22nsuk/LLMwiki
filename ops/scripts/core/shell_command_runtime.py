@@ -12,15 +12,20 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-HERE_DOCUMENT_RE = re.compile(r"""<<-?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([^\s;&|<>()'"]+))""")
 # "python3.12", also at the end of a path, "$PYTHON", "${PYTHON}" and "${{matrix.python}}".
 PYTHON_RE = re.compile(r"(?:.*[/\\])?python[\d.]*(?:\.exe)?|\$\{{0,2}[\w.]*(?:python|PYTHON)\}*")
 # Options after which Python still runs what follows, unlike "--version".
 PYTHON_OPTION_RE = re.compile(r"-[bBdEiIOPqsSuvx]+|-[WX].+")
 SHELL_KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "time", "function", "!", "{"})
+WORD_ENDS = " \t\n;&|()<>"
+# A redirection up to the word behind it, with the number of what it redirects. "<(" is none.
+REDIRECTION_RE = re.compile(r"(\d+|\{\w+\})?(<<<|<<-?|<>|<&|>&|>>|>\||[<>](?!\())|&>>?")
+ANSI_QUOTED_RE = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.DOTALL)
+# An odd number of backslashes at the end.
+CONTINUED_LINE_RE = re.compile(r"(?<!\\)(?:\\\\)*\\\Z")
 ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*\+?=.*", re.DOTALL)
 ARRAY_NAME_RE = re.compile(r"[A-Za-z_]\w*\+?=")
 # The one script here that runs the command behind "--" in its arguments.
@@ -34,9 +39,34 @@ COMMAND_RUNNERS = frozenset(
 
 
 @dataclass
+class _Redirection:
+    operator: str
+    # What a here-document or a here-string says. What is in a file is not known.
+    text: str = ""
+    delimiter: str = ""
+    # With a quote in the delimiter the lines are text. Without one, substitutions in them run.
+    is_quoted: bool = False
+
+
+@dataclass
 class ShellCommand:
     words: list[str] = field(default_factory=list)
-    here_document: str = ""
+    input: _Redirection | None = None
+    unfinished: _Redirection | None = None
+
+    def redirect(self, operator: str, number: str) -> _Redirection:
+        self.unfinished = _Redirection(operator)
+        if number == "0" or (not number and operator.startswith("<")):
+            self.input = self.unfinished
+        return self.unfinished
+
+    def take(self, word: str) -> None:
+        """Take the next word, which belongs to the redirection before it, if there is one."""
+        if self.unfinished is None:
+            self.words.append(word)
+        elif self.unfinished.operator == "<<<":
+            self.unfinished.text = word
+        self.unfinished = None
 
 
 class _ShellReader:
@@ -49,7 +79,7 @@ class _ShellReader:
         self.text = text
         self.index = 0
         self.commands: list[ShellCommand] = []
-        self.awaited: list[tuple[str, ShellCommand]] = []
+        self.awaited: list[_Redirection] = []
 
     def read_until(self, closer: str) -> None:
         command = self._new_command()
@@ -70,13 +100,22 @@ class _ShellReader:
             elif char == "#" and word is None:
                 end = self.text.find("\n", self.index)
                 self.index = len(self.text) if end < 0 else end
-            elif char not in " \t\n;&|()<>":
+            elif (word is None or char in WORD_ENDS) and (found := REDIRECTION_RE.match(self.text, self.index)):
+                if word is not None:
+                    command.take(word)
+                    word = None
+                self.index = found.end()
+                redirection = command.redirect(found[2] or found[0], found[1] or "")
+                if redirection.operator in {"<<", "<<-"}:
+                    self._read_delimiter(redirection)
+                    command.unfinished = None
+            elif char not in WORD_ENDS or self.text.startswith(("<(", ">("), self.index):
                 word = (word or "") + self._piece(quoted=False)
             elif char == "(" and word and ARRAY_NAME_RE.fullmatch(word):
                 word += self._array()
             else:
                 if word is not None:
-                    command.words.append(word)
+                    command.take(word)
                     word = None
                     if command.words[-3:-2] == ["case"] and command.words[-1] == "in":
                         cases.append(True)
@@ -85,24 +124,16 @@ class _ShellReader:
                         cases.pop()
                 if self.text.startswith((";;", ";&"), self.index) and cases:
                     cases[-1] = True
-                if self.text.startswith("<<<", self.index):  # The next word is the input.
-                    self.index += 3
-                    continue
-                here = HERE_DOCUMENT_RE.match(self.text, self.index)
-                if here:
-                    self.awaited.append((next(name for name in here.groups() if name is not None), command))
-                    self.index = here.end()
-                    continue
-                redirected = self.text[self.index - 1 : self.index] in ("<", ">")
-                self.index += 1
-                if char == "(":
-                    self.read_until(")")
-                elif char == "\n":
-                    self._read_here_documents()
-                if char in "\n;&|)" or (char == "(" and not redirected):
+                if not self._pass_arithmetic():
+                    self.index += 1
+                    if char == "(":
+                        self.read_until(")")
+                    elif char == "\n":
+                        self._read_here_documents()
+                if char in "\n;&|()":
                     command = self._new_command()
         if word is not None:
-            command.words.append(word)
+            command.take(word)
         self.index += 1
 
     def _array(self) -> str:
@@ -113,13 +144,28 @@ class _ShellReader:
             if self.text[self.index] == "#" and self.text[self.index - 1] in "( \t\n":
                 end = self.text.find("\n", self.index)
                 self.index = len(self.text) if end < 0 else end
-            elif self.text[self.index] == "(":  # Behind "<" or ">".
-                self.index += 1
-                self.read_until(")")
             else:
                 self._piece(quoted=False)
         self.index += 1
         return self.text[start : self.index]
+
+    def _pass_arithmetic(self) -> bool:
+        """Pass over "((1 + 1))", where only substitutions run. "((a); b)" is no arithmetic."""
+        start, before, depth = self.index, len(self.commands), 0
+        while self.text.startswith("((", start) and self.index < len(self.text):
+            char = self.text[self.index]
+            if char not in "()":
+                self._piece(quoted=True)
+                continue
+            self.index += 1
+            depth += 1 if char == "(" else -1
+            if not depth:
+                return True
+            if depth == 1 and self.index > start + 1 and self.text[self.index : self.index + 1] != ")":
+                break
+        self.index = start
+        del self.commands[before:]
+        return False
 
     def _new_command(self) -> ShellCommand:
         self.commands.append(ShellCommand())
@@ -138,6 +184,9 @@ class _ShellReader:
             end = len(self.text) if end < 0 else end
             self.index = end + 1
             return self.text[start + 1 : end]
+        if (ansi := ANSI_QUOTED_RE.match(self.text, start)) and not quoted:
+            self.index = ansi.end()
+            return ansi[1]
         if char == '"' and not quoted:
             pieces = []
             while self.index < len(self.text) and self.text[self.index] != '"':
@@ -150,27 +199,50 @@ class _ShellReader:
                 self._piece(quoted=quoted)
             self.index += 1
             return self.text[start : self.index]
-        if char == "`" or self.text.startswith("$(", start):
-            self.index = start + (1 if char == "`" else 2)
-            before = len(self.commands)
-            self.read_until("`" if char == "`" else ")")
-            if self.text.startswith("$((", start):
-                del self.commands[before:]  # Arithmetic.
+        if char == "`":
+            self.read_until("`")
+            return self.text[start : self.index]
+        if self.text.startswith("(", self.index) and (char == "$" or (char in "<>" and not quoted)):
+            if char != "$" or not self._pass_arithmetic():
+                self.index += 1
+                self.read_until(")")
             return self.text[start : self.index]
         return char
 
+    def _read_delimiter(self, document: _Redirection) -> None:
+        while self.text.startswith((" ", "\t"), self.index):
+            self.index += 1
+        start = self.index
+        while self.index < len(self.text) and self.text[self.index] not in WORD_ENDS:
+            document.delimiter += self._piece(quoted=False)
+        document.is_quoted = any(char in self.text[start : self.index].replace("\\\n", "") for char in "'\"\\")
+        self.awaited.append(document)
+
+    def _line(self) -> str:
+        end = self.text.find("\n", self.index)
+        end = len(self.text) if end < 0 else end
+        line = self.text[self.index : end]
+        self.index = end + 1
+        return line
+
     def _read_here_documents(self) -> None:
-        for delimiter, command in self.awaited:
+        for document in self.awaited:
             lines = []
             while self.index < len(self.text):
-                end = self.text.find("\n", self.index)
-                end = len(self.text) if end < 0 else end
-                line = self.text[self.index : end]
-                self.index = end + 1
-                if line.lstrip("\t") == delimiter:
+                line = self._line()
+                while not document.is_quoted and CONTINUED_LINE_RE.search(line) and self.index < len(self.text):
+                    line = line[:-1] + self._line()
+                if document.operator == "<<-":  # Also in front of the delimiter.
+                    line = line.lstrip("\t")
+                if line == document.delimiter:
                     break
                 lines.append(line)
-            command.here_document = "\n".join(lines)
+            document.text = "\n".join(lines)
+            if not document.is_quoted:
+                body = _ShellReader(document.text)
+                while body.index < len(body.text):
+                    body._piece(quoted=True)
+                self.commands.extend(body.commands)
         self.awaited.clear()
 
 
@@ -181,6 +253,9 @@ class PythonStart:
     module: str = ""
     file: str = ""
     code: str = ""
+    # Whether Python looks for modules in the folder it starts in, or in that of its script.
+    # Not with "-I" or "-P". Behind "cd" that folder is not known, so nothing is found in it.
+    searches_its_folder: bool = True
 
     def module_run_in(self, vault: Path) -> str:
         """Return the name of the module that runs, as "-m" has it or as the file is called.
@@ -190,37 +265,39 @@ class PythonStart:
         path = self.file_run_in(vault)
         return ".".join(path.relative_to(vault).with_suffix("").parts) if path else self.module
 
-    def file_run_in(self, vault: Path, directory: str = "") -> Path | None:
+    def file_run_in(self, vault: Path, directory: str | Path = "") -> Path | None:
         """Return the file of the vault that runs. It has to be there."""
         path = (vault / directory / self.file).resolve()
         return path if self.file and path.is_file() and path.is_relative_to(vault) else None
 
 
-def _python_start(arguments: list[str], here_document: str) -> PythonStart | None:
+def _python_start(arguments: list[str], text: str) -> PythonStart | None:
     rest = list(arguments)
+    searches = True
     while rest and rest[0].startswith("-") and rest[0] != "-":
         option = rest.pop(0)
+        searches = searches and (option[:2] in {"-X", "-W"} or not set("IP") & set(option))
         if re.fullmatch(r"-[bBdEiIOPqsSuvx]*m", option):
-            return PythonStart(module=rest[0]) if rest else None
+            return PythonStart(module=rest[0], searches_its_folder=searches) if rest else None
         if re.fullmatch(r"-[bBdEiIOPqsSuvx]*c", option):
-            return PythonStart(code=rest[0]) if rest else None
+            return PythonStart(code=rest[0], searches_its_folder=searches) if rest else None
         if option in {"-X", "-W"} and rest:
             rest.pop(0)
         elif not PYTHON_OPTION_RE.fullmatch(option):
             return None
     if not rest or rest[0] == "-":
-        return PythonStart(code=here_document)
-    return PythonStart(file=rest[0])
+        return PythonStart(code=text, searches_its_folder=searches)
+    return PythonStart(file=rest[0], searches_its_folder=searches)
 
 
-def _starts_of(words: list[str], here_document: str) -> Iterator[PythonStart]:
+def _starts_of(words: list[str], text: str) -> Iterator[PythonStart]:
     first = 0
     while first < len(words) and (words[first] in SHELL_KEYWORDS or ASSIGNMENT_RE.fullmatch(words[first])):
         first += 2 if words[first] == "function" else 1  # Its name.
     if first >= len(words) or not PYTHON_RE.fullmatch(words[first]):
         return
     arguments = words[first + 1 :]
-    start = _python_start(arguments, here_document)
+    start = _python_start(arguments, text)
     if start is None:
         return
     yield start
@@ -234,6 +311,9 @@ def python_starts(text: str) -> Iterator[PythonStart]:
     reader.read_until("")
     moved = False
     for command in reader.commands:
-        # Behind "cd" it is not known which file a path names.
-        yield from (start for start in _starts_of(command.words, command.here_document) if not (moved and start.file))
+        for start in _starts_of(command.words, command.input.text if command.input else ""):
+            if not moved:
+                yield start
+            elif not start.file:  # Behind "cd" it is not known which file a path names.
+                yield replace(start, searches_its_folder=False)
         moved = moved or command.words[:1] in (["cd"], ["pushd"])

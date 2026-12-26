@@ -5,9 +5,8 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import yaml
 
@@ -19,81 +18,138 @@ from .shell_command_runtime import PythonStart, python_starts
 WORKFLOW_EXPRESSION_RE = re.compile(r"\$\{\{\s*(.*?)\s*\}\}", re.DOTALL)
 
 
-def _module_name(vault: Path, path: Path) -> str:
-    name = path.relative_to(vault).with_suffix("").as_posix().replace("/", ".")
-    return name.removesuffix(".__init__")
-
-
-def _imported_names(node: ast.AST, package: list[str]) -> Iterator[str]:
+def _imported_names(node: ast.AST, package: list[str]) -> Iterator[tuple[str, str]]:
+    """Yield each module that is imported and what is asked of it, which may be a module as well."""
     if isinstance(node, ast.Import):
-        yield from (alias.name for alias in node.names)
-    elif isinstance(node, ast.ImportFrom):
+        yield from ((alias.name, "") for alias in node.names)
+    elif isinstance(node, ast.ImportFrom) and node.level <= len(package):  # Python stops at more dots.
         parents = package[: len(package) - node.level + 1] if node.level else []
         base = ".".join([*parents, *([node.module] if node.module else [])])
-        yield base
-        # "from package import module" names the module in the alias.
-        yield from (f"{base}.{alias.name}" for alias in node.names)
+        yield from ((base, alias.name) for alias in node.names)
 
 
-def _names_in_tree(tree: ast.AST, package: list[str]) -> set[str]:
-    return {name for node in ast.walk(tree) for name in _imported_names(node, package)}
+def _names_in_tree(tree: ast.AST, package: str = "") -> set[tuple[str, str]]:
+    parents = package.split(".") if package else []
+    return {name for node in ast.walk(tree) for name in _imported_names(node, parents)}
 
 
-def _referenced_names(path: Path, package: list[str]) -> set[str]:
-    # The bytes, because a byte order mark or a first line may name the encoding.
-    return _names_in_tree(ast.parse(path.read_bytes(), filename=str(path)), package)
+def _has_attribute(tree: ast.Module, package: list[str], name: str) -> bool:
+    """Tell whether a package itself defines the name. Behind a condition is not certain."""
+    for statement in tree.body:
+        if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            names = [statement.name]
+        elif isinstance(statement, ast.Import | ast.ImportFrom):
+            # "from . import name" in the package loads the module.
+            loaded = {asked for base, asked in _imported_names(statement, package) if base == ".".join(package)}
+            names = [
+                alias.asname or alias.name.partition(".")[0] for alias in statement.names if alias.name not in loaded
+            ]
+        elif isinstance(statement, ast.Assign) or (isinstance(statement, ast.AnnAssign) and statement.value):
+            targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+            names = [
+                node.id
+                for target in targets
+                for node in ast.walk(target)
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+            ]
+        else:
+            continue
+        if name in names:
+            return True
+    return False
 
 
-class _Names:
-    """Names that run or are imported, followed through the Python files outside ops/scripts.
+class _Loaded(NamedTuple):
+    """A file as one process loads it, which decides what its imports find."""
 
-    Such a file is no module that needs an entry point, but what it imports runs
-    with it. Tests are not followed.
-    """
+    path: Path
+    package: str
+    # The folder that the process searches first: its own, or that of the script it is given.
+    first: Path | None
 
-    def __init__(self, vault: Path) -> None:
-        self.vault = vault
-        self.names: set[str] = set()
-        self._read: set[Path] = set()
 
-    def add_name(self, name: str, directory: Path) -> None:
-        """Add a module that is imported, or run by "-m", from a file or shell in ``directory``."""
-        self.names.add(name)
+class PythonImports:
+    """Find the files of the repository that Python loads. Tests are not followed."""
+
+    def __init__(self, vault: Path, flat_names: dict[str, str]) -> None:
+        self._vault = vault
+        # The table that ops.scripts itself imports by. A flat name outside it
+        # cannot be imported, so it leads nowhere, whatever file has that name.
+        self._flat_names = flat_names
+        self._trees: dict[Path, ast.Module] = {}
+        self._names: dict[tuple[Path, str], set[tuple[str, str]]] = {}
+
+    def _tree(self, path: Path) -> ast.Module:
+        if path not in self._trees:
+            # The bytes, because a byte order mark or a first line may name the encoding.
+            self._trees[path] = ast.parse(path.read_bytes(), filename=str(path))
+        return self._trees[path]
+
+    @staticmethod
+    def _is_module(folder: Path, name: str) -> bool:
+        return (folder / name / "__init__.py").is_file() or (folder / f"{name}.py").is_file()
+
+    def of_name(self, name: str, first: Path | None, member: str = "") -> Iterator[_Loaded]:
+        """Yield the files that an import of ``name`` loads: its packages and the module.
+
+        "from name import member" loads a module of that name unless ``name`` has an attribute of it.
+        """
+        name = f"{name}.{member}" if member else name
+        name = self._flat_names.get(name, name)
         parts = name.split(".")
-        for length in range(1, len(parts) + 1):  # The packages above a module run first.
-            *above, last = parts[:length]
-            for root in (directory, self.vault):
-                folder = root.joinpath(*above)
-                found = next(
-                    (path for path in (folder / last / "__init__.py", folder / f"{last}.py") if path.is_file()), None
-                )
-                if last and found:
-                    self.add_file(found.resolve())
-                    break
-
-    def add_file(self, path: Path) -> None:
-        if path in self._read or not path.is_relative_to(self.vault):
+        # Behind that folder comes what is installed. Of this repository that is only "ops".
+        folders = [folder for folder in (first, self._vault if parts[0] == "ops" else None) if folder]
+        # A folder without __init__.py is a package as well, but only when nothing else has the name.
+        ways = [folder for folder in folders if self._is_module(folder, parts[0])]
+        ways += [folder for folder in folders if (folder / parts[0]).is_dir()]
+        if not ways:
             return
-        self._read.add(path)
-        folder = path.parent.relative_to(self.vault).parts
-        if folder[:2] == ("ops", "scripts"):
-            self.names.add(_module_name(self.vault, path))
-        elif folder[:1] != ("tests",):
-            for name in _referenced_names(path, list(folder)):
-                self.add_name(name, path.parent)
+        folder = ways[0]
+        for index, part in enumerate(parts):
+            if not part:
+                return
+            package = folder / "__init__.py"
+            is_member = bool(member and index) and index == len(parts) - 1 and package.is_file()
+            if is_member and _has_attribute(self._tree(package), parts[:index], member):
+                return
+            if (folder / part / "__init__.py").is_file():
+                yield _Loaded(folder / part / "__init__.py", ".".join(parts[: index + 1]), first)
+            elif (folder / f"{part}.py").is_file():
+                yield _Loaded(folder / f"{part}.py", ".".join(parts[:index]), first)
+                return
+            folder /= part
 
-    def add_starts(self, starts: Iterable[PythonStart], directory: str = "") -> None:
-        for start in starts:
-            if file := start.file_run_in(self.vault, directory):
-                self.add_file(file)
-            try:
-                names = _names_in_tree(ast.parse(start.code), [])
-            except (SyntaxError, ValueError):
-                names = set()  # Code that a shell variable completes cannot be read here.
-            if start.module:
-                names |= {start.module, f"{start.module}.__main__"}
-            for name in names:
-                self.add_name(name, self.vault / directory)
+    def of_start(self, start: PythonStart, directory: Path) -> Iterator[_Loaded]:
+        """Yield the files that a start of Python in ``directory`` loads first."""
+        if file := start.file_run_in(self._vault, directory):
+            yield _Loaded(file, "", file.parent if start.searches_its_folder else None)
+        try:
+            names = _names_in_tree(ast.parse(start.code))
+        except (SyntaxError, ValueError):
+            names = set()  # Code that a shell variable completes cannot be read here.
+        if start.module:
+            names |= {(start.module, ""), (f"{start.module}.__main__", "")}
+        for name, member in names:
+            yield from self.of_name(name, directory if start.searches_its_folder else None, member)
+
+    def loaded_from(self, starts: Iterable[_Loaded]) -> set[Path]:
+        """Return these files and all that they import, directly or not."""
+        seen: set[_Loaded] = set()
+        pending = list(starts)
+        while pending:
+            loaded = pending.pop()
+            path = loaded.path.resolve()
+            if loaded in seen or not path.is_relative_to(self._vault):
+                continue
+            seen.add(loaded)
+            if path.relative_to(self._vault).parts[0] == "tests":
+                continue
+            known = (path, loaded.package)
+            if known not in self._names:
+                self._names[known] = _names_in_tree(self._tree(path), loaded.package)
+            for name, member in self._names[known]:
+                pending.extend(self.of_name(name, loaded.first, member))
+        return {loaded.path.resolve() for loaded in seen}
 
 
 def _starts_in_shell(shell: str, command: str) -> list[PythonStart]:
@@ -132,38 +188,52 @@ def _starts_in_steps(document: Any) -> Iterator[tuple[list[PythonStart], str]]:
             yield _starts_in_shell(str(own["shell"]), command), str(own.get("working-directory", ""))
 
 
-def _entry_point_names(vault: Path) -> set[str]:
-    entry_points = _Names(vault)
+def _entry_points(vault: Path, imports: PythonImports) -> Iterator[_Loaded]:
     for _target, command in makefile_commands(vault):
-        entry_points.add_starts(python_starts(command))
+        for start in python_starts(command):
+            yield from imports.of_start(start, vault)
     for target in project_scripts(vault).values():
-        entry_points.add_name(target.split(":", maxsplit=1)[0].strip(), vault)
+        yield from imports.of_name(target.split(":", maxsplit=1)[0].strip(), vault)
     for path in _files_that_github_runs(vault):
         with path.open("rb") as stream:
             for starts, directory in _starts_in_steps(yaml.safe_load(stream)):
-                entry_points.add_starts(starts, directory)
+                for start in starts:
+                    yield from imports.of_start(start, (vault / directory).resolve())
     for path in sorted((vault / "tools").rglob("*.py")):
-        entry_points.add_file(path)
-    return entry_points.names
+        # Run as a file or by name.
+        yield _Loaded(path, "", path.parent)
+        yield _Loaded(path, ".".join(path.parent.relative_to(vault).parts), vault)
 
 
-@dataclass(frozen=True)
 class ScriptReferences:
-    """The entry points and, for every module and package, the modules it uses."""
+    """The modules under ops/scripts, and which of them the entry points lead to."""
 
-    entry_points: frozenset[str]
-    uses: dict[str, frozenset[str]]
-    packages: frozenset[str]
+    def __init__(self, vault: Path) -> None:
+        self._vault = vault.resolve()
+        scripts = self._vault / "ops" / "scripts"
+        self.modules = {
+            ".".join(path.relative_to(self._vault).with_suffix("").parts): path.resolve()
+            for path in sorted(scripts.rglob("*.py"))
+            if path.name != "__init__.py"
+        }
+        self._imports = PythonImports(
+            self._vault,
+            {
+                target.alias_name: target.canonical_module
+                for target in discover_flat_reexport_targets(scripts).values()
+            },
+        )
+        self._entry_points = list(_entry_points(self._vault, self._imports))
 
     def unreached(self, also_run: Iterable[str] = ()) -> set[str]:
         """Return the modules that neither an entry point nor ``also_run`` leads to."""
-        reached: set[str] = set()
-        pending = set(self.entry_points) | (set(also_run) & self.uses.keys())
-        while pending:
-            module = pending.pop()
-            reached.add(module)
-            pending |= self.uses[module] - reached
-        return set(self.uses) - reached - self.packages
+        also_loaded = [
+            loaded
+            for name in set(also_run) & self.modules.keys()
+            for loaded in self._imports.of_name(name, self._vault)
+        ]
+        reached = self._imports.loaded_from([*self._entry_points, *also_loaded])
+        return {name for name, path in self.modules.items() if path not in reached}
 
 
 def scan_script_references(vault: Path) -> ScriptReferences:
@@ -172,34 +242,10 @@ def scan_script_references(vault: Path) -> ScriptReferences:
     Entry points are Make recipes, console scripts, workflow and composite
     action steps, and the files under tools/. From there the scan follows import
     statements, wherever they stand in a file, and nothing else. It follows them
-    through any Python file of the repository but a test. What a string
-    says is not judged: it may be a command that is run or a hint that is
-    printed. So a module that Python code starts by name needs a written reason,
-    and so does one that only tests import.
+    through any Python file of the repository but a test, and each finds the file
+    that it finds for the process it runs in. What a string says is not judged:
+    it may be a command that is run or a hint that is printed. So a module that
+    Python code starts by name needs a written reason, and so does one that only
+    tests import.
     """
-    resolved_vault = vault.resolve()
-    paths = {
-        _module_name(resolved_vault, path): path
-        for path in sorted((resolved_vault / "ops" / "scripts").rglob("*.py"))
-    }
-    packages = frozenset(name for name, path in paths.items() if path.name == "__init__.py")
-    # The table that the package itself imports by. A flat name outside it
-    # cannot be imported, so it leads nowhere, whatever file has that name.
-    flat_names = {
-        target.alias_name: target.canonical_module
-        for target in discover_flat_reexport_targets(resolved_vault / "ops" / "scripts").values()
-    }
-
-    def known(names: Iterable[str]) -> frozenset[str]:
-        return frozenset({flat_names.get(name, name) for name in names} & paths.keys())
-
-    uses: dict[str, frozenset[str]] = {}
-    for module, path in paths.items():
-        parent = module.rpartition(".")[0]
-        package = module if module in packages else parent
-        # Importing a module runs the packages above it first.
-        used = _Names(resolved_vault)
-        for name in {parent, *_referenced_names(path, package.split("."))}:
-            used.add_name(name, resolved_vault)
-        uses[module] = known(used.names)
-    return ScriptReferences(known(_entry_point_names(resolved_vault)), uses, packages)
+    return ScriptReferences(vault)

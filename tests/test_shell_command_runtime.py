@@ -79,10 +79,27 @@ def _started_by_bash(text: str, folder: Path) -> str:
         f"steps=() {RUN}",
         f"X=1 Y='a b' {RUN}",
         f"cat {HERE.format('text')}{RUN}",
+        # The word behind a redirection is no argument, wherever the redirection stands.
+        "python > y.py -m ops.x",
+        "> y.py python -m ops.x",
+        "python -m ops.x >> y.py 2>&1",
+        "python 2>&1 -m ops.x",
+        "python &> /dev/null -m ops.x",
+        "python 3< /dev/null -m 4>&1 ops.x",
+        f"echo $((1 << 2)); {RUN}",
+        f"echo $((1 + $({RUN} > /dev/null; echo 1)))",
+        f"(({RUN}); true)",
+        f"echo $'it\\'s'; {RUN}",
+        # Without a quote in its delimiter a here-document is no text.
+        f"cat <<END\n$({RUN})\nEND\n",
+        f"cat <<-END\n\t'`{RUN}`'\n\tEND\n",
+        f"cat <<END\none \\\nEND\n$({RUN})\nEND\n",
+        f"cat <<END | cat; {RUN}\ntext\nEND\n",
+        f"cat <<-'END'\n\ttext\n\tEND\n{RUN}",
     ],
 )
 def test_a_module_that_a_command_runs_is_found(text: str, tmp_path: Path) -> None:
-    assert {PythonStart(module="ops.x"), PythonStart(file="ops/x.py")} & set(python_starts(text))
+    assert {"ops.x", "ops/x.py"} & {start.module or start.file for start in python_starts(text)}
     assert re.search(r"m ops\.x|ops/x\.py", _started_by_bash(text, tmp_path))
 
 
@@ -94,10 +111,15 @@ def test_a_module_that_a_command_runs_is_found(text: str, tmp_path: Path) -> Non
         f"python {HERE.format(CODE)}",
         f"python -I - {HERE.format(CODE)}",
         f"python - <<-END\n{CODE}\n\tEND\n",
+        f"python - <<< '{CODE}'",
+        f"<<'END' python > log -\n{CODE}\nEND\n",
+        # The last one is the input. Another number is another file.
+        f"python - <<A <<'B'\none\nA\n{CODE}\nB\n",
+        f"python <<A 3<<'B'\n{CODE}\nA\ntwo\nB\n",
     ],
 )
 def test_code_that_python_is_given_is_found(text: str) -> None:
-    assert list(python_starts(text)) == [PythonStart(code=CODE)]
+    assert [start.code for start in python_starts(text)] == [CODE]
 
 
 @pytest.mark.parametrize(
@@ -126,7 +148,15 @@ def test_code_that_python_is_given_is_found(text: str) -> None:
         f'test "$(cat log)" = "{RUN}"',
         f"bash -c 'echo {RUN}'",
         f"cat {HERE.format(RUN)}",
+        # Only "<<-" ends at a delimiter behind tabs, and any quote makes the lines text.
+        f"cat <<'END'\n\tEND\n{RUN}\nEND\n",
+        f"cat <<END\n\tEND\n{RUN}\nEND\n",
+        f"cat <<\\END\n$({RUN})\nEND\n",
+        f"cat <<E'ND'\n$({RUN})\nEND\n",
+        f"cat <<END\n\\$({RUN})\nEND\n",
+        f"cat <<END\none \\\nEND\n{RUN}\nEND\n",
         f"cat > example.py {HERE.format(CODE)}",
+        f"echo > {RUN}",
         f"bash script.sh {HERE.format(RUN)}",
         f"echo 'never closed {RUN}",
     ],
@@ -196,6 +226,25 @@ def test_a_name_may_be_an_alias_and_a_file_has_to_be_there(tmp_path: Path) -> No
     assert file("python -m ops.alias") is None
 
 
+@pytest.mark.parametrize(
+    ("command", "searches"),
+    [
+        ("python -m x", True),
+        ("python -X importtime -W ignore::ImportWarning -m x", True),
+        ("python -Im x", False),
+        ("python -P -m x", False),
+        ("python -I x.py", False),
+        ("python -Pc 'import x'", False),
+        ("cd ops && python -c 'import x'", False),
+    ],
+)
+def test_it_is_said_whether_python_searches_its_folder(command: str, searches: bool) -> None:
+    assert [start.searches_its_folder for start in python_starts(command)] == [searches]
+
+
 def test_behind_a_change_of_directory_a_path_names_no_file() -> None:
     text = "python first.py; (cd ops && python x.py); python -m ops.x"
-    assert list(python_starts(text)) == [PythonStart(file="first.py"), PythonStart(module="ops.x")]
+    assert list(python_starts(text)) == [
+        PythonStart(file="first.py"),
+        PythonStart(module="ops.x", searches_its_folder=False),
+    ]

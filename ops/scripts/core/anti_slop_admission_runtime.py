@@ -201,7 +201,7 @@ def validate_script_reachability(vault: Path) -> list[dict[str, str]]:
     for module in kept - unused:
         messages[module] = (
             "an entry point reaches this module; remove the reason for keeping it without one"
-            if module in references.uses
+            if module in references.modules
             else "this module does not exist; remove its reason"
         )
     return [
