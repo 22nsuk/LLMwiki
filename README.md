@@ -154,7 +154,8 @@ and explicitly declared compatibility facades.
 ## Python Package And CLI Surface
 
 The project package is `llm-wiki-vnext` and requires Python 3.12+. Runtime
-third-party dependencies are intentionally small: `PyYAML` and `jsonschema`.
+third-party dependencies are intentionally small: `PyYAML`, `jsonschema` and
+`markdown-it-py`.
 Developer tooling is locked through `uv.lock` and installed by `make dev-install`.
 
 This project is distributed through Git and verified source archives; it is not

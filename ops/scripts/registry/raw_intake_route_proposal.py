@@ -71,10 +71,6 @@ else:
 
 
 
-DEFAULT_MATRIX = (
-    "runs/run-20260422-raw-intake-registration-and-promotion/"
-    "absorption/raw-intake-absorption-matrix-2026-04-22.json"
-)
 DEFAULT_OUT = "tmp/raw-intake-route-proposal-report.json"
 PRODUCER = "ops.scripts.raw_intake_route_proposal"
 SCHEMA_PATH = "ops/schemas/raw-intake-route-proposal-report.schema.json"
@@ -400,7 +396,7 @@ def _proposal_for_entry(
 def build_report(
     vault: Path,
     *,
-    matrix_path: str | Path = DEFAULT_MATRIX,
+    matrix_path: str | Path,
     mode: str = "route_proposal",
     context: RuntimeContext | None = None,
 ) -> dict[str, Any]:
@@ -526,7 +522,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Build a deterministic raw-intake route proposal and absorption closeout gate.",
     )
     parser.add_argument("--vault", default=".")
-    parser.add_argument("--matrix", default=DEFAULT_MATRIX)
+    parser.add_argument(
+        "--matrix",
+        required=True,
+        help="Absorption matrix of the batch to check, relative to the vault.",
+    )
     parser.add_argument("--out", default=DEFAULT_OUT)
     parser.add_argument(
         "--mode",

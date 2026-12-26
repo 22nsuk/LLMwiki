@@ -42,7 +42,8 @@ RECENT_LOG_OVERLAP_UNBLOCK_RETIRED_TARGETS = frozenset(
 )
 RECENT_LOG_OVERLAP_UNBLOCK_TEST_FALLBACKS = {
     "ops/scripts/mechanism/mutation_proposal_runtime.py": [
-        "tests/test_mutation_proposal.py",
+        "tests/test_mutation_proposal_build_report.py",
+        "tests/test_mutation_proposal_promotion.py",
         "tests/test_report_generation_smoke.py",
     ],
     "ops/scripts/mechanism/mechanism_run_validation_runtime.py": [
