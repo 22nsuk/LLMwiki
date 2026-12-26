@@ -133,14 +133,22 @@ release-sealed-verify:
 # Keep the full audit pack local. Only the schema-restricted handoff is for review.
 .PHONY: release-handoff
 release-handoff: release-distribution-zip-lane-guard
+	$(PYTHON) -m ops.scripts.release.release_handoff check-layout --vault "$(VAULT)" \
+		--source-zip "$(RELEASE_CLOSEOUT_SEALED_DISTRIBUTION_ZIP)" --smoke "$(SOURCE_PACKAGE_SMOKE_OUT)" \
+		--run "$(RELEASE_RUN_MANIFEST_OUT)" --sealed "$(RELEASE_SEALED_RUN_MANIFEST_OUT)" \
+		--sealed-post-seal "$(RELEASE_SEALED_POST_SEAL_ATTESTATION_OUT)" --external "$(EXTERNAL_REPORT_REFERENCE_MANIFEST_OUT)" \
+		--closeout "$(RELEASE_CLOSEOUT_SUMMARY_OUT)" --batch "$(RELEASE_CLOSEOUT_BATCH_MANIFEST_OUT)" \
+		--self-check "$(RELEASE_EVIDENCE_CLOSEOUT_SELF_CHECK_OUT)" --finality "$(RELEASE_CLOSEOUT_FINALITY_ATTESTATION_OUT)" \
+		--post-seal "$(RELEASE_POST_SEAL_ATTESTATION_OUT)" --operator "$(OPERATOR_RELEASE_SUMMARY_OUT)"
 	$(MAKE) release-run-ready-check
 	$(MAKE) release-sealed-run-ready-check
 	$(MAKE) external-report-reference-manifest-release-check EXTERNAL_REPORT_CURRENT_DISTRIBUTION_ZIP_PATH="$(RELEASE_CLOSEOUT_SEALED_DISTRIBUTION_ZIP)"
 	$(MAKE) release-provenance-clean RELEASE_CLOSEOUT_DISTRIBUTION_ZIP="$(RELEASE_CLOSEOUT_SEALED_DISTRIBUTION_ZIP)" RELEASE_CLOSEOUT_BATCH_MANIFEST_ZIP_METADATA="$(RELEASE_CLOSEOUT_SEALED_DISTRIBUTION_ZIP)"
 	$(MAKE) release-post-seal-attestation RELEASE_POST_SEAL_ATTESTATION_SOURCE_ZIP="$(RELEASE_CLOSEOUT_SEALED_DISTRIBUTION_ZIP)" RELEASE_POST_SEAL_ATTESTATION_BATCH_MANIFEST="$(RELEASE_CLOSEOUT_BATCH_MANIFEST_OUT)" RELEASE_POST_SEAL_ATTESTATION_SELF_CHECK="$(RELEASE_EVIDENCE_CLOSEOUT_SELF_CHECK_OUT)" RELEASE_POST_SEAL_ATTESTATION_OPERATOR_SUMMARY="$(OPERATOR_RELEASE_SUMMARY_OUT)"
 	$(MAKE) release-audit-pack RELEASE_AUDIT_PACK_OUT=build/release/private-audit-pack.zip
+	$(MAKE) release-run-ready-check
 	$(MAKE) release-sealed-run-ready-check
-	$(PYTHON) -m ops.scripts.release.release_handoff pack --source-zip "$(RELEASE_CLOSEOUT_SEALED_DISTRIBUTION_ZIP)"
+	$(PYTHON) -m ops.scripts.release.release_handoff pack --vault "$(VAULT)" --source-zip "$(RELEASE_CLOSEOUT_SEALED_DISTRIBUTION_ZIP)"
 
 release-distribution-zip: release-distribution-zip-lane-guard
 	$(PYTHON) -m ops.scripts.release.release_smoke --vault "$(VAULT)" --profile fast --archive-out "$(RELEASE_DISTRIBUTION_ZIP_OUT)" --out "$(RELEASE_DISTRIBUTION_ZIP_SMOKE_OUT)"

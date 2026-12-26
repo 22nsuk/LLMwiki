@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import hashlib
+import os
+import shutil
+import subprocess
+import tempfile
 import tomllib
 import unittest
 from pathlib import Path
@@ -284,6 +289,40 @@ class ReleaseWorkflowStaticTests(unittest.TestCase):
             )
             self.assertIn(with_section.get("name"), release_assets)
 
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("sha256sum"), "requires the release runner shell")
+    def test_manual_handoff_download_requires_a_visible_published_release(self) -> None:
+        workflow = _workflow()
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        job = _job(workflow, "release-handoff")
+        script = _run_text(_step(job, "Download approved handoff for this tag"))
+        stub = """
+gh() {
+  case "$2" in
+    view) echo "$DRAFT"; return "$VIEW_STATUS" ;;
+    download) printf approved > "release-handoff-$GITHUB_SHA.zip" ;;
+    *) return 9 ;;
+  esac
+}
+"""
+        for event, draft, status, allowed in (
+            ("workflow_dispatch", "true", "0", False),
+            ("workflow_dispatch", "", "1", False),
+            ("workflow_dispatch", "false", "0", True),
+            ("release", "", "1", True),
+        ):
+            with self.subTest(event=event, draft=draft), tempfile.TemporaryDirectory() as work:
+                result = subprocess.run(
+                    ["bash", "-c", stub + script], cwd=work, text=True, capture_output=True, timeout=10,
+                    env={
+                        **os.environ, "DRAFT": draft, "VIEW_STATUS": status,
+                        "GITHUB_EVENT_NAME": event, "GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "v1",
+                        "GITHUB_REPOSITORY": "example/repo", "GITHUB_SHA": "abc",
+                        "EXPECTED_SHA256": hashlib.sha256(b"approved").hexdigest(),
+                    },
+                )
+                self.assertEqual(result.returncode == 0, allowed, result)
+                self.assertEqual((Path(work) / "release-handoff-abc.zip").exists(), allowed)
+
     def test_release_artifacts_consumes_verify_job_live_release_artifacts(self) -> None:
         workflow = _workflow()
         verify = _job(workflow, "verify-clean-release")
@@ -317,6 +356,10 @@ class ReleaseWorkflowStaticTests(unittest.TestCase):
             "ops.scripts.release.release_handoff pack",
         )
         self.assertEqual(sorted(private_steps, key=recipe.index), list(private_steps))
+        self.assertIn('release_handoff pack --vault "$(VAULT)"', recipe)
+        self.assertEqual(recipe.splitlines()[-3:-1], [
+            "\t$(MAKE) release-run-ready-check", "\t$(MAKE) release-sealed-run-ready-check",
+        ])
         self.assertNotIn("make release-distribution-zip", hosted_commands)
         for target in private_steps:
             self.assertNotIn(target, hosted_commands)

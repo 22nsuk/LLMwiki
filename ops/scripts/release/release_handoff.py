@@ -27,8 +27,17 @@ from ops.scripts.eval.wiki_manifest import (
     build_manifest,
     sha256_file,
 )
-from ops.scripts.release import release_live_artifact_attestation as live
-from ops.scripts.release.release_run_manifest import DEFAULT_DISTRIBUTION_ZIP
+from ops.scripts.release import (
+    release_live_artifact_attestation as live,
+    release_sealed_run_manifest as sealed,
+)
+from ops.scripts.release.external_report_reference_manifest import (
+    DEFAULT_OUT as DEFAULT_EXTERNAL,
+)
+from ops.scripts.release.release_run_manifest import (
+    DEFAULT_DISTRIBUTION_ZIP,
+    DEFAULT_SOURCE_PACKAGE_SMOKE,
+)
 from ops.scripts.release.release_smoke import _verify_release_archive
 from ops.scripts.release.release_status_v2 import release_status_v2_view
 
@@ -46,6 +55,16 @@ REPORTS = {
     "finality": FINALITY,
     "post_seal": POST_SEAL,
     "operator": OPERATOR,
+}
+# Sealed validation and the receipt reader use canonical vault-relative inputs.
+HANDOFF_PATHS = {
+    **REPORTS,
+    "source_zip": DEFAULT_DISTRIBUTION_ZIP,
+    "smoke": DEFAULT_SOURCE_PACKAGE_SMOKE,
+    "run": sealed.DEFAULT_RUN_MANIFEST,
+    "sealed": sealed.DEFAULT_OUT,
+    "sealed_post_seal": sealed.DEFAULT_POST_SEAL_ATTESTATION,
+    "external": DEFAULT_EXTERNAL,
 }
 
 
@@ -219,18 +238,31 @@ def unpack(vault: Path, path: Path, revision: str, approved_sha256: str) -> None
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("pack").add_argument("--source-zip", default=DEFAULT_DISTRIBUTION_ZIP)
+    layout = commands.add_parser("check-layout")
+    layout.add_argument("--vault", type=Path, required=True)
+    for key in HANDOFF_PATHS:
+        layout.add_argument("--" + key.replace("_", "-"), required=True)
+    produce = commands.add_parser("pack")
+    produce.add_argument("--vault", type=Path, default=Path.cwd())
+    produce.add_argument("--source-zip", default=DEFAULT_DISTRIBUTION_ZIP)
     consume = commands.add_parser("unpack")
     consume.add_argument("--handoff", required=True, type=Path)
     consume.add_argument("--revision", required=True)
     consume.add_argument("--sha256", required=True)
     args = parser.parse_args()
-    vault = Path.cwd()
-    if args.command == "pack":
+    if args.command == "unpack":
+        unpack(Path.cwd(), args.handoff, args.revision, args.sha256)
+        return
+    vault = args.vault.resolve()
+    if vault != Path.cwd():
+        parser.error("release-handoff requires VAULT to be the working directory. Run make -C <vault> release-handoff")
+    if args.command == "check-layout":
+        for key, expected in HANDOFF_PATHS.items():
+            if getattr(args, key) != expected:
+                parser.error(f"release-handoff requires the canonical {key} path {expected}")
+    else:
         path = pack(vault, args.source_zip)
         print(f"{sha256_file(path)}  {path.relative_to(vault)}")
-    else:
-        unpack(vault, args.handoff, args.revision, args.sha256)
 
 
 if __name__ == "__main__":

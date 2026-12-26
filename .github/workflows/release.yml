@@ -36,8 +36,14 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF_TYPE" != tag || ! "$EXPECTED_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
-            echo "::error::Select a release tag and configure RELEASE_HANDOFF_SHA256 from the reviewed full-vault handoff."
+            echo "::error::Select a published release tag and configure RELEASE_HANDOFF_SHA256 from the reviewed full-vault handoff."
             exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if ! draft=$(gh release view --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft -- "$GITHUB_REF_NAME") || [[ "$draft" != false ]]; then
+              echo "::error::Manual verification requires a published release visible to the workflow token. Check the release and selected tag."
+              exit 1
+            fi
           fi
           asset="release-handoff-$GITHUB_SHA.zip"
           gh release download --repo "$GITHUB_REPOSITORY" --pattern "$asset" -- "$GITHUB_REF_NAME"

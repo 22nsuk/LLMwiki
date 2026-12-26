@@ -436,10 +436,15 @@ staged authority checks with `make release-run-ready-check`,
 
 1. In the full vault at the intended clean commit, use the staged release
    procedure to obtain current runnable and sealed manifests. Run
-   `make release-handoff` to revalidate both and reuse the exact sealed ZIP.
+   `make release-handoff` from that vault root, or use
+   `make -C <vault> release-handoff`. The command requires the working
+   directory and `VAULT` to identify the same checkout. It checks the
+   canonical ZIP, manifest and report paths before any evidence refresh.
    The target checks the full-vault lane, binds external reports, runs the clean
    provenance gate, creates a post-seal attestation and private audit pack,
-   then checks the seal again before packing.
+   then rechecks both runnable and sealed manifests before packing. A
+   refreshed smoke report can invalidate runnable evidence even if the ZIP
+   still matches. In that case repeat the staged readiness steps before retrying.
    Resolve any failed gate before using the output. Only a successful invocation
    prints the handoff digest and path. An older file can survive a failed run.
 2. Review `build/release/release-handoff-<commit>.zip` before sharing it.
@@ -453,10 +458,13 @@ staged authority checks with `make release-run-ready-check`,
    Publication makes the asset public. The Make target performs no upload.
    The variable approves one file at a time. Retain the approved digest with
    the private record for retries and replace it for the next release.
-4. Publish the prepared release or dispatch the workflow on its tag. Both
-   paths require the asset and digest before the long test jobs start.
-   Missing or mismatched inputs stop the workflow. A branch dispatch cannot
-   stand in for a release tag. The workflow does not modify release assets.
+4. Publish the prepared release to trigger verification. Publication makes
+   the asset available before the hosted checks finish. For a manual retry,
+   select the tag of an already published release. The workflow uses
+   read-only access to repository contents. It cannot rely on access to
+   [draft releases](https://docs.github.com/en/rest/releases/releases#list-releases).
+   Branches, unpublished tags, missing assets and digest mismatches stop the
+   workflow before the long test jobs start. The workflow leaves assets unchanged.
 
 The ZIP writer limits the manifest to approved source roots. Both the ZIP
 and the tree fingerprint exclude nested local tool state. The fingerprint
