@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +58,17 @@ def _safe_input_path(vault: Path, path: Path) -> str:
     return report_path(vault, resolved_path)
 
 
+def _report_name(profile: str) -> str:
+    return f"{REPORT_PREFIX}{profile}{REPORT_SUFFIX}"
+
+
+def _source_command(expected_profiles: tuple[str, ...]) -> str:
+    if expected_profiles == DEFAULT_EXPECTED_PROFILES:
+        return SOURCE_COMMAND
+    options = [f"--expected-profile {shlex.quote(profile)}" for profile in expected_profiles]
+    return " ".join([SOURCE_COMMAND, *options])
+
+
 def _profile_from_report_path(path: Path) -> str:
     name = path.name
     if name.startswith(REPORT_PREFIX) and name.endswith(REPORT_SUFFIX):
@@ -75,7 +87,7 @@ def _report_paths_from_directory(
 ) -> list[tuple[Path, str]]:
     directory = _resolve_input_path(vault, reports_dir)
     by_profile: dict[str, Path] = {
-        profile: directory / f"{REPORT_PREFIX}{profile}{REPORT_SUFFIX}"
+        profile: directory / _report_name(profile)
         for profile in expected_profiles
     }
     for path in sorted(directory.glob(f"{REPORT_PREFIX}*{REPORT_SUFFIX}")):
@@ -249,6 +261,15 @@ def _load_evidence_item(
                     "report is not a raw_registry_cross_environment_matrix artifact",
                 )
             )
+        # Otherwise another profile's report could stand in for an expected one.
+        if path.name == _report_name(expected_profile) and profile != expected_profile:
+            item_diagnostics.append(
+                _diagnostic(
+                    "profile_mismatch",
+                    safe_path,
+                    f"file is named for profile {expected_profile} but reports profile {profile}",
+                )
+            )
 
     semantic_status = _semantic_compare_status(payload, profile) if load_status == "ok" else "unknown"
     report_status = str(payload.get("status") or ("missing" if not exists else "invalid" if load_status != "ok" else "unknown"))
@@ -365,7 +386,7 @@ def build_evidence_bundle(
             generated_at=generated_at,
             artifact_kind="raw_registry_cross_environment_evidence_bundle",
             producer=PRODUCER,
-            source_command=SOURCE_COMMAND,
+            source_command=_source_command(expected_profiles),
             resolved_policy_path=resolved_policy_path,
             schema_path=RAW_REGISTRY_CROSS_ENVIRONMENT_EVIDENCE_BUNDLE_SCHEMA_PATH,
             source_paths=[

@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import shlex
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +19,7 @@ from ops.scripts.registry.raw_registry_cross_environment_evidence_bundle import 
     DEFAULT_EXPECTED_PROFILES,
     build_evidence_bundle,
     main as evidence_bundle_main,
+    parse_args,
     write_report as write_evidence_bundle,
 )
 from ops.scripts.registry.raw_registry_cross_environment_matrix import (
@@ -181,6 +183,40 @@ class RawRegistryCrossEnvironmentEvidenceBundleTest(unittest.TestCase):
             )
             for report in (without_macos, with_failed_macos):
                 self.assertEqual(report["summary"]["expected_profile_count"], 2)
+
+    def test_report_of_another_profile_does_not_stand_in_for_an_expected_one(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir) / "vault"
+            vault.mkdir()
+            _prepare_vault(vault)
+            for profile in ALL_PROFILES:
+                _write_profile_matrix(vault, profile)
+            reports = vault / "ops" / "reports"
+            (reports / "raw-registry-cross-environment-matrix-macos-utf8.json").replace(
+                reports / "raw-registry-cross-environment-matrix-linux-c-utf8.json"
+            )
+
+            report = build_evidence_bundle(vault, context=fixed_context())
+
+            self.assertEqual(report["status"], "fail")
+            self.assertEqual(
+                [item["code"] for item in report["failure_causes"]], ["profile_mismatch"]
+            )
+
+    def test_source_command_keeps_the_profiles_that_were_asked_for(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir) / "vault"
+            vault.mkdir()
+            _prepare_vault(vault)
+
+            default = build_evidence_bundle(vault, context=fixed_context())
+            all_profiles = build_evidence_bundle(
+                vault, expected_profiles=ALL_PROFILES, context=fixed_context()
+            )
+
+            self.assertNotIn("--expected-profile", default["source_command"])
+            options = parse_args(shlex.split(all_profiles["source_command"])[3:])
+            self.assertEqual(options.expected_profile, list(ALL_PROFILES))
 
     def test_public_mirror_skipped_semantic_compare_warns_without_failed_bundle(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
