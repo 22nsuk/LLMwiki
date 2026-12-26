@@ -65,7 +65,7 @@ def _unused(root: Path) -> set[str]:
         root / "Makefile",
         root / "pyproject.toml",
         *(root / "mk").glob("*.mk"),
-        *(root / ".github").rglob("*.y*ml"),
+        *(root / ".github" / "workflows").glob("*.y*ml"),
     ]
     used = {
         name
