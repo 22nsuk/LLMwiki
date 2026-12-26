@@ -32,8 +32,9 @@ Package metadata includes `Private :: Do Not Upload`, which
 This classifier does not change the public source license or prevent direct
 wheel installation.
 
-The Release workflow retains the full-vault verification gates and builds the
-Python distributions in `verify-clean-release`. The `release-artifacts` job
+The full-vault operator runs the verification gates with `make release-handoff`.
+The Release workflow verifies that handoff and builds the Python distributions
+in `verify-clean-release`. The `release-artifacts` job
 verifies the source, evidence, and distribution bindings, uploads the verified
 workflow artifacts, and attests their provenance.
 Its OIDC permission is used for GitHub artifact attestations. It does not upload
@@ -94,7 +95,13 @@ are supported and tested.
   non-authoritative evidence only. It also removes any older auto-promotion-ready
   manifest before refreshing sealed authority.
 - `make release-sealed-run-ready-check`: revalidate existing sealed evidence
-  without rerunning tests or rebuilding the package.
+  without rerunning tests or rebuilding the package. This check and
+  `make release-auto-promotion-ready-check` require an existing schema-valid
+  passing manifest. Each compares its full decision and input identities with
+  a fresh in-memory calculation. Only the generation and matching check time
+  may differ. Missing, malformed, blocked or stale evidence fails the check.
+  Neither command creates or replaces the manifest. Use the corresponding
+  target without `-check` to generate a new decision.
 - `make release-auto-promotion-ready-plan`: inspect preflight, runnable,
   preseal, sealed, operator, auto-improve, goal-run status, and goal-runtime
   certificate evidence and write the cost-aware action plan for the promotion
@@ -425,9 +432,57 @@ staged authority checks with `make release-run-ready-check`,
 `make release-auto-promotion-ready-check`, and
 `python -m ops.scripts.release.release_live_artifact_attestation verify`.
 
+### Full-vault handoff for a release tag
+
+1. In the full vault at the intended clean commit, use the staged release
+   procedure to obtain current runnable and sealed manifests. Run
+   `make release-handoff` to revalidate both and reuse the exact sealed ZIP.
+   The target checks the full-vault lane, binds external reports, runs the clean
+   provenance gate, creates a post-seal attestation and private audit pack,
+   then checks the seal again before packing.
+   Resolve any failed gate before using the output. Only a successful invocation
+   prints the handoff digest and path. An older file can survive a failed run.
+2. Review `build/release/release-handoff-<commit>.zip` before sharing it.
+   It contains only `live-source.zip` and `release-handoff.json`. The receipt
+   records the commit, tree fingerprint, clean decisions and hashes of retained
+   reports. Keep `build/release/private-audit-pack.zip`, original reports and
+   the private post-seal and finality attestations in the full vault.
+3. An authorized operator attaches the reviewed ZIP under that exact filename
+   to the draft GitHub Release for the tag and records its lowercase SHA-256
+   independently in the Actions repository variable `RELEASE_HANDOFF_SHA256`.
+   Publication makes the asset public. The Make target performs no upload.
+   The variable approves one file at a time. Retain the approved digest with
+   the private record for retries and replace it for the next release.
+4. Publish the prepared release or dispatch the workflow on its tag. Both
+   paths require the asset and digest before the long test jobs start.
+   Missing or mismatched inputs stop the workflow. A branch dispatch cannot
+   stand in for a release tag. The workflow does not modify release assets.
+
+The ZIP writer limits the manifest to approved source roots. Both the ZIP
+and the tree fingerprint exclude nested local tool state. The fingerprint
+also tracks other potential inputs such as Python modules at the repository
+root, so a change invalidates test evidence even when the file will never
+ship. Release-specific exclusions still apply, including
+`ops/script-output-surfaces.json`. The manifest also recognizes the two legacy
+requirements files for older package replay. In a Git checkout the ZIP writer rejects
+selected paths absent from HEAD, including staged additions. A Git-free extract
+can recheck its manifest including the generated
+`release-archive-self-description.json`. Packaging rejects an existing copy
+of this metadata to prevent repackaging.
+
+The hosted job verifies the receipt against `ops/schemas/release-handoff.schema.json`,
+the selected Git commit and the checkout fingerprint. It checks the source ZIP
+inventory and each source file against the checkout before building. The
+`verified-evidence-bundle` artifact carries the receipt, its public audit
+metadata and three JSON inputs for live verification. The receipt binds the
+original private evidence by digest. Offline live verification uses
+`closeout.json`, `batch.json` and `self_check.json` as the closeout, batch and
+self-check arguments. Replaying the full authority gates requires the private
+evidence retained at the matching commit.
+
 ### Build-once distribution verification
 
-`verify-clean-release` produces the verified source ZIP and evidence bundle,
+`verify-clean-release` consumes the verified source ZIP and evidence bundle,
 extracts the source ZIP into a fresh directory, and builds the wheel and sdist
 once. The build uses the exact `setuptools` and `wheel` versions installed from
 `uv.lock` with `--no-isolation`. `SOURCE_DATE_EPOCH` comes from the verified Git

@@ -95,6 +95,8 @@ release_evidence:
     - verified-release-attestation
   attestation_paths:
     - build/release/release-live-attestation.json
+  # The public handoff binds these retained reports by SHA-256.
+  private_attestation_paths:
     - build/release/release-post-seal-attestation.json
     - ops/reports/release-closeout-finality-attestation.json
 offline_verification:

@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://llmwiki.local/schemas/release-handoff.schema.json",
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "$schema",
+    "schema_version",
+    "source_revision",
+    "source_tree_fingerprint",
+    "source_zip_sha256",
+    "private_digests",
+    "finality_status",
+    "post_seal_status",
+    "closeout",
+    "batch",
+    "self_check",
+    "generated_at"
+  ],
+  "properties": {
+    "$schema": {
+      "const": "ops/schemas/release-handoff.schema.json"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "source_revision": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{40}$"
+    },
+    "source_tree_fingerprint": {
+      "$ref": "#/$defs/sha256"
+    },
+    "source_zip_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "private_digests": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "closeout",
+        "batch",
+        "self_check",
+        "finality",
+        "post_seal",
+        "operator",
+        "audit"
+      ],
+      "properties": {
+        "closeout": {
+          "$ref": "#/$defs/sha256"
+        },
+        "batch": {
+          "$ref": "#/$defs/sha256"
+        },
+        "self_check": {
+          "$ref": "#/$defs/sha256"
+        },
+        "finality": {
+          "$ref": "#/$defs/sha256"
+        },
+        "post_seal": {
+          "$ref": "#/$defs/sha256"
+        },
+        "operator": {
+          "$ref": "#/$defs/sha256"
+        },
+        "audit": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "finality_status": {
+      "const": "pass"
+    },
+    "post_seal_status": {
+      "const": "pass"
+    },
+    "closeout": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "machine_release_allowed",
+        "clean_release_ready",
+        "source_tree_fingerprint"
+      ],
+      "properties": {
+        "machine_release_allowed": {
+          "const": true
+        },
+        "clean_release_ready": {
+          "const": true
+        },
+        "source_tree_fingerprint": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "batch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "batch_integrity_status",
+        "release_authority_status",
+        "semantic_release_status",
+        "sealed_release_status",
+        "distribution_package",
+        "external_source_zip_bound",
+        "audit_materialization",
+        "source_tree_fingerprint"
+      ],
+      "properties": {
+        "batch_integrity_status": {
+          "const": "pass"
+        },
+        "release_authority_status": {
+          "const": "clean_pass"
+        },
+        "semantic_release_status": {
+          "const": "clean_pass"
+        },
+        "sealed_release_status": {
+          "const": "sealed_clean_pass"
+        },
+        "distribution_package": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sha256"
+          ],
+          "properties": {
+            "sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          }
+        },
+        "external_source_zip_bound": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sha256"
+          ],
+          "properties": {
+            "sha256": {
+              "$ref": "#/$defs/sha256"
+            }
+          }
+        },
+        "audit_materialization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "evidence_set_digest"
+          ],
+          "properties": {
+            "evidence_set_digest": {
+              "$ref": "#/$defs/sha256"
+            }
+          }
+        },
+        "source_tree_fingerprint": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "self_check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "source_tree_fingerprint"
+      ],
+      "properties": {
+        "status": {
+          "const": "pass"
+        },
+        "source_tree_fingerprint": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "generated_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+    }
+  }
+}

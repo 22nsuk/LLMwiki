@@ -23,7 +23,36 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  release-handoff:
+    name: Check approved release input
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download approved handoff for this tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA256: ${{ vars.RELEASE_HANDOFF_SHA256 }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" != tag || ! "$EXPECTED_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Select a release tag and configure RELEASE_HANDOFF_SHA256 from the reviewed full-vault handoff."
+            exit 1
+          fi
+          asset="release-handoff-$GITHUB_SHA.zip"
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern "$asset" -- "$GITHUB_REF_NAME"
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$asset" | sha256sum --check --strict
+
+      - name: Stage approved release input
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-handoff
+          path: release-handoff-${{ github.sha }}.zip
+          if-no-files-found: error
+          overwrite: true
+
   trusted-ci-full-suite-evidence:
+    needs: release-handoff
     name: trusted CI full-suite evidence / py3.12
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -72,6 +101,7 @@ jobs:
           subject-path: tmp/trusted-ci/test-execution-summary-full-evidence.zip
 
   verify-clean-release:
+    needs: release-handoff
     name: verify clean release readiness
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -84,27 +114,33 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Download approved release input
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-handoff
+          path: build/release
+
+      - name: Verify full-vault handoff against checkout
+        id: handoff
+        env:
+          EXPECTED_SHA256: ${{ vars.RELEASE_HANDOFF_SHA256 }}
+        run: >-
+          python -m ops.scripts.release.release_handoff unpack
+          --handoff "build/release/release-handoff-$GITHUB_SHA.zip"
+          --revision "$GITHUB_SHA" --sha256 "$EXPECTED_SHA256"
+
       - name: Run report-contract full sweep
         run: make test-report-contract-all
 
       - name: Run full public check
         run: make public-check-all
 
-      - name: Materialize verified source zip
-        run: make release-distribution-zip RELEASE_DISTRIBUTION_ZIP_OUT=build/release/live-source.zip
-
-      - name: Bind strict external report manifest
-        run: make external-report-reference-manifest-release-check EXTERNAL_REPORT_CURRENT_DISTRIBUTION_ZIP_PATH=build/release/live-source.zip
-
-      - name: Run provenance clean gate
-        run: make release-provenance-clean RELEASE_CLOSEOUT_DISTRIBUTION_ZIP=build/release/live-source.zip RELEASE_CLOSEOUT_BATCH_MANIFEST_ZIP_METADATA=build/release/live-source.zip
-
       - name: Materialize post-check finalizer diagnostics
-        if: always() && (github.event_name != 'workflow_dispatch' || inputs.upload_post_check_finalizer_artifact)
+        if: always() && steps.handoff.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.upload_post_check_finalizer_artifact)
         run: make release-closeout-post-check-finalizer-ci-artifact
 
       - name: Upload post-check finalizer diagnostics
-        if: always() && (github.event_name != 'workflow_dispatch' || inputs.upload_post_check_finalizer_artifact)
+        if: always() && steps.handoff.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.upload_post_check_finalizer_artifact)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: post-check-finalizer-diagnostics
@@ -114,12 +150,6 @@ jobs:
             tmp/release-closeout-post-check-finalizer-plan.json
           if-no-files-found: error
           overwrite: true
-
-      - name: Materialize post-seal release sidecar
-        run: make release-post-seal-attestation RELEASE_POST_SEAL_ATTESTATION_SOURCE_ZIP=build/release/live-source.zip
-
-      - name: Materialize verified evidence bundle
-        run: make release-audit-pack RELEASE_AUDIT_PACK_OUT=build/release/release-evidence-bundle.zip
 
       - name: Clean extract verified source zip
         id: extract
@@ -133,7 +163,7 @@ jobs:
           import zipfile
           from pathlib import Path, PurePosixPath
 
-          archive_path = Path("build/release/live-source.zip")
+          archive_path = Path("build/release/verified/live-source.zip")
           extract_parent = Path("build/release/clean-source")
           shutil.rmtree(extract_parent, ignore_errors=True)
           extract_parent.mkdir(parents=True)
@@ -191,8 +221,11 @@ jobs:
         run: |
           python -m ops.scripts.release.release_live_artifact_attestation build \
             --vault . \
-            --source-zip-path build/release/live-source.zip \
-            --evidence-bundle-path build/release/release-evidence-bundle.zip \
+            --source-zip-path build/release/verified/live-source.zip \
+            --evidence-bundle-path build/release/verified/release-evidence-bundle.zip \
+            --closeout-summary-path build/release/verified/closeout.json \
+            --batch-manifest-path build/release/verified/batch.json \
+            --self-check-path build/release/verified/self_check.json \
             --dist-dir dist \
             --expected-source-revision "$GITHUB_SHA" \
             --out build/release/release-live-attestation.json
@@ -202,7 +235,7 @@ jobs:
         with:
           name: verified-source-zip
           path: |
-            build/release/live-source.zip
+            build/release/verified/live-source.zip
           if-no-files-found: error
           overwrite: true
 
@@ -211,13 +244,10 @@ jobs:
         with:
           name: verified-evidence-bundle
           path: |
-            build/release/release-evidence-bundle.zip
-            ops/reports/release-closeout-summary.json
-            ops/reports/release-closeout-batch-manifest.json
-            ops/reports/release-evidence-closeout-self-check.json
-            ops/reports/release-closeout-finality-attestation.json
-            ops/operator/operator-release-summary.json
-            build/release/release-post-seal-attestation.json
+            build/release/verified/release-evidence-bundle.zip
+            build/release/verified/closeout.json
+            build/release/verified/batch.json
+            build/release/verified/self_check.json
           if-no-files-found: error
           overwrite: true
 
@@ -281,20 +311,14 @@ jobs:
 
       - name: Verify live release authority
         run: |
-          SOURCE_ZIP=$(find tmp/live-release/source -type f -name 'live-source.zip' -print -quit)
-          EVIDENCE_BUNDLE=$(find tmp/live-release/evidence -type f -name 'release-evidence-bundle.zip' -print -quit)
-          CLOSEOUT_SUMMARY=$(find tmp/live-release/evidence -type f -path '*/ops/reports/release-closeout-summary.json' -print -quit)
-          BATCH_MANIFEST=$(find tmp/live-release/evidence -type f -path '*/ops/reports/release-closeout-batch-manifest.json' -print -quit)
-          SELF_CHECK=$(find tmp/live-release/evidence -type f -path '*/ops/reports/release-evidence-closeout-self-check.json' -print -quit)
-          ATTESTATION=$(find tmp/live-release/attestation -type f -name 'release-live-attestation.json' -print -quit)
           python -m ops.scripts.release.release_live_artifact_attestation verify \
             --vault . \
-            --attestation "$ATTESTATION" \
-            --source-zip-path "$SOURCE_ZIP" \
-            --evidence-bundle-path "$EVIDENCE_BUNDLE" \
-            --closeout-summary-path "$CLOSEOUT_SUMMARY" \
-            --batch-manifest-path "$BATCH_MANIFEST" \
-            --self-check-path "$SELF_CHECK" \
+            --attestation tmp/live-release/attestation/release-live-attestation.json \
+            --source-zip-path tmp/live-release/source/live-source.zip \
+            --evidence-bundle-path tmp/live-release/evidence/release-evidence-bundle.zip \
+            --closeout-summary-path tmp/live-release/evidence/closeout.json \
+            --batch-manifest-path tmp/live-release/evidence/batch.json \
+            --self-check-path tmp/live-release/evidence/self_check.json \
             --dist-dir dist \
             --expected-source-revision "$GITHUB_SHA"
 

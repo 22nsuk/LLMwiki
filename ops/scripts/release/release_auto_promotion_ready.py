@@ -39,6 +39,7 @@ from ops.scripts.release.release_auto_promotion_ready_goal_runtime import (
 from ops.scripts.release.release_run_manifest import (
     DEFAULT_OUT as DEFAULT_RUN_MANIFEST,
     _resolve,
+    check_ready_manifest,
 )
 from ops.scripts.release.release_sealed_run_manifest import (
     DEFAULT_OUT as DEFAULT_SEALED_RUN_MANIFEST,
@@ -1205,10 +1206,15 @@ def main(argv: list[str] | None = None) -> int:
         goal_run_status=args.goal_run_status,
         goal_runtime_certificate=args.goal_runtime_certificate,
     )
+    if args.check:
+        path = _resolve(vault, args.out)
+        result = check_ready_manifest(vault, path, manifest)
+        print(display_path(vault, path))
+        print(f"manifest_check={result}")
+        print(f"release_auto_promotion_ready_status={'pass' if result == 'current' else 'fail'}")
+        return 0 if result == "current" else 1
     path = write_manifest(vault, manifest, args.out)
     print(display_path(vault, path))
-    if args.check:
-        print(f"release_auto_promotion_ready_status={manifest['status']}")
     return 0 if manifest["status"] == "pass" else 1
 
 

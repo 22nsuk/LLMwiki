@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from functools import lru_cache
 from pathlib import PurePosixPath
 
 PUBLIC_INCLUDE_FILES = (
@@ -61,16 +62,31 @@ PUBLIC_EXCLUDED_SEGMENTS = (
     ".git",
     ".hypothesis",
     ".idea",
+    ".kiro",
+    ".mixdog",
     ".mypy_cache",
+    ".obsidian",
+    ".ouroboros",
+    ".serena",
     ".pytest_cache",
     ".ruff_cache",
     ".venv",
     ".vscode",
     "__pycache__",
+    "build",
+    "dist",
+    "tmp",
 )
 
 PUBLIC_EXCLUDED_LOCAL_FILE_PATTERNS = (
     ".wiki-maintainer-policy.local.yaml.*.tmp",
+    ".ouroboros_eval_artifact.md",
+    "*.egg-info",
+    "tmp_*.txt",
+    "pytest_*.log",
+    "pytest_*.xml",
+    "pytest_*_output.txt",
+    "pytest_*_requested*.txt",
     "*.pyc",
     "*.pyo",
     "*.pyd",
@@ -510,17 +526,15 @@ PUBLIC_GITIGNORE_END = "# <<< public-surface-policy <<<"
 PUBLIC_GITIGNORE_TEMPLATE = "ops/templates/public-mirror.gitignore"
 
 
+@lru_cache(maxsize=4096)
+def _is_local_state_segment(part: str) -> bool:
+    return part in PUBLIC_EXCLUDED_SEGMENTS or any(
+        fnmatchcase(part, pattern) for pattern in PUBLIC_EXCLUDED_LOCAL_FILE_PATTERNS
+    )
+
+
 def is_public_excluded_by_local_state(rel_path: str) -> bool:
-    path = PurePosixPath(rel_path)
-    for part in path.parts:
-        if part in PUBLIC_EXCLUDED_SEGMENTS:
-            return True
-        if any(
-            fnmatchcase(part, pattern)
-            for pattern in PUBLIC_EXCLUDED_LOCAL_FILE_PATTERNS
-        ):
-            return True
-    return False
+    return any(_is_local_state_segment(part) for part in PurePosixPath(rel_path).parts)
 
 
 def is_public_excluded_subtree(rel_path: str) -> bool:

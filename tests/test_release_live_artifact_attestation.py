@@ -6,20 +6,28 @@ import io
 import json
 import shlex
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
+from ops.scripts.core.source_tree_fingerprint_runtime import (
+    release_source_tree_fingerprint,
+)
+from ops.scripts.eval.wiki_manifest import sha256_file
+from ops.scripts.release import release_handoff as handoff
 from ops.scripts.release.release_live_artifact_attestation import (
     build_attestation,
     distribution_binding_reason_ids,
     verify_attestation,
     write_attestation,
 )
+from ops.scripts.release.release_smoke import build_release_archive
 from tests.minimal_vault_runtime import seed_minimal_vault
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -157,6 +165,110 @@ class ReleaseLiveArtifactAttestationTests(unittest.TestCase):
         path = self.vault / rel_path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _handoff_checkout(self) -> tuple[str, Path]:
+        policy = "ops/policies/execution-lanes.json"
+        shutil.copyfile(REPO_ROOT / policy, self.vault / policy)
+        (self.vault / "pyproject.toml").write_text(
+            '[project]\nname = "llm-wiki-vnext"\nversion = "0.1.0"\n', encoding="utf-8"
+        )
+        subprocess.run(["git", "init", "-q"], cwd=self.vault, check=True)
+        subprocess.run(
+            ["git", "add", "-f", "pyproject.toml", "ops", ":!ops/reports", ":!ops/operator"],
+            cwd=self.vault, check=True,
+        )
+        subprocess.run([
+            "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "commit", "-qm", "source",
+        ], cwd=self.vault, check=True)
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.vault, text=True).strip()
+        source = self.vault / handoff.DEFAULT_DISTRIBUTION_ZIP
+        build_release_archive(self.vault, source)
+        return revision, source
+
+    def _handoff_reports(self, source: Path) -> dict[str, dict]:
+        source_sha = sha256_file(source)
+        fingerprint = release_source_tree_fingerprint(self.vault)
+        for name in ("raw", "wiki", "system"):
+            (self.vault / name).mkdir(exist_ok=True)
+        (self.vault / "wiki/index.md").touch()
+        (self.vault / "system/system-index.md").touch()
+        reports = {}
+        for key, name in handoff.REPORTS.items():
+            path = self.vault / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists():
+                path.write_text('{"private":"local-only"}', encoding="utf-8")
+            reports[key] = json.loads(path.read_text(encoding="utf-8"))
+            reports[key]["source_tree_fingerprint"] = fingerprint
+        batch = reports["batch"]
+        batch["distribution_package"]["sha256"] = source_sha
+        batch["external_source_zip_bound"]["sha256"] = source_sha
+        reports["self_check"]["status"] = {"result": "pass"}
+        hashes = {k: sha256_file(self.vault / path) for k, path in handoff.REPORTS.items()}
+        reports["finality"].update({
+            "finality_status": "pass", "batch_manifest": {"raw_digest": hashes["batch"]},
+            "self_check": {"raw_digest": hashes["self_check"]},
+        })
+        reports["post_seal"].update({
+            "generated_at": "2026-05-07T08:00:00Z", "status": "pass", "verification": {"status": "pass"},
+            "bindings": {
+                "source_zip_sha256": source_sha,
+                "release_closeout_batch_manifest_sha256": hashes["batch"],
+                "release_evidence_closeout_self_check_sha256": hashes["self_check"],
+                "operator_release_summary_sha256": hashes["operator"],
+            },
+        })
+        with zipfile.ZipFile(self.vault / handoff.AUDIT, "w") as audit:
+            audit.writestr("private.txt", "local-only")
+            audit.writestr(handoff.live.AUDIT_PACK_MANIFEST, json.dumps({
+                "source_zip": {"sha256": source_sha}, "evidence_set_digest": self.evidence_set_digest,
+            }))
+        return reports
+
+    def test_full_vault_handoff_round_trip_and_public_build(self) -> None:
+        revision, source = self._handoff_checkout()
+        reports = self._handoff_reports(source)
+        fingerprint = release_source_tree_fingerprint(self.vault)
+        # Only substitute private report loading. Verify the real transport and public schema.
+        with self.assertRaisesRegex(ValueError, "release-closeout-summary"):
+            handoff.pack(self.vault)
+        with patch.object(handoff, "_load_reports", return_value=reports):
+            approved = handoff.pack(self.vault)
+            reports["closeout"]["clean_release_ready"] = False
+            with self.assertRaises(ValueError):
+                handoff.pack(self.vault)
+        digest = sha256_file(approved)
+        with zipfile.ZipFile(approved) as archive:
+            self.assertEqual(set(archive.namelist()), {handoff.RECEIPT, handoff.SOURCE})
+            self.assertNotIn(b"local-only", archive.read(handoff.RECEIPT))
+            receipt = json.loads(archive.read(handoff.RECEIPT))
+        for name in ("raw", "wiki", "system", "ops/reports", "ops/operator"):
+            shutil.rmtree(self.vault / name, ignore_errors=True)
+        with self.assertRaisesRegex(ValueError, "full vault"):
+            handoff.pack(self.vault)
+        for path, rev, pin in ((self.vault / "missing.zip", revision, digest),
+                               (approved, revision, "0" * 64), (approved, "0" * 40, digest)):
+            with self.assertRaises(ValueError):
+                handoff.unpack(self.vault, path, rev, pin)
+        with self.assertRaises(ValueError):
+            handoff.verify(self.vault, {**receipt, "extra": "private"}, source, revision)
+        stage = self.vault / "build/release/verified"
+        self.assertFalse(stage.exists())
+        handoff.unpack(self.vault, approved, revision, digest)
+        result = build_attestation(
+            self.vault, source_zip_path=str(stage / handoff.SOURCE),
+            evidence_bundle_path=str(stage / "release-evidence-bundle.zip"),
+            closeout_summary_path=str(stage / "closeout.json"),
+            batch_manifest_path=str(stage / "batch.json"), self_check_path=str(stage / "self_check.json"),
+            expected_source_revision=revision, context=fixed_context(),
+        )
+        self.assertEqual(result["verification"]["failed_checks"], [])
+        self.assertEqual(validate_with_schema(result, load_schema(SCHEMA_PATH)), [])
+        with zipfile.ZipFile(source, "a") as archive:
+            archive.writestr("LLMwiki/ops/extra.txt", "extra")
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            handoff._verify_source(self.vault, source, revision, fingerprint)
 
     def test_build_attestation_binds_source_zip_evidence_bundle_and_live_reports(self) -> None:
         attestation = build_attestation(

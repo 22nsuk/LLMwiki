@@ -6,6 +6,7 @@ import copy
 import datetime as dt
 import hashlib
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -30,6 +31,10 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         write_schema_backed_report,
     )
     from ops.scripts.core.command_runtime import run_with_timeout
+    from ops.scripts.core.git_runtime import (
+        resolve_trusted_git_executable,
+        trusted_git_subprocess_env,
+    )
     from ops.scripts.core.output_runtime import display_path, resolve_output_path
     from ops.scripts.core.path_portability_runtime import (
         INFOZIP_C_LOCALE_COMPONENT_BYTE_LIMIT,
@@ -49,6 +54,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         release_source_tree_fingerprint,
     )
     from ops.scripts.eval.wiki_manifest import (
+        ARCHIVE_SELF_DESCRIPTION_PATH,
         build_manifest,
         exclusion_policy,
     )
@@ -64,6 +70,10 @@ else:
         write_schema_backed_report,
     )
     from ops.scripts.core.command_runtime import run_with_timeout
+    from ops.scripts.core.git_runtime import (
+        resolve_trusted_git_executable,
+        trusted_git_subprocess_env,
+    )
     from ops.scripts.core.output_runtime import display_path, resolve_output_path
     from ops.scripts.core.path_portability_runtime import (
         INFOZIP_C_LOCALE_COMPONENT_BYTE_LIMIT,
@@ -83,6 +93,7 @@ else:
         release_source_tree_fingerprint,
     )
     from ops.scripts.eval.wiki_manifest import (
+        ARCHIVE_SELF_DESCRIPTION_PATH,
         build_manifest,
         exclusion_policy,
     )
@@ -106,7 +117,6 @@ ZIP_COMPONENT_BYTE_LIMIT = 255
 POSIX_ESCAPE_EXPANDED_FILENAME_BYTE_LIMIT = 255
 INFOZIP_C_LOCALE_FILENAME_BYTE_LIMIT = INFOZIP_C_LOCALE_COMPONENT_BYTE_LIMIT
 TOP_ARCHIVE_OFFENDER_LIMIT = 10
-ARCHIVE_SELF_DESCRIPTION_PATH = "release-archive-self-description.json"
 DEFAULT_ARCHIVE_ROOT_NAME = "LLMwiki"
 FUTURE_MTIME_GRACE_SECONDS = 60
 FUTURE_MTIME_PREVIEW_LIMIT = 10
@@ -334,15 +344,29 @@ def _evidence_linkage(vault: Path, manifest: dict) -> list[dict]:
     return linked
 
 
-def _git_commit(vault: Path) -> str:
-    completed = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=vault,
-        check=False,
-        text=True,
-        capture_output=True,
+def _release_git_output(vault: Path, *args: str) -> bytes:
+    executable, search_path, _ = resolve_trusted_git_executable(vault)
+    if executable is None:
+        raise ValueError("Git unavailable for release source verification")
+    return subprocess.check_output(
+        [executable, *args], cwd=vault, env=trusted_git_subprocess_env(search_path),
     )
-    return completed.stdout.strip() if completed.returncode == 0 else ""
+
+
+def _git_commit(vault: Path) -> str:
+    if not (vault / ".git").exists():
+        return ""
+    return _release_git_output(vault, "rev-parse", "HEAD").decode("ascii").strip()
+
+
+def _verify_committed_paths(vault: Path, manifest: dict) -> None:
+    if not (vault / ".git").exists():
+        return
+    paths = _release_git_output(vault, "ls-tree", "-rz", "--name-only", "HEAD")
+    committed = set(os.fsdecode(paths).split("\0"))
+    extra = sum(item["path"] not in committed for item in manifest["files"])
+    if extra:
+        raise ValueError(f"{extra} release source files are absent from HEAD")
 
 
 def _archive_self_description(vault: Path, manifest: dict, *, profile: str, archive_root_name: str) -> dict:
@@ -614,8 +638,10 @@ def build_release_archive(
             "release archive build failed before writing future-mtime inputs",
             archive_write=archive_write,
         )
-    phase = "write_temp_archive"
+    phase = "verify_source_inventory"
     try:
+        _verify_committed_paths(vault, manifest)
+        phase = "write_temp_archive"
         with zipfile.ZipFile(temp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for entry in manifest["files"]:
                 file_path = vault / entry["path"]

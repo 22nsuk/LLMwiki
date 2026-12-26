@@ -8,6 +8,7 @@ import io
 import json
 import os
 import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -21,6 +22,7 @@ import yaml
 
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.eval.wiki_manifest import build_manifest
+from ops.scripts.public.export_public_repo import export_public_repo
 from ops.scripts.release.release_smoke import (
     ARCHIVE_SELF_DESCRIPTION_PATH,
     EPHEMERAL_REPORT_PREFIX,
@@ -152,6 +154,64 @@ def sample_archive_reproducibility(*, status: str = "pass") -> dict:
 
 
 class ReleaseSmokeTest(unittest.TestCase):
+    def test_handoff_archives_keep_source_and_omit_nested_local_state(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            vault = Path(root) / "vault"
+            vault.mkdir()
+            seed_minimal_vault(vault)
+            source = "docs/build-notes.md"
+            (vault / "docs").mkdir(exist_ok=True)
+            (vault / source).write_text("source", encoding="utf-8")
+            release = vault / "build/release.zip"
+            before = build_release_archive(vault, release)
+            original = release.read_bytes()
+            local = {
+                ".mixdog/project.id",
+                "docs/.obsidian/workspace.json", "ops/build/result.log",
+                "tests/pytest_target.xml", "tests/tmp/session.txt",
+            }
+            for name in local:
+                path = vault / name
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_text("local", encoding="utf-8")
+
+            self.assertEqual(build_release_archive(vault, release), before)
+            self.assertEqual(release.read_bytes(), original)
+            # Other working-tree inputs invalidate evidence without becoming ZIP members.
+            (vault / "unapproved.txt").write_text("not shipped", encoding="utf-8")
+            local.add("unapproved.txt")
+            after = build_release_archive(vault, release)
+            self.assertEqual([row["path"] for row in before["files"]], [row["path"] for row in after["files"]])
+            self.assertNotEqual(after["archive_self_description"]["sha256"], before["archive_self_description"]["sha256"])
+            review = vault / "tmp/review.zip"
+            self.assertEqual(build_review_archive(vault, review)["status"], "pass")
+            for archive in (review, release):
+                with zipfile.ZipFile(archive) as bundle:
+                    paths = {name.split("/", 1)[1] for name in bundle.namelist()}
+                    self.assertIn(source, paths)
+                    self.assertFalse(paths & local)
+            export = Path(root) / "public"
+            export_public_repo(vault, export)
+            self.assertTrue((export / source).is_file())
+            self.assertFalse(any((export / name).exists() for name in local))
+
+    def test_git_release_blocks_uncommitted_additions_inside_public_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            vault = Path(root)
+            seed_minimal_vault(vault)
+            for args in (["init", "-q"], ["add", "."], [
+                "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "source",
+            ]):
+                subprocess.run(["git", *args], cwd=vault, check=True)
+            archive = vault / "build/release.zip"
+            build_release_archive(vault, archive)
+            original = archive.read_bytes()
+            (vault / "ops/unapproved.txt").write_text("local", encoding="utf-8")
+            with self.assertRaises(ReleaseArchiveBuildError) as raised:
+                build_release_archive(vault, archive)
+            self.assertIn("absent from HEAD", str(raised.exception.__cause__))
+            self.assertEqual(archive.read_bytes(), original)
+
     def test_review_archive_direct_script_fallback_uses_canonical_imports(self) -> None:
         blocker = _BlockFlatReviewArchiveAlias()
         blocked_aliases = {
