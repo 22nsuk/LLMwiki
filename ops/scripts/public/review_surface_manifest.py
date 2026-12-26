@@ -15,20 +15,12 @@ from typing import Any
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-    from ops.scripts.core.output_runtime import (
-        display_path,
-        resolve_vault_path,
-        write_output_text,
-    )
+    from ops.scripts.core.output_runtime import display_path, write_output_text
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.eval.wiki_page_runtime import discover_pages
 else:
-    from ops.scripts.core.output_runtime import (
-        display_path,
-        resolve_vault_path,
-        write_output_text,
-    )
+    from ops.scripts.core.output_runtime import display_path, write_output_text
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.eval.wiki_page_runtime import discover_pages
@@ -47,7 +39,9 @@ def review_surface_output_paths(vault: Path, *, json_out: str, md_out: str) -> t
     """Return the files to write, after checking where they really are."""
 
     def path_under_tmp(label: str, suffix: str, out: str) -> Path:
-        path = resolve_vault_path(vault, out).resolve()
+        # The name is taken as the system has it. Another spelling of it, with a
+        # letter in its other Unicode form for example, can be another file.
+        path = (vault / out).resolve()
         if vault.resolve() / "tmp" not in path.parents:
             raise ReviewSurfaceOutputContractError(
                 f"review surface {label} must stay under tmp/, not {out!r}: "

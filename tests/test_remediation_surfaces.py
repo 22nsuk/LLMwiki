@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -57,8 +58,6 @@ class RemediationSurfaceTests(unittest.TestCase):
             self.assertTrue(DEFAULT_MD_OUT.startswith("tmp/"))
 
     def test_review_surface_writes_the_paths_it_checked(self) -> None:
-        # A backslash separates folders in the check, so it must do so in the
-        # write as well. "tmp\\scope.md" once became a file next to tmp/.
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir) / "vault"
             vault.mkdir()
@@ -66,7 +65,7 @@ class RemediationSurfaceTests(unittest.TestCase):
             before = set(vault.rglob("*"))
 
             review_surface_manifest_main(
-                ["--vault", str(vault), "--json-out", "tmp\\sub\\one.json", "--md-out", "tmp/./scope.md"]
+                ["--vault", str(vault), "--json-out", str(Path("tmp/sub/one.json")), "--md-out", "tmp/./scope.md"]
             )
 
             written = {path for path in set(vault.rglob("*")) - before if path.is_file()}
@@ -74,6 +73,32 @@ class RemediationSurfaceTests(unittest.TestCase):
                 {path.relative_to(vault).as_posix() for path in written},
                 {"tmp/sub/one.json", "tmp/scope.md"},
             )
+
+    def test_review_surface_does_not_respell_the_name_of_an_output(self) -> None:
+        if os.name != "posix":
+            self.skipTest("a backslash separates folders here")
+        composed, decomposed = "\u00e9", "e\u0301"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir) / "vault"
+            folder = vault / "tmp"
+            folder.mkdir(parents=True)
+            seed_minimal_vault(vault)
+            (folder / f"{composed}.json").write_text("kept", encoding="utf-8")
+            if (folder / f"{decomposed}.json").exists():
+                self.skipTest("both forms of a letter are one name here")
+            for json_out, md_out in (
+                (f"tmp/{decomposed}.json", f"tmp/{decomposed}.md"),
+                ("tmp/a\\b.json", "tmp/ a .md"),
+            ):
+                with self.subTest(json_out=json_out):
+                    before = set(os.listdir(folder))
+                    review_surface_manifest_main(
+                        ["--vault", str(vault), "--json-out", json_out, "--md-out", md_out]
+                    )
+                    self.assertEqual(
+                        set(os.listdir(folder)) - before, {json_out.removeprefix("tmp/"), md_out.removeprefix("tmp/")}
+                    )
+            self.assertEqual((folder / f"{composed}.json").read_text(encoding="utf-8"), "kept")
 
     def test_review_surface_refuses_outputs_outside_tmp_or_in_one_file(self) -> None:
         refused = {
@@ -83,6 +108,7 @@ class RemediationSurfaceTests(unittest.TestCase):
                 (DEFAULT_JSON_OUT, "docs/REVIEW_SCOPE.md"),
                 (DEFAULT_JSON_OUT, "tmp/../docs/REVIEW_SCOPE.md"),
                 (DEFAULT_JSON_OUT, "tmp\\..\\docs\\REVIEW_SCOPE.md"),
+                *([("tmp\\one.json", DEFAULT_MD_OUT)] if os.name == "posix" else []),  # Next to tmp/.
                 (DEFAULT_JSON_OUT, "tmp"),
                 (DEFAULT_JSON_OUT, "../scope.md"),
             ),
