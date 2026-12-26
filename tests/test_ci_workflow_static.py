@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import subprocess
 import tomllib
@@ -682,6 +683,10 @@ class CiWorkflowStaticTests(unittest.TestCase):
             generate_run,
         )
         self.assertIn("--reports-dir ops/reports", generate_run)
+        self.assertEqual(
+            re.findall(r"--expected-profile (\S+)", generate_run),
+            ["linux-c-utf8", "windows-utf8"],
+        )
         self.assertIn(
             "ops/reports/raw-registry-cross-environment-evidence-bundle.json",
             generate_run,

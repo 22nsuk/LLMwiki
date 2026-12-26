@@ -67,6 +67,9 @@
 - The external report action matrix recommends only Make targets that exist, and
   the queue-unblock proposal for `mutation_proposal_runtime` names the test files
   that hold its tests instead of one that ran none.
+- The macOS profile of the raw registry matrix is no longer a required check,
+  because GitHub often has no runner for it. The evidence bundle in CI passes
+  without the macOS report. A macOS report that exists and fails still fails it.
 
 ## 2026-11 — Raw intake admission and capture review
 

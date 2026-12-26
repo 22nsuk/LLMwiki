@@ -357,12 +357,16 @@ jobs:
           path: ops/reports
           merge-multiple: true
 
+      # The macOS job often gets no runner, so its report may be missing. One that
+      # is there is still bundled, and its failure still fails this job.
       - name: Generate raw registry cross-environment evidence bundle
         id: raw_registry_cross_environment_evidence_bundle
         run: |
           python -m ops.scripts.registry.raw_registry_cross_environment_evidence_bundle \
             --vault . \
             --reports-dir ops/reports \
+            --expected-profile linux-c-utf8 \
+            --expected-profile windows-utf8 \
             --out ops/reports/raw-registry-cross-environment-evidence-bundle.json
 
       - name: Materialize raw registry evidence upload diagnostics

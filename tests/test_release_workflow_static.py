@@ -241,6 +241,10 @@ class ReleaseWorkflowStaticTests(unittest.TestCase):
         singleton_checks = {str(check) for check in singleton_checks_value}
         self.assertIn(_job(ci, "windows-release-smoke")["name"], singleton_checks)
         self.assertIn(_job(ci, "raw-registry-cross-environment-evidence")["name"], singleton_checks)
+        self.assertEqual(
+            {check for check in singleton_checks if check.startswith("raw-registry-cross-env / ")},
+            {"raw-registry-cross-env / linux-c-utf8", "raw-registry-cross-env / windows-utf8"},
+        )
         self.assertIn(_job(ci, "supply-chain-gate")["name"], singleton_checks)
         codeql_name = str(_job(codeql, "analyze")["name"]).replace(
             "${{ matrix.language }}", "python"
