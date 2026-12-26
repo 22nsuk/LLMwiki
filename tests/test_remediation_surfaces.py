@@ -18,6 +18,7 @@ from ops.scripts.public.review_surface_manifest import (
     render_markdown,
 )
 from ops.scripts.registry.source_substance_cohort_classify import build_report
+from tests.cli_test_runtime import invoke_cli_main
 from tests.minimal_vault_runtime import seed_minimal_vault
 
 pytestmark = [
@@ -92,9 +93,11 @@ class RemediationSurfaceTests(unittest.TestCase):
             ):
                 with self.subTest(json_out=json_out):
                     before = set(os.listdir(folder))
-                    review_surface_manifest_main(
-                        ["--vault", str(vault), "--json-out", json_out, "--md-out", md_out]
+                    result = invoke_cli_main(
+                        review_surface_manifest_main,
+                        ["--vault", str(vault), "--json-out", json_out, "--md-out", md_out],
                     )
+                    self.assertEqual(result.stdout.splitlines(), [json_out, md_out])
                     self.assertEqual(
                         set(os.listdir(folder)) - before, {json_out.removeprefix("tmp/"), md_out.removeprefix("tmp/")}
                     )

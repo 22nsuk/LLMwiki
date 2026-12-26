@@ -15,12 +15,12 @@ from typing import Any
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-    from ops.scripts.core.output_runtime import display_path, write_output_text
+    from ops.scripts.core.output_runtime import write_output_text
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.eval.wiki_page_runtime import discover_pages
 else:
-    from ops.scripts.core.output_runtime import display_path, write_output_text
+    from ops.scripts.core.output_runtime import write_output_text
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.eval.wiki_page_runtime import discover_pages
@@ -192,8 +192,8 @@ def main(argv: list[str] | None = None) -> int:
     vault = Path(args.vault).resolve()
     manifest = build_manifest(vault)
     json_path, md_path = write_outputs(vault, manifest, json_out=args.json_out, md_out=args.md_out)
-    print(display_path(vault, json_path))
-    print(display_path(vault, md_path))
+    for path in (json_path, md_path):
+        print(path.relative_to(vault).as_posix())  # As it was written, in no other spelling.
     return 0
 
 
