@@ -20,8 +20,9 @@ HERE_DOCUMENT_RE = re.compile(r"""<<-?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([^\s;
 PYTHON_RE = re.compile(r"(?:.*[/\\])?python[\d.]*(?:\.exe)?|\$\{{0,2}[\w.]*(?:python|PYTHON)\}*")
 # Options after which Python still runs what follows, unlike "--version".
 PYTHON_OPTION_RE = re.compile(r"-[bBdEiIOPqsSuvx]+|-[WX].+")
-SHELL_KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{"})
+SHELL_KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "time", "function", "!", "{"})
 ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*\+?=.*", re.DOTALL)
+ARRAY_NAME_RE = re.compile(r"[A-Za-z_]\w*\+?=")
 # The one script here that runs the command behind "--" in its arguments.
 COMMAND_RUNNERS = frozenset(
     {
@@ -53,10 +54,17 @@ class _ShellReader:
     def read_until(self, closer: str) -> None:
         command = self._new_command()
         word: str | None = None
+        # For each open "case", whether a pattern comes next. The ")" behind one closes nothing.
+        cases: list[bool] = []
         while self.index < len(self.text):
             char = self.text[self.index]
             if self.text.startswith("\\\n", self.index):
                 self.index += 2
+            elif char in "()" and cases and cases[-1] and word != "esac":
+                self.index += 1
+                cases[-1] = char == "("
+                command.words.clear()
+                word = None
             elif char == closer:
                 break
             elif char == "#" and word is None:
@@ -64,10 +72,22 @@ class _ShellReader:
                 self.index = len(self.text) if end < 0 else end
             elif char not in " \t\n;&|()<>":
                 word = (word or "") + self._piece(quoted=False)
+            elif char == "(" and word and ARRAY_NAME_RE.fullmatch(word):
+                word += self._array()
             else:
                 if word is not None:
                     command.words.append(word)
                     word = None
+                    if command.words[-3:-2] == ["case"] and command.words[-1] == "in":
+                        cases.append(True)
+                        command = self._new_command()
+                    elif command.words == ["esac"] and cases:
+                        cases.pop()
+                if self.text.startswith((";;", ";&"), self.index) and cases:
+                    cases[-1] = True
+                if self.text.startswith("<<<", self.index):  # The next word is the input.
+                    self.index += 3
+                    continue
                 here = HERE_DOCUMENT_RE.match(self.text, self.index)
                 if here:
                     self.awaited.append((next(name for name in here.groups() if name is not None), command))
@@ -84,6 +104,22 @@ class _ShellReader:
         if word is not None:
             command.words.append(word)
         self.index += 1
+
+    def _array(self) -> str:
+        """Pass over the values of an array. They are words, whatever they say, unless substituted."""
+        start = self.index
+        self.index += 1
+        while self.index < len(self.text) and self.text[self.index] != ")":
+            if self.text[self.index] == "#" and self.text[self.index - 1] in "( \t\n":
+                end = self.text.find("\n", self.index)
+                self.index = len(self.text) if end < 0 else end
+            elif self.text[self.index] == "(":  # Behind "<" or ">".
+                self.index += 1
+                self.read_until(")")
+            else:
+                self._piece(quoted=False)
+        self.index += 1
+        return self.text[start : self.index]
 
     def _new_command(self) -> ShellCommand:
         self.commands.append(ShellCommand())
@@ -108,6 +144,12 @@ class _ShellReader:
                 pieces.append(self._piece(quoted=True))
             self.index += 1
             return "".join(pieces)
+        if self.text.startswith("${", start):
+            self.index += 1
+            while self.index < len(self.text) and self.text[self.index] != "}":
+                self._piece(quoted=quoted)
+            self.index += 1
+            return self.text[start : self.index]
         if char == "`" or self.text.startswith("$(", start):
             self.index = start + (1 if char == "`" else 2)
             before = len(self.commands)
@@ -140,15 +182,18 @@ class PythonStart:
     file: str = ""
     code: str = ""
 
-    def module_run_in(self, vault: Path, directory: str = "") -> str:
+    def module_run_in(self, vault: Path) -> str:
         """Return the name of the module that runs, as "-m" has it or as the file is called.
 
-        A name may be an import alias. A file has to be there.
+        A name may be an import alias.
         """
+        path = self.file_run_in(vault)
+        return ".".join(path.relative_to(vault).with_suffix("").parts) if path else self.module
+
+    def file_run_in(self, vault: Path, directory: str = "") -> Path | None:
+        """Return the file of the vault that runs. It has to be there."""
         path = (vault / directory / self.file).resolve()
-        if not self.file or not path.is_file() or not path.is_relative_to(vault):
-            return self.module
-        return ".".join(path.relative_to(vault).with_suffix("").parts)
+        return path if self.file and path.is_file() and path.is_relative_to(vault) else None
 
 
 def _python_start(arguments: list[str], here_document: str) -> PythonStart | None:
@@ -169,11 +214,10 @@ def _python_start(arguments: list[str], here_document: str) -> PythonStart | Non
 
 
 def _starts_of(words: list[str], here_document: str) -> Iterator[PythonStart]:
-    first = next(
-        (index for index, word in enumerate(words) if word not in SHELL_KEYWORDS and not ASSIGNMENT_RE.fullmatch(word)),
-        len(words),
-    )
-    if first == len(words) or not PYTHON_RE.fullmatch(words[first]):
+    first = 0
+    while first < len(words) and (words[first] in SHELL_KEYWORDS or ASSIGNMENT_RE.fullmatch(words[first])):
+        first += 2 if words[first] == "function" else 1  # Its name.
+    if first >= len(words) or not PYTHON_RE.fullmatch(words[first]):
         return
     arguments = words[first + 1 :]
     start = _python_start(arguments, here_document)

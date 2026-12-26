@@ -151,10 +151,11 @@ def _commands_read_here(vault: Path) -> set[str]:
 
 def test_the_commands_are_those_that_make_runs(tmp_path: Path) -> None:
     (tmp_path / "mk").mkdir()
-    (tmp_path / "mk" / "more.mk").write_text("more: own\n\techo $@ $(TOOL)\n", encoding="utf-8")
+    (tmp_path / "mk" / "more.mk").write_text("more: own\n\techo $@ $(TOOL)\n", encoding="utf-8-sig")
     # Python's splitlines() ends a line at each of these characters. Make does not.
     separated = "separated:\n# note\u2028other: x\n\techo $@ a\x0bb\x0cc\x85d\u2028e\n"
-    (tmp_path / "Makefile").write_text(EVERY_KIND_OF_LINE + separated, encoding="utf-8")
+    # A byte order mark in front is no part of the first name.
+    (tmp_path / "Makefile").write_text(EVERY_KIND_OF_LINE.lstrip() + separated, encoding="utf-8-sig")
     targets = set(MakefileReader(tmp_path).rules)
 
     expected = _commands_of_make(tmp_path, targets, {"MODE": [None, "one", "two", "three"], "EXTRA": [None, "", "yes"]})

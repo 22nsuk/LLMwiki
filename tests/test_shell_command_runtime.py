@@ -65,7 +65,18 @@ def _started_by_bash(text: str, folder: Path) -> str:
         f'if {RUN}; then echo "it\'s ok"; fi',
         f"for item in a b; do {RUN} $item; done",
         f"case $1 in all) {RUN};; esac",
+        f"echo \"$(case $1 in python) ;; (a | all) {RUN};; esac)\"",
+        f"case $1 in x) ;; all) echo $(case $1 in all) ;; esac); {RUN} ;; esac",
+        "echo ${NONE:-$(" + RUN + ")}",
         "check() { " + RUN + "; }",
+        "if true; then function run { " + RUN + "; }; run; fi",
+        "function check { " + RUN + "; }",
+        f"time {RUN}",
+        f'cat <<< "text"\n{RUN}',
+        f"steps=(one 'two )' # )\n three); {RUN}",
+        f'steps=(one "$({RUN})")',
+        f"steps+=(<(echo) <({RUN}))",
+        f"steps=() {RUN}",
         f"X=1 Y='a b' {RUN}",
         f"cat {HERE.format('text')}{RUN}",
     ],
@@ -102,6 +113,12 @@ def test_code_that_python_is_given_is_found(text: str) -> None:
         f"X=1 env Y=2 echo {RUN}",
         f'if true; then echo "{RUN}"; fi',
         f"(echo {RUN})",
+        f"steps=({RUN}); printf '%s\\n' \"${{steps[@]}}\"",
+        f"steps+=(\n  echo\n  {RUN} # )\n)",
+        f"declare -a steps=(<(echo) {RUN})",
+        f"cat <<< '{RUN}'",
+        "echo ${NONE:-one; " + RUN + " two}",
+        f"steps=($(case $1 in all) echo;; esac) {RUN})",
         f"$(info {RUN})",
         f"true # {RUN}",
         f": {RUN}",
@@ -164,15 +181,19 @@ def test_a_name_may_be_an_alias_and_a_file_has_to_be_there(tmp_path: Path) -> No
     (tmp_path / "ops").mkdir()
     (tmp_path / "ops" / "x.py").touch()
 
-    def module(text: str, directory: str = "") -> str:
-        return next(python_starts(text)).module_run_in(tmp_path, directory)
+    def module(text: str) -> str:
+        return next(python_starts(text)).module_run_in(tmp_path)
+
+    def file(text: str, directory: str = "") -> Path | None:
+        return next(python_starts(text)).file_run_in(tmp_path, directory)
 
     assert module("python -m ops.alias") == "ops.alias"
     assert module("python ./ops/x.py") == "ops.x"
-    assert module("python x.py", "ops") == "ops.x"
-    assert module("python ops/x.py", "ops") == ""
     assert module("python ops/alias.py") == ""
-    assert module("python ../x.py") == ""
+    assert file("python x.py", "ops") == tmp_path / "ops" / "x.py"
+    assert file("python ops/x.py", "ops") is None
+    assert file("python ../x.py") is None
+    assert file("python -m ops.alias") is None
 
 
 def test_behind_a_change_of_directory_a_path_names_no_file() -> None:

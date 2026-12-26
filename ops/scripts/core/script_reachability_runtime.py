@@ -15,7 +15,6 @@ from .._compatibility_alias_policy import discover_flat_reexport_targets
 from .makefile_commands_runtime import makefile_commands
 from .script_lifecycle_policy import project_scripts
 from .shell_command_runtime import PythonStart, python_starts
-from .workflow_action_pins import workflow_files
 
 WORKFLOW_EXPRESSION_RE = re.compile(r"\$\{\{\s*(.*?)\s*\}\}", re.DOTALL)
 
@@ -41,18 +40,60 @@ def _names_in_tree(tree: ast.AST, package: list[str]) -> set[str]:
 
 
 def _referenced_names(path: Path, package: list[str]) -> set[str]:
-    return _names_in_tree(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)), package)
+    # The bytes, because a byte order mark or a first line may name the encoding.
+    return _names_in_tree(ast.parse(path.read_bytes(), filename=str(path)), package)
 
 
-def _started_names(vault: Path, starts: Iterable[PythonStart], directory: str = "") -> set[str]:
-    names: set[str] = set()
-    for start in starts:
-        names.add(start.module_run_in(vault, directory))
-        try:
-            names.update(_names_in_tree(ast.parse(start.code), []))
-        except (SyntaxError, ValueError):
-            continue  # Code that a shell variable completes cannot be read here.
-    return names
+class _EntryPoints:
+    """The names that run or are imported, followed through the Python files outside ops/scripts.
+
+    Such a file is no module that needs an entry point, but what it imports runs
+    with it. Tests are not followed.
+    """
+
+    def __init__(self, vault: Path) -> None:
+        self.vault = vault
+        self.names: set[str] = set()
+        self._read: set[Path] = set()
+
+    def add_name(self, name: str, directory: Path) -> None:
+        """Add a module that is imported, or run by "-m", from a file or shell in ``directory``."""
+        self.names.add(name)
+        parts = name.split(".")
+        for length in range(1, len(parts) + 1):  # The packages above a module run first.
+            *above, last = parts[:length]
+            for root in (directory, self.vault):
+                folder = root.joinpath(*above)
+                found = next(
+                    (path for path in (folder / last / "__init__.py", folder / f"{last}.py") if path.is_file()), None
+                )
+                if last and found:
+                    self.add_file(found.resolve())
+                    break
+
+    def add_file(self, path: Path) -> None:
+        if path in self._read or not path.is_relative_to(self.vault):
+            return
+        self._read.add(path)
+        folder = path.parent.relative_to(self.vault).parts
+        if folder[:2] == ("ops", "scripts"):
+            self.names.add(_module_name(self.vault, path))
+        elif folder[:1] != ("tests",):
+            for name in _referenced_names(path, list(folder)):
+                self.add_name(name, path.parent)
+
+    def add_starts(self, starts: Iterable[PythonStart], directory: str = "") -> None:
+        for start in starts:
+            if file := start.file_run_in(self.vault, directory):
+                self.add_file(file)
+            try:
+                names = _names_in_tree(ast.parse(start.code), [])
+            except (SyntaxError, ValueError):
+                names = set()  # Code that a shell variable completes cannot be read here.
+            if start.module:
+                names |= {start.module, f"{start.module}.__main__"}
+            for name in names:
+                self.add_name(name, self.vault / directory)
 
 
 def _starts_in_shell(shell: str, command: str) -> list[PythonStart]:
@@ -63,8 +104,16 @@ def _starts_in_shell(shell: str, command: str) -> list[PythonStart]:
     return list(python_starts(command)) if program in {"sh", "bash"} else []
 
 
-def _names_in_steps(vault: Path, document: Any) -> Iterator[str]:
-    """Yield what the steps of a workflow or a composite action start.
+def _files_that_github_runs(vault: Path) -> list[Path]:
+    """Return the workflows and the composite actions. YAML beside or below them runs nothing."""
+    github = vault / ".github"
+    workflows = [path for suffix in ("yml", "yaml") for path in (github / "workflows").glob(f"*.{suffix}")]
+    actions = [path for suffix in ("yml", "yaml") for path in (github / "actions").rglob(f"action.{suffix}")]
+    return sorted([*workflows, *actions])
+
+
+def _starts_in_steps(document: Any) -> Iterator[tuple[list[PythonStart], str]]:
+    """Yield what each step of a workflow or a composite action starts, and in which directory.
 
     The rest of the file, such as the name of a step, runs nothing.
     """
@@ -80,21 +129,22 @@ def _names_in_steps(vault: Path, document: Any) -> Iterator[str]:
             own = {**settings, **step}
             # An expression such as "${{ matrix.python }}" is one word to the shell.
             command = WORKFLOW_EXPRESSION_RE.sub(r"${{\1}}", str(own.get("run", "")))
-            starts = _starts_in_shell(str(own["shell"]), command)
-            yield from _started_names(vault, starts, str(own.get("working-directory", "")))
+            yield _starts_in_shell(str(own["shell"]), command), str(own.get("working-directory", ""))
 
 
 def _entry_point_names(vault: Path) -> set[str]:
-    names: set[str] = set()
+    entry_points = _EntryPoints(vault)
     for _target, command in makefile_commands(vault):
-        names.update(_started_names(vault, python_starts(command)))
-    names.update(target.split(":", maxsplit=1)[0].strip() for target in project_scripts(vault).values())
-    for path in workflow_files(vault):
-        with path.open(encoding="utf-8") as stream:
-            names.update(_names_in_steps(vault, yaml.safe_load(stream)))
+        entry_points.add_starts(python_starts(command))
+    for target in project_scripts(vault).values():
+        entry_points.add_name(target.split(":", maxsplit=1)[0].strip(), vault)
+    for path in _files_that_github_runs(vault):
+        with path.open("rb") as stream:
+            for starts, directory in _starts_in_steps(yaml.safe_load(stream)):
+                entry_points.add_starts(starts, directory)
     for path in sorted((vault / "tools").rglob("*.py")):
-        names.update(_referenced_names(path, list(path.parent.relative_to(vault).parts)))
-    return names
+        entry_points.add_file(path)
+    return entry_points.names
 
 
 @dataclass(frozen=True)
@@ -121,7 +171,8 @@ def scan_script_references(vault: Path) -> ScriptReferences:
 
     Entry points are Make recipes, console scripts, workflow and composite
     action steps, and the files under tools/. From there the scan follows import
-    statements, wherever they stand in a file, and nothing else. What a string
+    statements, wherever they stand in a file, and nothing else. It follows them
+    through any Python file of the repository but a test. What a string
     says is not judged: it may be a command that is run or a hint that is
     printed. So a module that Python code starts by name needs a written reason,
     and so does one that only tests import.

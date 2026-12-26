@@ -38,7 +38,9 @@ otherwise:
   `tools/`. Two things count, and nothing is inferred from other text: in a
   recipe or step, a command that is Python itself (`python -m <module>`, a file,
   or the imports in the code of `-c` or `python - <<`); in Python code, an import
-  statement. Tests do not count.
+  statement. Imports are followed through every Python file of the repository
+  except tests, so a script at its root that a step runs leads on to what it
+  imports. Tests do not count.
 - What is judged is the command that runs, not the text it is made of:
   - A recipe is followed to its final command for each target and each side of
     the Makefile conditions, with the variables that hold there. A variable that
@@ -49,7 +51,11 @@ otherwise:
     is an error, not a guess.
   - A step runs in the shell and the directory that it, its job or its workflow
     sets. Only `sh`, `bash` and `python` are read. A PowerShell step, also the
-    default on a Windows runner, counts for nothing.
+    default on a Windows runner, counts for nothing. GitHub runs the workflows
+    that lie directly in `.github/workflows` and a composite action's
+    `action.yml`, so other YAML in these folders is not read.
+  - The values of a shell array are words, not commands. Only a substitution
+    among them runs.
   - A module is started by name and a file by path. A name may be a registered
     import alias such as `ops.scripts.<stem>`; a file has to exist at its path.
 - Every other module needs a reason under `kept_without_entry_point` in

@@ -241,9 +241,24 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
                 "    - shell: python\n"
                 "      run: import ops.scripts.core.python_step\n"
                 "    - run: ${{ matrix.python }} -m ops.scripts.core.matrix_step\n"
+                "    - run: python run_report.py && python -m checks.report && python .github/scripts/step.py\n"
+                "    - run: python tests/run_x.py\n"
+                "    - {working-directory: docs, run: python build.py}\n"
                 "  reused:\n"
                 "    uses: ./.github/workflows/other.yml\n"
             ),
+            # A file outside ops/scripts leads on to what it imports, unless it is a test.
+            "run_report.py": "import json, run_part\nfrom ops.scripts.core import root_file\n",
+            "run_part.py": "import run_report, tests.test_x\nimport ops.scripts.core.root_part\n",
+            "checks/__init__.py": "import ops.scripts.core.local_package\n",
+            "checks/__main__.py": "from ops.scripts.core import not_run\n",
+            "checks/report.py": "from . import part\n",
+            "checks/part.py": "from ops.scripts.core import local_part\n",
+            ".github/scripts/step.py": "import step_part\n",
+            ".github/scripts/step_part.py": "import ops.scripts.core.beside_part\n",
+            "docs/build.py": "import ops.scripts.core.other_folder\n",
+            "never_run.py": "from ops.scripts.core import not_run\n",
+            "tests/run_x.py": "from ops.scripts.core import only_tested\n",
             # A step runs in the shell of its own, its job or its workflow, whichever is nearest.
             ".github/workflows/shells.yml": (
                 "defaults:\n  run:\n    shell: python\n"
@@ -268,7 +283,14 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
             ".github/actions/setup/action.yml": (
                 "runs:\n  using: composite\n  steps:\n  - run: python -m ops.scripts.core.action_step\n"
             ),
-            "tools/check.py": "from ops.scripts.core import tool_part\n",
+            # GitHub runs neither of these.
+            ".github/actions/setup/example.yml": (
+                "runs:\n  using: composite\n  steps:\n  - run: python -m ops.scripts.core.example_step\n"
+            ),
+            ".github/workflows/examples/ci.yml": (
+                "jobs:\n  x:\n    steps:\n    - run: python -m ops.scripts.core.example_step\n"
+            ),
+            "tools/check.py": "\ufefffrom ops.scripts.core import tool_part\n",
             "tools/nested/__init__.py": "",
             "tools/nested/check.py": "from ops.scripts.core import nested_tool_part\n",
             "tests/test_x.py": "from ops.scripts.core import only_tested\n",
@@ -288,6 +310,7 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
             "package_part", "lazy", "variable_part", "inline_in_make",
             "argument_part", "python_step", "matrix_step", "file_part",
             "workflow_shell", "step_shell", "job_shell", "job_directory",
+            "root_file", "root_part", "local_package", "local_part", "beside_part", "other_folder",
         )
         # The text names these modules, but nothing runs or can import them. For
         # "started_by_name" that cannot be told from the text, so it needs a reason.
@@ -296,6 +319,7 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
             "step_env", "printed_by_step", "printed_by_make", "unregistered", "shown_in_make",
             "shown_by_variable", "shown_by_step", "argument_in_make", "started_by_name", "aliased",
             "text_for_python", "text_for_powershell", "text_for_windows", "other_directory",
+            "not_run", "example_step",
         }
         for name in (*used, *unused):
             files[f"ops/scripts/core/{name}.py"] = ""

@@ -151,7 +151,7 @@ class MakefileReader:
                 self._read_file(vault / "Makefile")
 
     def _read_file(self, path: Path) -> None:
-        lines = _logical_lines(path.read_text(encoding="utf-8"))
+        lines = _logical_lines(path.read_text(encoding="utf-8-sig"))
         # What each statement left open for the recipe lines under it, the last one first.
         opened: list[tuple[list[_Rule], Sides]] = []
         for line in lines:

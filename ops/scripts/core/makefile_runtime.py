@@ -96,8 +96,9 @@ def makefile_source_paths(vault: Path, root: str = "Makefile") -> list[str]:
             raise FileNotFoundError(f"missing required Make include: {normalized}")
         seen.add(normalized)
         ordered.append(normalized)
-        # Only a line feed ends a line for Make. splitlines() ends one at more characters.
-        for line in path.read_text(encoding="utf-8").split("\n"):
+        # Make passes over a byte order mark. Only a line feed ends a line for it, but
+        # splitlines() ends one at more characters.
+        for line in path.read_text(encoding="utf-8-sig").split("\n"):
             _record_makefile_assignment(assignments, line)
             for include_token in _include_tokens(line, assignments):
                 matched_paths = sorted(resolved_vault.glob(include_token.path))
@@ -120,5 +121,5 @@ def load_makefile_text(vault: Path, root: str = "Makefile") -> tuple[str, list[s
     chunks: list[str] = []
     for rel_path in source_paths:
         chunks.append(f"# source: {rel_path}")
-        chunks.append((resolved_vault / rel_path).read_text(encoding="utf-8"))
+        chunks.append((resolved_vault / rel_path).read_text(encoding="utf-8-sig"))
     return "\n".join(chunks), source_paths
