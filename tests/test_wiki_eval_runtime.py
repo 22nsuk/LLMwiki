@@ -61,6 +61,22 @@ class WikiEvalRuntimeTest(unittest.TestCase):
             synthesis_results = _page_results(report, synthesis_path)
             self.assertFalse(synthesis_results["decisionability"])
 
+    def test_a_page_with_invalid_yaml_does_not_stop_the_evaluation_of_the_others(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir) / "vault"
+            vault.mkdir()
+            seed_minimal_vault(vault)
+            damaged = vault / "wiki" / "concept--tag.md"
+            damaged.write_text("---\ntitle: !!bool maybe\n---\n\n# Tag\n", encoding="utf-8")
+
+            report = evaluate(vault, context=_fixed_context())
+
+            self.assertEqual(report["status"], "fail")
+            self.assertFalse(_page_results(report, damaged)["frontmatter_contract"])
+            self.assertTrue(
+                _page_results(report, vault / "wiki" / "source--fake.md")["frontmatter_contract"]
+            )
+
     def test_decision_body_requires_content_and_allows_reasoned_abstention(self) -> None:
         cases = [
             ("\n", False),

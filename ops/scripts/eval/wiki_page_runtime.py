@@ -5,6 +5,7 @@ from pathlib import Path
 
 from ops.scripts.core.policy_runtime import report_path
 from ops.scripts.core.source_trace_runtime import extract_source_trace_refs
+from ops.scripts.core.yaml_runtime import page_body
 
 PAGE_ROOTS = ("wiki", "system")
 SPECIAL_PAGES = {"AGENTS"}
@@ -39,10 +40,11 @@ def discover_pages(vault: Path) -> tuple[dict[str, Path], dict[str, list[Path]]]
 
 def section_exists(text: str, heading: str) -> bool:
     pattern = rf"^##\s+{re.escape(heading)}\s*$"
-    return re.search(pattern, text, flags=re.MULTILINE) is not None
+    return re.search(pattern, page_body(text), flags=re.MULTILINE) is not None
 
 
 def heading_body(text: str, heading: str, level: int = 2) -> str | None:
+    text = page_body(text)
     pattern = rf"^{'#' * level}\s+{re.escape(heading)}\s*$"
     match = re.search(pattern, text, flags=re.MULTILINE)
     if not match:

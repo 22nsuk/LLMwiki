@@ -27,6 +27,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     )
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.core.schema_constants_runtime import LINT_REPORT_SCHEMA_PATH
+    from ops.scripts.core.yaml_runtime import json_value
     from ops.scripts.eval.wiki_doc_audit_runtime import (
         documentation_markdown_surfaces,
         external_report_reference_issues,
@@ -81,6 +82,7 @@ else:
     )
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.core.schema_constants_runtime import LINT_REPORT_SCHEMA_PATH
+    from ops.scripts.core.yaml_runtime import json_value
     from ops.scripts.registry.raw_markdown_runtime import raw_markdown_quality_pass
 
     from .wiki_doc_audit_runtime import (
@@ -678,10 +680,11 @@ def _build_lint_report(
             "version": runtime_context.policy.get("version"),
         },
         "status": _lint_status(acc.errors, acc.warnings),
-        "errors": acc.errors,
-        "warnings": acc.warnings,
-        "review_candidates": acc.review_candidates,
-        "watchlist": acc.watchlist,
+        # They quote the values of pages.
+        "errors": json_value(acc.errors),
+        "warnings": json_value(acc.warnings),
+        "review_candidates": json_value(acc.review_candidates),
+        "watchlist": json_value(acc.watchlist),
         "stats": {
             "page_count": len(pages),
             "error_count": len(acc.errors),

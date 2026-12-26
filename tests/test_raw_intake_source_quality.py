@@ -104,8 +104,18 @@ class RawIntakeSourceQualityTests(unittest.TestCase):
                     self.assertEqual(finding["cleaned_raw_lead"]["status"], "ok")
                     self.assertEqual(finding["issues"], ["raw_capture_summary_only"])
                     self.assertEqual(validate_with_schema(report, load_schema(SCHEMA_PATH)), [])
-            raw.write_text(f'---\ntitle: "{TITLE}"\n---\n\n' + SUMMARY + "\n" + ARTICLE)
+            complete = f'---\ntitle: "{TITLE}"\n---\n\n' + SUMMARY + "\n" + ARTICLE
+            raw.write_text(complete)
             self.assertEqual(build_report(vault, matrix_path="matrix.json")["status"], "pass")
+            for name, damaged in {
+                "byte order mark": "\ufeff" + complete,
+                "invalid YAML": complete.replace(f'title: "{TITLE}"', "title: Library: trial"),
+            }.items():
+                with self.subTest(header=name):
+                    raw.write_text(damaged, encoding="utf-8")
+                    report = build_report(vault, matrix_path="matrix.json")
+                    self.assertEqual(report["status"], "attention")
+                    self.assertEqual(report["findings"][0]["issues"], ["raw_frontmatter_unreadable"])
 
     def test_cli_writes_relative_out_under_vault(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

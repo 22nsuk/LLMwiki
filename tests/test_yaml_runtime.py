@@ -127,6 +127,23 @@ class YamlRuntimeTest(unittest.TestCase):
         self.assertEqual(parsed, expected)
         self.assertEqual(parse_simple_yaml(dump_simple_yaml(parsed), for_rewrite=True), expected)
 
+    def test_unreadable_text_is_always_a_value_error(self) -> None:
+        # Callers catch ValueError. PyYAML also raises YAMLError, KeyError,
+        # IndexError, AttributeError and RecursionError for damaged text.
+        for text in (
+            "a: b: c\n",
+            "a: !!bool maybe\n",
+            "a: !!int\n",
+            "a: !!float ''\n",
+            "a: !!timestamp soon\n",
+            "a: !!timestamp 2024-13-45\n",
+            "a: " + "[" * 3000,
+            "- item\n",
+        ):
+            for for_rewrite in (False, True):
+                with self.subTest(text=text[:30], for_rewrite=for_rewrite), self.assertRaises(ValueError):
+                    parse_simple_yaml(text, for_rewrite=for_rewrite)
+
     def test_unquoted_date_like_scalar_stays_string(self) -> None:
         data = parse_simple_yaml("created: 2026-04-13\n")
         self.assertEqual(data["created"], "2026-04-13")

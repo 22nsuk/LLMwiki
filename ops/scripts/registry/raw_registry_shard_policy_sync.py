@@ -19,7 +19,6 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         SchemaBackedReportWriteRequest,
         write_schema_backed_report,
     )
-    from ops.scripts.core.frontmatter_runtime import parse_frontmatter
     from ops.scripts.core.output_runtime import display_path
     from ops.scripts.core.policy_runtime import (
         load_policy,
@@ -31,12 +30,11 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.core.yaml_runtime import (
         FRONTMATTER_DELIMITER,
+        page_lines,
         read_frontmatter_block,
+        text_below,
     )
-    from ops.scripts.registry.raw_registry_runtime import (
-        ENTRY_ID_RE,
-        frontmatter_line_count,
-    )
+    from ops.scripts.registry.raw_registry_runtime import ENTRY_ID_RE
 else:
     from ops.scripts.core.artifact_freshness_runtime import (
         build_canonical_report_envelope,
@@ -45,7 +43,6 @@ else:
         SchemaBackedReportWriteRequest,
         write_schema_backed_report,
     )
-    from ops.scripts.core.frontmatter_runtime import parse_frontmatter
     from ops.scripts.core.output_runtime import display_path
     from ops.scripts.core.policy_runtime import (
         load_policy,
@@ -57,12 +54,11 @@ else:
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.core.yaml_runtime import (
         FRONTMATTER_DELIMITER,
+        page_lines,
         read_frontmatter_block,
+        text_below,
     )
-    from ops.scripts.registry.raw_registry_runtime import (
-        ENTRY_ID_RE,
-        frontmatter_line_count,
-    )
+    from ops.scripts.registry.raw_registry_runtime import ENTRY_ID_RE
 
 
 DEFAULT_POLICY = "ops/policies/wiki-maintainer-policy.yaml"
@@ -110,13 +106,22 @@ def _unreadable_shard_error(vault: Path, path: Path, text: str, problem: str, re
     )
 
 
-def _require_no_registry_entries(vault: Path, path: Path, text: str, frontmatter_lines: int) -> None:
+def _unreadable_frontmatter_error(vault: Path, path: Path, text: str, exc: ValueError, repair: str) -> ValueError:
+    reason = (str(exc).splitlines() or [type(exc).__name__])[0]
+    return _unreadable_shard_error(
+        vault,
+        path,
+        text,
+        f"has frontmatter that cannot be read ({reason}), so it is not a readable shard",
+        f"{repair}, or put text above the dashes if they are a Markdown rule",
+    )
+
+
+def _require_no_registry_entries(vault: Path, path: Path, text: str, body: str) -> None:
     # Skipping a file that holds entries would leave its registrations out of
-    # the policy and the export without any diagnostic. The lines of readable
-    # frontmatter are left out of the scan: a "####" line there is a YAML
-    # comment.
-    body = text.splitlines()[frontmatter_lines:]
-    if any(ENTRY_ID_RE.match(line.strip()) for line in body):
+    # the policy and the export without any diagnostic. Only the text under
+    # readable frontmatter is scanned: a "####" line in there is a YAML comment.
+    if any(ENTRY_ID_RE.match(line.strip()) for line in body.splitlines()):
         raise _unreadable_shard_error(
             vault,
             path,
@@ -127,15 +132,43 @@ def _require_no_registry_entries(vault: Path, path: Path, text: str, frontmatter
 
 
 def _shown(line: str) -> str:
-    """Return what a line shows.
+    """Return what a line shows, its spacing included.
 
     Control and format characters, such as a byte order mark or a zero-width
-    space, take no room and are left out wherever they stand. Spacing is only
-    trimmed at the ends: "- - -" is a Markdown rule, not the delimiter "---".
+    space, take no room and are left out wherever they stand.
     """
-    return "".join(
-        char for char in line if char.isspace() or unicodedata.category(char) not in {"Cc", "Cf"}
-    ).strip()
+    return "".join(char for char in line if char.isspace() or unicodedata.category(char) not in {"Cc", "Cf"})
+
+
+def _indentation(line: str) -> int:
+    return len(line[: len(line) - len(line.lstrip(" \t"))].expandtabs(4))
+
+
+def _without_indentation(line: str, indentation: int) -> str | None:
+    """Take that many columns off a line and nothing else. None when it stands further out."""
+    column = index = 0
+    while column < indentation and line[index : index + 1] in {" ", "\t"}:
+        column += 1 if line[index] == " " else 4 - column % 4
+        index += 1
+    if column < indentation and line[index:].strip():
+        return None
+    return " " * (column - indentation) + line[index:]
+
+
+def _unindented_block(lines: list[str], indentation: int) -> list[str] | None:
+    """Return ``lines`` without the indentation, up to the delimiter that closes them.
+
+    None when a line stands further out than the block or no delimiter closes it.
+    """
+    block: list[str] = []
+    for line in lines:
+        rest = _without_indentation(line, indentation)
+        if rest is None:
+            return None
+        block.append(rest)
+        if rest.rstrip() == FRONTMATTER_DELIMITER:
+            return block
+    return None
 
 
 def _frontmatter_behind_unseen_characters(text: str) -> tuple[int, list[str]] | None:
@@ -143,16 +176,20 @@ def _frontmatter_behind_unseen_characters(text: str) -> tuple[int, list[str]] | 
 
     Blank lines above the opening delimiter are passed over, and so are
     spacing around it and control and format characters on its own line, such
-    as a byte order mark or a zero-width space. Returns the number of lines
-    above the delimiter and the lines from the delimiter on, or None when the
-    first line that shows anything is not a delimiter.
+    as a byte order mark or a zero-width space. A block that is indented as a
+    whole, such as a code example, is read without that indentation. Where only
+    the delimiter is indented, the lines under it are read as they stand.
+    "- - -" is a Markdown rule and no delimiter.
+    Returns the number of lines above the delimiter and the lines from the
+    delimiter on, or None when the first line that shows anything is not one.
     """
-    lines = text.splitlines()
+    lines = page_lines(text)
     for index, line in enumerate(lines):
         shown = _shown(line)
-        if shown == FRONTMATTER_DELIMITER:
-            return index, [shown, *lines[index + 1 :]]
-        if shown:
+        if shown.strip() == FRONTMATTER_DELIMITER:
+            below = lines[index + 1 :]
+            return index, [FRONTMATTER_DELIMITER, *(_unindented_block(below, _indentation(shown)) or below)]
+        if shown.strip():
             break
     return None
 
@@ -161,13 +198,12 @@ def _declares_shard(frontmatter: dict[str, Any]) -> bool:
     return frontmatter.get("special_role") == "raw-registry-shard" or frontmatter.get("page_type") == "registry-shard"
 
 
-def _require_no_hidden_shard_frontmatter(vault: Path, path: Path, text: str) -> int:
+def _require_no_hidden_shard_frontmatter(vault: Path, path: Path, text: str) -> str:
     """Refuse a file whose hidden frontmatter is a shard's or cannot be read.
 
     The frontmatter parser decides, on the file as it reads without the
     characters that kept its opening delimiter unread. A file that passes is a
-    note. Returns the number of lines its frontmatter takes, those above the
-    delimiter included, 0 when it has none.
+    note. Returns the text under its frontmatter, all of it when it has none.
     """
     # A shard whose frontmatter is not read is left out of the policy and the
     # export together with every entry in it. The entry scan cannot stand in
@@ -175,26 +211,19 @@ def _require_no_hidden_shard_frontmatter(vault: Path, path: Path, text: str) -> 
     # that is left out is never parsed, so a malformed one is not reported.
     hidden = _frontmatter_behind_unseen_characters(text)
     if hidden is None:
-        return 0
+        return text
     lines_above, lines = hidden
-    repair = "remove the blank lines or unseen characters at its opening delimiter"
+    repair = "remove the blank lines, spaces or unseen characters at its opening delimiter"
     try:
         frontmatter, frontmatter_lines = read_frontmatter_block(lines) or ({}, 0)
-    except (ValueError, yaml.YAMLError) as exc:
+    except ValueError as exc:
         # What a block says is only known once the parser reads it. Where it
         # ends and which of its lines are keys is not: "#" opens a YAML comment
         # and a Markdown heading, "---" closes a block and draws a rule, and a
         # blank line stands inside YAML as well as under it. So this file is
         # not judged by its text. It is refused, as the parser itself refuses
         # the same file without the unseen characters.
-        reason = (str(exc).splitlines() or [type(exc).__name__])[0]
-        raise _unreadable_shard_error(
-            vault,
-            path,
-            text,
-            f"has frontmatter that cannot be read ({reason}), so it is not a readable shard",
-            f"repair the frontmatter and {repair}, or put text above the dashes if they are a Markdown rule",
-        ) from exc
+        raise _unreadable_frontmatter_error(vault, path, text, exc, f"repair the frontmatter and {repair}") from exc
     if _declares_shard(frontmatter):
         raise _unreadable_shard_error(
             vault,
@@ -203,7 +232,7 @@ def _require_no_hidden_shard_frontmatter(vault: Path, path: Path, text: str) -> 
             "has shard frontmatter but is not a readable shard",
             repair,
         )
-    return lines_above + frontmatter_lines
+    return text_below(text, lines_above + frontmatter_lines)
 
 
 def discover_raw_registry_shards(vault: Path) -> list[dict[str, Any]]:
@@ -214,25 +243,29 @@ def discover_raw_registry_shards(vault: Path) -> list[dict[str, Any]]:
     discovered: list[dict[str, Any]] = []
     for path in sorted(shard_root.rglob("*.md")):
         text = path.read_text(encoding="utf-8")
-        frontmatter = parse_frontmatter(text)
-        if not isinstance(frontmatter, dict):
-            hidden_lines = _require_no_hidden_shard_frontmatter(vault, path, text)
-            _require_no_registry_entries(vault, path, text, hidden_lines)
+        try:
+            block = read_frontmatter_block(page_lines(text))
+        except ValueError as exc:
+            raise _unreadable_frontmatter_error(vault, path, text, exc, "repair the frontmatter") from exc
+        if block is None:
+            _require_no_registry_entries(vault, path, text, _require_no_hidden_shard_frontmatter(vault, path, text))
             continue
+        frontmatter, frontmatter_lines = block
+        body = text_below(text, frontmatter_lines)
         if frontmatter.get("special_role") != "raw-registry-shard":
             if frontmatter.get("page_type") == "registry-shard":
                 raise ValueError(
                     "raw registry shard has invalid special_role: "
                     f"{path.relative_to(vault).as_posix()}; restore the shard frontmatter"
                 )
-            _require_no_registry_entries(vault, path, text, frontmatter_line_count(text.splitlines()))
+            _require_no_registry_entries(vault, path, text, body)
             continue
         relative_path = report_path(vault, path)
         discovered.append(
             {
                 "path": relative_path,
                 "entry_corpus": _entry_corpus_for_shard(relative_path),
-                "required_sections": _heading_sections(text),
+                "required_sections": _heading_sections(body),
             }
         )
     return discovered

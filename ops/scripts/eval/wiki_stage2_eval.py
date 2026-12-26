@@ -19,6 +19,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.core.schema_constants_runtime import WIKI_STAGE2_EVAL_SCHEMA_PATH
+    from ops.scripts.core.yaml_runtime import json_value
     from ops.scripts.eval.wiki_snapshot_runtime import (
         WikiRuntimeSnapshot,
         build_wiki_runtime_snapshot,
@@ -44,6 +45,7 @@ else:
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.core.schema_constants_runtime import WIKI_STAGE2_EVAL_SCHEMA_PATH
+    from ops.scripts.core.yaml_runtime import json_value
 
     from .wiki_snapshot_runtime import WikiRuntimeSnapshot, build_wiki_runtime_snapshot
     from .wiki_stage2_runtime import (
@@ -175,7 +177,7 @@ def _source_count_result(ctx: _Stage2EvalContext, stem: str, text: str, frontmat
             and declared_source_count == len(supporting_source_links)
         ),
         "detail": {
-            "declared_source_count": declared_source_count,
+            "declared_source_count": json_value(declared_source_count),
             "evidence_source_count": len(supporting_source_links),
             "evidence_source_links": supporting_source_links,
         },
@@ -297,7 +299,7 @@ def _content_quality_scaffold_result(
     )
     if not advisory.get("enabled", False):
         return None
-    applies_to = set(advisory.get("applies_to_page_types", ["concept", "synthesis"]))
+    applies_to = list(advisory.get("applies_to_page_types", ["concept", "synthesis"]))
     if frontmatter.get("page_type") not in applies_to:
         return None
 

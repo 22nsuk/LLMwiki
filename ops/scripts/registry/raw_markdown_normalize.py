@@ -2,12 +2,9 @@
 from __future__ import annotations
 
 import argparse
-import base64
-import datetime as dt
 import json
 import sys
 from pathlib import Path
-from typing import Any
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -17,6 +14,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     from ops.scripts.core.schema_constants_runtime import (
         RAW_MARKDOWN_NORMALIZATION_REPORT_SCHEMA_PATH,
     )
+    from ops.scripts.core.yaml_runtime import json_value
     from ops.scripts.registry.raw_markdown_runtime import (
         RawMarkdownNormalizationResult,
         iter_raw_markdown_paths,
@@ -32,6 +30,7 @@ else:
     from ops.scripts.core.schema_constants_runtime import (
         RAW_MARKDOWN_NORMALIZATION_REPORT_SCHEMA_PATH,
     )
+    from ops.scripts.core.yaml_runtime import json_value
 
     from .raw_markdown_runtime import (
         RawMarkdownNormalizationResult,
@@ -41,30 +40,6 @@ else:
         require_raw_recovery_clear,
         write_raw_markdown_updates,
     )
-
-
-def _report_value(value: Any) -> Any:
-    """Project typed YAML values into deterministic JSON report values."""
-    if isinstance(value, dt.date):
-        return value.isoformat()
-    if isinstance(value, bytes):
-        return base64.b64encode(value).decode("ascii")
-    if isinstance(value, set):
-        return sorted((_report_value(item) for item in value), key=json.dumps)
-    if isinstance(value, (list, tuple)):
-        return [_report_value(item) for item in value]
-    if isinstance(value, dict):
-        projected = {}
-        for key, item in value.items():
-            name = _report_value(key)
-            # JSON object names are strings, including numeric, boolean and null keys.
-            if not isinstance(name, str):
-                name = json.dumps(name)
-            if name in projected:
-                raise ValueError(f"duplicate JSON key in YAML metadata: {name!r}")
-            projected[name] = _report_value(item)
-        return projected
-    return value
 
 
 def _require_safe_report_destination(
@@ -156,7 +131,7 @@ def _normalize_with_report(
                 "frontmatter_present_before": result.frontmatter_present_before,
                 "pre_sha256": result.pre_sha256,
                 "post_sha256": result.post_sha256,
-                "metadata": _report_value(result.metadata),
+                "metadata": json_value(result.metadata, strict=True),
                 "removed_noise_classes": result.removed_noise_classes,
                 "manual_review_required": result.manual_review_required,
                 "manual_review_reasons": result.manual_review_reasons,

@@ -149,17 +149,6 @@ def _combined_source_stems(payload: dict) -> list[str]:
     )
 
 
-def _frontmatter_value(text: str, field: str) -> str:
-    pattern = rf'^{re.escape(field)}:\s*(?:"([^"]*)"|\'([^\']*)\'|([^\n#]+))\s*$'
-    match = re.search(pattern, text, flags=re.MULTILINE)
-    if not match:
-        return ""
-    for group in match.groups():
-        if group is not None:
-            return group.strip().strip('"').strip("'")
-    return ""
-
-
 def _section_links(text: str, heading: str) -> list[str]:
     body = section_body(text, heading) or ""
     return [match.group(1).strip() for match in _WIKILINK_RE.finditer(body)]

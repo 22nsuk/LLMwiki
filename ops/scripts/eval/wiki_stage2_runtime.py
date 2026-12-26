@@ -5,6 +5,8 @@ from collections import defaultdict
 from collections.abc import Iterable
 from pathlib import Path
 
+from ops.scripts.core.yaml_runtime import page_body
+
 from .wiki_page_runtime import heading_body, section_body
 from .wiki_quality_runtime import missing_required_sections, resolved_wikilink_targets
 
@@ -146,7 +148,7 @@ def seed_source_missing_sections(text: str) -> list[str]:
 
 
 def content_quality_scaffold_missing_sections(text: str, recommended_headings: list[str]) -> list[str]:
-    headings = {match.group(1).strip() for match in CONTENT_QUALITY_HEADING_RE.finditer(text)}
+    headings = {match.group(1).strip() for match in CONTENT_QUALITY_HEADING_RE.finditer(page_body(text))}
     return [heading for heading in recommended_headings if heading not in headings]
 
 
