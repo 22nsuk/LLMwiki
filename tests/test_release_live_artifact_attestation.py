@@ -6,19 +6,42 @@ import io
 import json
 import shlex
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
+from ops.scripts.core.source_tree_fingerprint_runtime import (
+    release_source_tree_fingerprint,
+)
+from ops.scripts.eval.wiki_manifest import sha256_file
+from ops.scripts.release import (
+    operator_release_summary as operator,
+    release_closeout_batch_manifest as batch,
+    release_closeout_envelope_runtime as envelope,
+    release_closeout_finality_attestation as finality,
+    release_closeout_fixed_point as fixed_point,
+    release_closeout_render_runtime as render,
+    release_closeout_summary as closeout,
+    release_evidence_closeout_self_check as self_check,
+    release_handoff as handoff,
+    release_post_seal_attestation as post_seal,
+)
+from ops.scripts.release.release_audit_pack import build_audit_pack
 from ops.scripts.release.release_live_artifact_attestation import (
     build_attestation,
     distribution_binding_reason_ids,
     verify_attestation,
     write_attestation,
+)
+from ops.scripts.release.release_smoke import (
+    EVIDENCE_LINKAGE_PATHS,
+    build_release_archive,
 )
 from tests.minimal_vault_runtime import seed_minimal_vault
 
@@ -157,6 +180,159 @@ class ReleaseLiveArtifactAttestationTests(unittest.TestCase):
         path = self.vault / rel_path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _handoff_checkout(self) -> tuple[str, Path]:
+        # The operator batch check requires an empty scratch directory.
+        self.source_zip.unlink()
+        self.evidence_bundle.unlink()
+        for name in ("raw", "wiki", "system"):
+            (self.vault / name).mkdir(exist_ok=True)
+        (self.vault / "wiki/index.md").touch()
+        (self.vault / "system/system-index.md").touch()
+        for policy in ("ops/policies/execution-lanes.json", batch.BATCH_POLICY_PATH, fixed_point.POLICY_PATH):
+            shutil.copyfile(REPO_ROOT / policy, self.vault / policy)
+        (self.vault / "pyproject.toml").write_text(
+            '[project]\nname = "llm-wiki-vnext"\nversion = "0.1.0"\n', encoding="utf-8"
+        )
+        subprocess.run(["git", "init", "-q"], cwd=self.vault, check=True)
+        subprocess.run(
+            ["git", "add", "-f", "pyproject.toml", "ops", ":!ops/reports", ":!ops/operator"],
+            cwd=self.vault, check=True,
+        )
+        subprocess.run([
+            "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "commit", "-qm", "source",
+        ], cwd=self.vault, check=True)
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.vault, text=True).strip()
+        source = self.vault / handoff.DEFAULT_DISTRIBUTION_ZIP
+        build_release_archive(self.vault, source)
+        return revision, source
+
+    def _write_handoff_reports(self, revision: str, source: Path) -> None:
+        vault = self.vault
+        context = fixed_context()
+        policy = json.loads((vault / batch.BATCH_POLICY_PATH).read_text(encoding="utf-8"))
+        paths = {item["path"] for item in policy["artifacts"]}
+        for writer in fixed_point.fixed_point_writer_specs_from_policy(vault):
+            paths.update(writer["produces"])
+        evidence = {
+            "status": "pass", "currentness": {"status": "current"}, "source_revision": revision,
+            "source_tree_fingerprint": release_source_tree_fingerprint(vault), "private": "local-only",
+        }
+        for path in sorted(paths.union(EVIDENCE_LINKAGE_PATHS).difference(handoff.REPORTS.values())):
+            self._write_report(path, evidence)
+        self._write_report(self_check.DEFAULT_EVIDENCE_COHORT, {
+            **evidence, "clean_lane_contract": {"status": "pass"}, "summary": {"accepted_risk_family_count": 0},
+        })
+
+        # Supply a synthetic readiness decision and let the report writers compute the bindings.
+        loaded = envelope.load_closeout_sources(
+            vault, policy_path=None, context=context, profile=closeout.BASE_PROFILE,
+        )
+        inputs = envelope.closeout_render_inputs(loaded, envelope.prepare_closeout_state(loaded))
+        ready = closeout.CloseoutReadinessState(
+            checked_in_release_ready=True, live_rerun_release_ready=True, conditional_release_ready=True,
+            clean_release_ready=True, release_readiness_state="clean_pass", machine_release_allowed=True,
+            operator_release_allowed=True, requires_accepted_risk_review=False,
+        )
+        closeout.write_report(vault, render.render_closeout_report(replace(inputs, readiness=ready)))
+        batch.write_report(vault, batch.build_batch_manifest(vault, distribution_zip_path=source, context=context))
+        check = self_check.build_report(vault, batch.DEFAULT_OUT, self_check.DEFAULT_EVIDENCE_COHORT, context=context)
+        self_check.write_report(vault, check, self_check.DEFAULT_OUT)
+        operator.write_report(vault, operator.build_report(vault, context=context), operator.DEFAULT_OUT)
+
+        # The writer outputs already exist. Capture their digests without running the full Make pipeline.
+        snapshot = fixed_point.build_report(
+            vault, context=context,
+            command_runner=lambda *_: {"status": "pass", "returncode": 0, "termination_reason": "completed"},
+        )
+        fixed_point.write_report(vault, snapshot)
+        finality.write_report(vault, finality.build_report(vault, context=context))
+        seal = post_seal.build_attestation(
+            vault, source_zip_path=handoff.DEFAULT_DISTRIBUTION_ZIP, batch_manifest_path=batch.DEFAULT_OUT,
+            self_check_path=self_check.DEFAULT_OUT, operator_summary_path=operator.DEFAULT_OUT, context=context,
+        )
+        post_seal.write_attestation(vault, seal)
+        audit = build_audit_pack(vault, out_path=handoff.AUDIT)
+        self.assertEqual(audit["status"], "pass", audit)
+
+    def test_handoff_receipt_binds_six_schema_validated_reports(self) -> None:
+        revision, source = self._handoff_checkout()
+        self._write_handoff_reports(revision, source)
+        approved = handoff.pack(self.vault)
+        original = approved.read_bytes()
+        with zipfile.ZipFile(approved) as archive:
+            receipt = json.loads(archive.read(handoff.RECEIPT))
+        handoff.verify(self.vault, receipt, source, revision)
+        self.assertEqual(
+            set(handoff.REPORTS), {"closeout", "batch", "self_check", "operator", "finality", "post_seal"},
+        )
+        for key, name in handoff.REPORTS.items():
+            with self.subTest(report=key):
+                path = self.vault / name
+                payload = path.read_bytes()
+                self.assertEqual(receipt["private_digests"][key], hashlib.sha256(payload).hexdigest())
+                invalid = json.loads(payload)
+                del invalid["artifact_kind"]
+                try:
+                    path.write_text(json.dumps(invalid), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, f"{path.name}.*artifact_kind"):
+                        handoff.pack(self.vault)
+                    self.assertEqual(approved.read_bytes(), original)
+                finally:
+                    path.write_bytes(payload)
+
+    def test_full_vault_handoff_round_trip_and_public_build(self) -> None:
+        revision, source = self._handoff_checkout()
+        fingerprint = release_source_tree_fingerprint(self.vault)
+        with self.assertRaisesRegex(ValueError, "release-closeout-summary"):
+            handoff.pack(self.vault)
+        self._write_handoff_reports(revision, source)
+        approved = handoff.pack(self.vault)
+        digest = sha256_file(approved)
+        closeout_path = self.vault / closeout.DEFAULT_OUT
+        report = json.loads(closeout_path.read_text(encoding="utf-8"))
+        report["clean_release_ready"] = False
+        closeout.write_report(self.vault, report)
+        with self.assertRaisesRegex(ValueError, "clean_release_ready"):
+            handoff.pack(self.vault)
+        with zipfile.ZipFile(approved) as archive:
+            self.assertEqual(set(archive.namelist()), {handoff.RECEIPT, handoff.SOURCE})
+            self.assertNotIn(b"local-only", archive.read(handoff.RECEIPT))
+            receipt = json.loads(archive.read(handoff.RECEIPT))
+        with self.assertRaises(ValueError):
+            handoff.verify(self.vault, {**receipt, "extra": "private"}, source, revision)
+        approved = approved.rename(self.vault / "tmp" / approved.name)
+        for name in ("raw", "wiki", "system", "ops/reports", "ops/operator", "external-reports", "build"):
+            shutil.rmtree(self.vault / name)
+        with self.assertRaisesRegex(ValueError, "full vault"):
+            handoff.pack(self.vault)
+        for path, rev, pin in ((self.vault / "missing.zip", revision, digest),
+                               (approved, revision, "0" * 64), (approved, "0" * 40, digest)):
+            with self.assertRaises(ValueError):
+                handoff.unpack(self.vault, path, rev, pin)
+        stage = self.vault / "build/release/verified"
+        self.assertFalse(stage.exists())
+        handoff.unpack(self.vault, approved, revision, digest)
+        inputs = {
+            "source_zip_path": str(stage / handoff.SOURCE),
+            "evidence_bundle_path": str(stage / "release-evidence-bundle.zip"),
+            "closeout_summary_path": str(stage / "closeout.json"),
+            "batch_manifest_path": str(stage / "batch.json"),
+            "self_check_path": str(stage / "self_check.json"),
+            "expected_source_revision": revision,
+        }
+        result = build_attestation(self.vault, **inputs, context=fixed_context())
+        self.assertEqual(result["verification"]["failed_checks"], [])
+        self.assertEqual(validate_with_schema(result, load_schema(SCHEMA_PATH)), [])
+        path = write_attestation(self.vault, result, "tmp/release-live-attestation.json")
+        verified = verify_attestation(self.vault, attestation_path=str(path), **inputs)
+        self.assertEqual(verified["status"], "pass", verified)
+        source = stage / handoff.SOURCE
+        with zipfile.ZipFile(source, "a") as archive:
+            archive.writestr("LLMwiki/ops/extra.txt", "extra")
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            handoff._verify_source(self.vault, source, revision, fingerprint)
 
     def test_build_attestation_binds_source_zip_evidence_bundle_and_live_reports(self) -> None:
         attestation = build_attestation(

@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import hashlib
+import os
+import shutil
+import subprocess
+import tempfile
 import tomllib
 import unittest
 from pathlib import Path
@@ -80,7 +85,7 @@ class ReleaseWorkflowStaticTests(unittest.TestCase):
         _assert_locked_install_shape(
             self,
             workflow,
-            expected_job_count=4,
+            expected_job_count=5,
             jobs_requiring_setup=(
                 "trusted-ci-full-suite-evidence",
                 "verify-clean-release",
@@ -100,8 +105,8 @@ class ReleaseWorkflowStaticTests(unittest.TestCase):
         )
         verify_step_names = [str(step.get("name", "")) for step in _steps(verify)]
         self.assertLess(
-            verify_step_names.index("Run full public check"),
-            verify_step_names.index("Materialize verified source zip"),
+            verify_step_names.index("Verify full-vault handoff against checkout"),
+            verify_step_names.index("Run report-contract full sweep"),
         )
         _assert_run_contains(
             self,
@@ -138,8 +143,9 @@ class ReleaseWorkflowStaticTests(unittest.TestCase):
         self.assertEqual(permissions, {"contents": "read"})
         names = [str(step.get("name", "")) for step in _steps(verify)]
         order = (
-            "Materialize verified source zip",
-            "Materialize verified evidence bundle",
+            "Download approved release input",
+            "Verify full-vault handoff against checkout",
+            "Run full public check",
             "Clean extract verified source zip",
             "Resolve deterministic source epoch",
             "Build wheel and sdist once",
@@ -290,36 +296,80 @@ class ReleaseWorkflowStaticTests(unittest.TestCase):
             )
             self.assertIn(with_section.get("name"), release_assets)
 
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("sha256sum"), "requires the release runner shell")
+    def test_manual_handoff_download_requires_a_visible_published_release(self) -> None:
+        workflow = _workflow()
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        job = _job(workflow, "release-handoff")
+        script = _run_text(_step(job, "Download approved handoff for this tag"))
+        stub = """
+gh() {
+  case "$2" in
+    view) echo "$DRAFT"; return "$VIEW_STATUS" ;;
+    download) printf approved > "release-handoff-$GITHUB_SHA.zip" ;;
+    *) return 9 ;;
+  esac
+}
+"""
+        for event, draft, status, allowed in (
+            ("workflow_dispatch", "true", "0", False),
+            ("workflow_dispatch", "", "1", False),
+            ("workflow_dispatch", "false", "0", True),
+            ("release", "", "1", True),
+        ):
+            with self.subTest(event=event, draft=draft), tempfile.TemporaryDirectory() as work:
+                result = subprocess.run(
+                    ["bash", "-c", stub + script], cwd=work, text=True, capture_output=True, timeout=10,
+                    env={
+                        **os.environ, "DRAFT": draft, "VIEW_STATUS": status,
+                        "GITHUB_EVENT_NAME": event, "GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "v1",
+                        "GITHUB_REPOSITORY": "example/repo", "GITHUB_SHA": "abc",
+                        "EXPECTED_SHA256": hashlib.sha256(b"approved").hexdigest(),
+                    },
+                )
+                self.assertEqual(result.returncode == 0, allowed, result)
+                self.assertEqual((Path(work) / "release-handoff-abc.zip").exists(), allowed)
+
     def test_release_artifacts_consumes_verify_job_live_release_artifacts(self) -> None:
         workflow = _workflow()
         verify = _job(workflow, "verify-clean-release")
         artifacts = _job(workflow, "release-artifacts")
 
-        _assert_run_contains(
-            self,
-            _step(verify, "Materialize verified source zip"),
-            (
-                "make release-distribution-zip",
-                "RELEASE_DISTRIBUTION_ZIP_OUT=build/release/live-source.zip",
-            ),
+        handoff = _job(workflow, "release-handoff")
+        self.assertEqual(verify["needs"], "release-handoff")
+        self.assertEqual(_job(workflow, "trusted-ci-full-suite-evidence")["needs"], "release-handoff")
+        download = _step(handoff, "Download approved handoff for this tag")
+        self.assertEqual(download["env"]["EXPECTED_SHA256"], "${{ vars.RELEASE_HANDOFF_SHA256 }}")
+        _assert_run_contains(self, download, (
+            "GITHUB_REF_TYPE", "gh release download", "release-handoff-$GITHUB_SHA.zip",
+            "sha256sum --check --strict",
+        ))
+        self.assertEqual(_step(handoff, "Stage approved release input")["with"]["name"], "release-handoff")
+        self.assertEqual(_step(verify, "Download approved release input")["with"]["name"], "release-handoff")
+        check = _step(verify, "Verify full-vault handoff against checkout")
+        self.assertEqual(check["env"]["EXPECTED_SHA256"], "${{ vars.RELEASE_HANDOFF_SHA256 }}")
+        _assert_run_contains(self, check, (
+            "ops.scripts.release.release_handoff unpack",
+            '--revision "$GITHUB_SHA"', '--sha256 "$EXPECTED_SHA256"',
+        ))
+        hosted_commands = "\n".join(_run_text(step) for step in _steps(verify))
+        recipe = Path("mk/release-evidence.mk").read_text(encoding="utf-8").split(
+            "release-handoff: release-distribution-zip-lane-guard\n", 1
+        )[1].split("\n\n", 1)[0]
+        private_steps = (
+            "release-run-ready-check", "release-sealed-run-ready-check",
+            "external-report-reference-manifest-release-check",
+            "release-provenance-clean", "release-post-seal-attestation", "release-audit-pack",
+            "ops.scripts.release.release_handoff pack",
         )
-        _assert_run_contains(
-            self,
-            _step(verify, "Bind strict external report manifest"),
-            (
-                "make external-report-reference-manifest-release-check",
-                "EXTERNAL_REPORT_CURRENT_DISTRIBUTION_ZIP_PATH=build/release/live-source.zip",
-            ),
-        )
-        _assert_run_contains(
-            self,
-            _step(verify, "Run provenance clean gate"),
-            (
-                "make release-provenance-clean",
-                "RELEASE_CLOSEOUT_DISTRIBUTION_ZIP=build/release/live-source.zip",
-                "RELEASE_CLOSEOUT_BATCH_MANIFEST_ZIP_METADATA=build/release/live-source.zip",
-            ),
-        )
+        self.assertEqual(sorted(private_steps, key=recipe.index), list(private_steps))
+        self.assertIn('release_handoff pack --vault "$(VAULT)"', recipe)
+        self.assertEqual(recipe.splitlines()[-3:-1], [
+            "\t$(MAKE) release-run-ready-check", "\t$(MAKE) release-sealed-run-ready-check",
+        ])
+        self.assertNotIn("make release-distribution-zip", hosted_commands)
+        for target in private_steps:
+            self.assertNotIn(target, hosted_commands)
         _assert_run_contains(
             self,
             _step(verify, "Materialize post-check finalizer diagnostics"),
@@ -337,43 +387,24 @@ class ReleaseWorkflowStaticTests(unittest.TestCase):
             self.assertIn(path, _path_entries(upload_post_check))
         _assert_run_contains(
             self,
-            _step(verify, "Materialize post-seal release sidecar"),
-            (
-                "make release-post-seal-attestation",
-                "RELEASE_POST_SEAL_ATTESTATION_SOURCE_ZIP=build/release/live-source.zip",
-            ),
-        )
-        _assert_run_contains(
-            self,
-            _step(verify, "Materialize verified evidence bundle"),
-            (
-                "make release-audit-pack",
-                "RELEASE_AUDIT_PACK_OUT=build/release/release-evidence-bundle.zip",
-            ),
-        )
-        _assert_run_contains(
-            self,
             _step(verify, "Bind live release artifacts"),
             (
                 "ops.scripts.release.release_live_artifact_attestation build",
-                "--source-zip-path build/release/live-source.zip",
-                "--evidence-bundle-path build/release/release-evidence-bundle.zip",
+                "--source-zip-path build/release/verified/live-source.zip",
+                "--evidence-bundle-path build/release/verified/release-evidence-bundle.zip",
                 "--dist-dir dist",
                 '--expected-source-revision "$GITHUB_SHA"',
             ),
         )
         expected_uploads = {
-            "Upload verified source zip": ("verified-source-zip", ("build/release/live-source.zip",)),
+            "Upload verified source zip": ("verified-source-zip", ("build/release/verified/live-source.zip",)),
             "Upload verified evidence bundle": (
                 "verified-evidence-bundle",
                 (
-                    "build/release/release-evidence-bundle.zip",
-                    "ops/reports/release-closeout-summary.json",
-                    "ops/reports/release-closeout-batch-manifest.json",
-                    "ops/reports/release-evidence-closeout-self-check.json",
-                    "ops/reports/release-closeout-finality-attestation.json",
-                    "ops/operator/operator-release-summary.json",
-                    "build/release/release-post-seal-attestation.json",
+                    "build/release/verified/release-evidence-bundle.zip",
+                    "build/release/verified/closeout.json",
+                    "build/release/verified/batch.json",
+                    "build/release/verified/self_check.json",
                 ),
             ),
             "Upload verified release attestation": (
@@ -389,8 +420,7 @@ class ReleaseWorkflowStaticTests(unittest.TestCase):
                 self.assertIsInstance(with_section, dict)
                 self.assertEqual(with_section.get("name"), artifact_name)
                 self.assertTrue(with_section.get("overwrite"))
-                for path in paths:
-                    self.assertIn(path, _path_entries(step))
+                self.assertEqual(_path_entries(step), paths)
         for step_name, artifact_name, path in (
             ("Download verified source zip", "verified-source-zip", "tmp/live-release/source"),
             ("Download verified distributions", "verified-distributions", "dist"),
@@ -417,10 +447,10 @@ class ReleaseWorkflowStaticTests(unittest.TestCase):
             _step(artifacts, "Verify live release authority"),
             (
                 "ops.scripts.release.release_live_artifact_attestation verify",
-                '--source-zip-path "$SOURCE_ZIP"',
-                '--evidence-bundle-path "$EVIDENCE_BUNDLE"',
-                '--batch-manifest-path "$BATCH_MANIFEST"',
-                '--self-check-path "$SELF_CHECK"',
+                '--source-zip-path tmp/live-release/source/live-source.zip',
+                '--evidence-bundle-path tmp/live-release/evidence/release-evidence-bundle.zip',
+                '--batch-manifest-path tmp/live-release/evidence/batch.json',
+                '--self-check-path tmp/live-release/evidence/self_check.json',
                 "--dist-dir dist",
                 '--expected-source-revision "$GITHUB_SHA"',
             ),

@@ -3418,6 +3418,15 @@
       "replacement": "make release-auto-promotion-goal-run-id-guard"
     },
     {
+      "canonical_module": "ops.scripts.release.release_handoff",
+      "console_scripts": [],
+      "install_state": "not_installed",
+      "lifecycle": "make_only",
+      "rationale": "Generated from makefile_module_invocations, ops_scripts_scan; lifecycle and replacement may be overridden.",
+      "removal_ready": false,
+      "replacement": "make release-handoff"
+    },
+    {
       "canonical_module": "ops.scripts.release.release_lane_summary",
       "console_scripts": [],
       "install_state": "not_installed",

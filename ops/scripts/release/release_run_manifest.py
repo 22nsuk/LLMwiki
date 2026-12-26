@@ -17,6 +17,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         binding_file_digest,
         sha256_file,
     )
+    from ops.scripts.core.artifact_freshness_mtime_runtime import parse_generated_at
     from ops.scripts.core.artifact_io_runtime import (
         SchemaBackedReportWriteRequest,
         load_optional_json_object_with_diagnostics,
@@ -42,6 +43,7 @@ else:
         binding_file_digest,
         sha256_file,
     )
+    from ops.scripts.core.artifact_freshness_mtime_runtime import parse_generated_at
     from ops.scripts.core.artifact_io_runtime import (
         SchemaBackedReportWriteRequest,
         load_optional_json_object_with_diagnostics,
@@ -632,6 +634,25 @@ def _manifest_failures(payload: dict[str, Any]) -> list[str]:
     if not isinstance(failures, list):
         return []
     return [str(item) for item in failures if str(item)]
+
+
+def check_ready_manifest(vault: Path, path: Path, current: dict[str, Any]) -> str:
+    """Compare retained authority with a fresh calculation without changing either."""
+    stored, diagnostics = load_optional_json_object_with_diagnostics(path)
+    if diagnostics["status"] != "ok":
+        return str(diagnostics["status"])
+    schema = load_schema_with_vault_override(vault, current["$schema"])
+    if validate_with_schema(stored, schema) or parse_generated_at(stored["generated_at"]) is None:
+        return "schema_invalid"
+    # Only the two timestamps owned by this calculation can vary between runs.
+    expected = {
+        **current,
+        "generated_at": stored["generated_at"],
+        "currentness": {**current["currentness"], "checked_at": stored["generated_at"]},
+    }
+    if stored != expected:
+        return "drift"
+    return "current" if current["status"] == "pass" else "blocked"
 
 
 def _check_manifest(previous_payload: dict[str, Any], manifest: dict[str, Any]) -> dict[str, Any]:

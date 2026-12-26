@@ -15,6 +15,7 @@ from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
 from ops.scripts.core.source_revision_runtime import SourceRevision
 from ops.scripts.release.release_auto_promotion_ready import (
     build_manifest,
+    main,
     write_manifest,
 )
 from tests.minimal_vault_runtime import REPO_ROOT, seed_minimal_vault
@@ -222,6 +223,28 @@ class ReleaseAutoPromotionReadyTests(unittest.TestCase):
                 status="git_head",
             ),
         )
+
+    def test_check_only_accepts_current_passing_manifest_and_preserves_bytes(self) -> None:
+        self._write_inputs()
+        out = "build/release/retained.json"
+        path = self.vault / out
+        args = ["--vault", str(self.vault), "--out", out, "--check"]
+        with self._patch_current_repo():
+            self.assertEqual(main(args), 1)
+            self.assertFalse(path.exists())
+            manifest = build_manifest(self.vault, context=fixed_context())
+            write_manifest(self.vault, manifest, out)
+            original = path.read_bytes()
+            self.assertEqual(main(args), 0)
+            self.assertEqual(path.read_bytes(), original)
+            for invalid in (b"{", b"[]", b"{}", json.dumps({**manifest, "source_revision": "stale"}).encode()):
+                path.write_bytes(invalid)
+                self.assertEqual(main(args), 1)
+                self.assertEqual(path.read_bytes(), invalid)
+            path.write_bytes(original)
+            (self.vault / "build/release/release-run-manifest.json").unlink()
+            self.assertEqual(main(args), 1)
+            self.assertEqual(path.read_bytes(), original)
 
     def test_manifest_passes_when_all_low_cost_inputs_are_clean(self) -> None:
         self._write_inputs()

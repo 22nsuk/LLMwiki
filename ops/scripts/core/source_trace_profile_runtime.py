@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from ops.scripts.eval.wiki_manifest import (
+    OUTSIDE_SOURCE_ROOTS,
     RELEASE_MANIFEST_PATH_INVALID,
     classify_release_manifest_path,
 )
@@ -138,7 +139,8 @@ def _missing_status_for_path(rel_path: str, *, profile: str) -> str:
         return MISSING_PRIVATE_SURFACE_EXPECTED
     if _has_prefix(rel_path, GENERATED_REBUILDABLE_PREFIXES):
         return MISSING_GENERATED_REBUILDABLE
-    if release_manifest_path.included:
+    # An unknown source root gives no evidence of an intentional omission.
+    if release_manifest_path.included or release_manifest_path.reason == OUTSIDE_SOURCE_ROOTS:
         return MISSING_UNCLASSIFIED
     if _has_prefix(rel_path, UNBOUND_EXPORT_EXCLUDED_PREFIXES):
         return MISSING_EXPORT_EXCLUDED_UNBOUND

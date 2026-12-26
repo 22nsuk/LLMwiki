@@ -59,6 +59,56 @@ def test_closeout_precheck_propagates_failure_and_stops_followups(tmp_path: Path
     assert result.returncode != 0, result.stdout + result.stderr
     assert not marker.exists()
 
+@pytest.mark.skipif(shutil.which("make") is None or shutil.which("sh") is None, reason="Make recipe shell is unavailable")
+def test_release_handoff_checks_layout_then_rechecks_both_decisions_after_writes(tmp_path: Path) -> None:
+    shutil.copy(REPO_ROOT / "Makefile", tmp_path)
+    shutil.copytree(REPO_ROOT / "mk", tmp_path / "mk")
+    for vault in (tmp_path, tmp_path / "other"):
+        policy = Path("ops/policies/execution-lanes.json")
+        (vault / policy).parent.mkdir(parents=True)
+        shutil.copy(REPO_ROOT / policy, vault / policy)
+        (vault / "raw").mkdir()
+        for sentinel in ("wiki/index.md", "system/system-index.md"):
+            (vault / sentinel).parent.mkdir()
+            (vault / sentinel).touch()
+
+    # Substitute only the expensive submakes. The lane and layout checks run as shipped.
+    calls = tmp_path / "calls"
+    (tmp_path / "gate.sh").write_text(
+        'echo "$1" >> calls\n'
+        'if [ "$1" = release-audit-pack ]; then touch refreshed; fi\n'
+        'if [ -f refreshed ] && [ "$1" = "$STALE" ]; then exit 7; fi\n',
+        encoding="utf-8",
+    )
+
+    def run(*options: str, stale: str = "") -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["make", "release-handoff", "MAKE=sh gate.sh", f"PYTHON={shlex.quote(sys.executable)}", *options],
+            cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(REPO_ROOT), "STALE": stale},
+            text=True, capture_output=True, timeout=30, check=False,
+        )
+
+    for option, reason in (
+        ("VAULT=other", "working directory"),
+        ("RELEASE_CLOSEOUT_BATCH_MANIFEST_OUT=alternate.json", "canonical batch"),
+        ("RELEASE_POST_SEAL_ATTESTATION_OUT=alternate.json", "canonical post_seal"),
+        ("RELEASE_CLOSEOUT_SEALED_DISTRIBUTION_ZIP=alternate.zip", "canonical source_zip"),
+    ):
+        result = run(option)
+        assert result.returncode != 0 and reason in result.stderr, result
+        assert not calls.exists()
+
+    checks = ["release-run-ready-check", "release-sealed-run-ready-check"]
+    for index, stale in enumerate(checks):
+        result = run(f"VAULT={tmp_path}", stale=stale)
+        assert result.returncode != 0 and "release_handoff pack" not in result.stdout, result
+        targets = calls.read_text(encoding="utf-8").splitlines()
+        assert targets[:2] == checks
+        assert targets[targets.index("release-audit-pack") + 1:] == checks[:index + 1]
+        calls.unlink()
+        (tmp_path / "refreshed").unlink()
+
+
 _RELEASE_EVIDENCE_COHORT_ASSIGNMENTS = (
     ("RELEASE_EVIDENCE_DASHBOARD_OUT", "ops/reports/release-evidence-dashboard.json"),
     (

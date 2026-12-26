@@ -20,6 +20,11 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     from ops.scripts.core.output_runtime import display_path
     from ops.scripts.core.path_runtime import normalize_repo_path_text
     from ops.scripts.core.schema_constants_runtime import WIKI_MANIFEST_SCHEMA_PATH
+    from ops.scripts.public.public_surface_policy import (
+        PUBLIC_INCLUDE_FILES,
+        PUBLIC_INCLUDE_PREFIXES,
+        is_public_excluded_by_local_state,
+    )
 else:
     from ops.scripts.core.artifact_binding_runtime import sha256_file
     from ops.scripts.core.artifact_io_runtime import (
@@ -30,6 +35,18 @@ else:
     from ops.scripts.core.output_runtime import display_path
     from ops.scripts.core.path_runtime import normalize_repo_path_text
     from ops.scripts.core.schema_constants_runtime import WIKI_MANIFEST_SCHEMA_PATH
+    from ops.scripts.public.public_surface_policy import (
+        PUBLIC_INCLUDE_FILES,
+        PUBLIC_INCLUDE_PREFIXES,
+        is_public_excluded_by_local_state,
+    )
+
+ARCHIVE_SELF_DESCRIPTION_PATH = "release-archive-self-description.json"
+# Retain legacy dependency inputs when replaying older source packages.
+RELEASE_ROOT_FILES = frozenset((
+    *PUBLIC_INCLUDE_FILES, ARCHIVE_SELF_DESCRIPTION_PATH, "requirements.txt", "requirements-dev.txt",
+))
+OUTSIDE_SOURCE_ROOTS = "outside-source-roots"
 
 DEFAULT_EXCLUDED_PREFIXES = (
     "ops/policies/.wiki-maintainer-policy.local.yaml.",
@@ -141,8 +158,13 @@ def _may_contain_excluded_prefix_exception(rel_dir: str) -> bool:
     )
 
 
+def _approved_source_path(rel_path: str) -> bool:
+    return rel_path in RELEASE_ROOT_FILES or rel_path.startswith(PUBLIC_INCLUDE_PREFIXES)
+
+
 def should_include(rel_path: str, excluded_files: set[str], excluded_prefixes: tuple[str, ...]) -> bool:
-    if rel_path in excluded_files:
+    """Keep all potential working-tree inputs visible to evidence invalidation."""
+    if rel_path in excluded_files or is_public_excluded_by_local_state(rel_path):
         return False
     if (
         any(rel_path.startswith(prefix) for prefix in excluded_prefixes)
@@ -159,6 +181,8 @@ def should_include(rel_path: str, excluded_files: set[str], excluded_prefixes: t
 
 def should_descend(rel_dir: str, excluded_prefixes: tuple[str, ...]) -> bool:
     rel_dir_prefix = f"{rel_dir}/"
+    if is_public_excluded_by_local_state(rel_dir):
+        return False
     if (
         any(rel_dir_prefix.startswith(prefix) for prefix in excluded_prefixes)
         and not _may_contain_excluded_prefix_exception(rel_dir)
@@ -207,17 +231,11 @@ def classify_release_manifest_path(rel_path: str | None) -> ReleaseManifestPathC
             status=RELEASE_MANIFEST_PATH_INVALID,
             reason="absolute",
         )
-    if should_include(normalized, DEFAULT_EXCLUDED_FILES, DEFAULT_EXCLUDED_PREFIXES):
-        return ReleaseManifestPathClassification(
-            normalized_path=normalized,
-            status=RELEASE_MANIFEST_PATH_INCLUDED,
-            reason="manifest-included",
-        )
-    return ReleaseManifestPathClassification(
-        normalized_path=normalized,
-        status=RELEASE_MANIFEST_PATH_EXCLUDED,
-        reason="manifest-excluded",
-    )
+    if not should_include(normalized, DEFAULT_EXCLUDED_FILES, DEFAULT_EXCLUDED_PREFIXES):
+        return ReleaseManifestPathClassification(normalized, RELEASE_MANIFEST_PATH_EXCLUDED, "manifest-excluded")
+    if _approved_source_path(normalized):
+        return ReleaseManifestPathClassification(normalized, RELEASE_MANIFEST_PATH_INCLUDED, "manifest-included")
+    return ReleaseManifestPathClassification(normalized, RELEASE_MANIFEST_PATH_EXCLUDED, OUTSIDE_SOURCE_ROOTS)
 
 
 def release_manifest_excludes_path(rel_path: str | None) -> bool:
@@ -255,6 +273,11 @@ def _iter_candidate_files(
         for dirname in dirnames:
             dir_path = root_path / dirname
             rel_dir = dir_path.relative_to(vault).as_posix()
+            prefix = f"{rel_dir}/"
+            if not prefix.startswith(PUBLIC_INCLUDE_PREFIXES) and not any(
+                allowed.startswith(prefix) for allowed in PUBLIC_INCLUDE_PREFIXES
+            ):
+                continue
             if not should_descend(rel_dir, excluded_prefixes):
                 continue
             try:
@@ -268,7 +291,7 @@ def _iter_candidate_files(
         for filename in sorted(filenames):
             path = root_path / filename
             rel_path = path.relative_to(vault).as_posix()
-            if should_include(rel_path, excluded_files, excluded_prefixes):
+            if _approved_source_path(rel_path) and should_include(rel_path, excluded_files, excluded_prefixes):
                 yield path, rel_path
 
 

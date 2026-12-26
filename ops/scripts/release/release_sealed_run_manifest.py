@@ -26,6 +26,7 @@ from ops.scripts.release.release_run_manifest import (
     _file_identity,
     _resolve,
     _status_label,
+    check_ready_manifest,
     git_commit,
 )
 
@@ -238,10 +239,15 @@ def main(argv: list[str] | None = None) -> int:
         post_seal_attestation=args.post_seal_attestation,
         sealed_rehearsal_check=args.sealed_rehearsal_check,
     )
+    if args.check:
+        path = _resolve(vault, args.out)
+        result = check_ready_manifest(vault, path, manifest)
+        print(display_path(vault, path))
+        print(f"manifest_check={result}")
+        print(f"release_sealed_run_status={'pass' if result == 'current' else 'fail'}")
+        return 0 if result == "current" else 1
     path = write_manifest(vault, manifest, args.out)
     print(display_path(vault, path))
-    if args.check:
-        print(f"release_sealed_run_status={manifest['status']}")
     return 0 if manifest["status"] == "pass" else 1
 
 
