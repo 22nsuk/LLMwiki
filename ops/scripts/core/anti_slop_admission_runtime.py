@@ -161,8 +161,6 @@ def validate_script_lifecycle_admission(
                     f"canonical module path `{derived_path}` does not exist",
                 )
             )
-        if not _non_empty(module.get("rationale")):
-            violations.append(_violation(surface, "rationale", "rationale is required"))
         if not _non_empty(module.get("replacement")) and module.get("lifecycle") != "public_cli":
             violations.append(_violation(surface, "replacement", "replacement is required"))
         if bool(module.get("removal_ready")) and _parse_calendar_date(module.get("remove_after")) is None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +34,9 @@ SOURCE_COMMAND = (
     "--vault . --reports-dir ops/reports "
     "--out ops/reports/raw-registry-cross-environment-evidence-bundle.json"
 )
-DEFAULT_EXPECTED_PROFILES = ("linux-c-utf8", "windows-utf8", "macos-utf8")
+# macOS is not here because GitHub often has no runner for it. A macOS report that
+# is there is bundled and judged like the others.
+DEFAULT_EXPECTED_PROFILES = ("linux-c-utf8", "windows-utf8")
 REPORT_PREFIX = "raw-registry-cross-environment-matrix-"
 REPORT_SUFFIX = ".json"
 
@@ -55,6 +58,17 @@ def _safe_input_path(vault: Path, path: Path) -> str:
     return report_path(vault, resolved_path)
 
 
+def _report_name(profile: str) -> str:
+    return f"{REPORT_PREFIX}{profile}{REPORT_SUFFIX}"
+
+
+def _source_command(expected_profiles: tuple[str, ...]) -> str:
+    if expected_profiles == DEFAULT_EXPECTED_PROFILES:
+        return SOURCE_COMMAND
+    options = [f"--expected-profile {shlex.quote(profile)}" for profile in expected_profiles]
+    return " ".join([SOURCE_COMMAND, *options])
+
+
 def _profile_from_report_path(path: Path) -> str:
     name = path.name
     if name.startswith(REPORT_PREFIX) and name.endswith(REPORT_SUFFIX):
@@ -73,7 +87,7 @@ def _report_paths_from_directory(
 ) -> list[tuple[Path, str]]:
     directory = _resolve_input_path(vault, reports_dir)
     by_profile: dict[str, Path] = {
-        profile: directory / f"{REPORT_PREFIX}{profile}{REPORT_SUFFIX}"
+        profile: directory / _report_name(profile)
         for profile in expected_profiles
     }
     for path in sorted(directory.glob(f"{REPORT_PREFIX}*{REPORT_SUFFIX}")):
@@ -128,7 +142,7 @@ def _single_matrix_fallback_diagnostic(vault: Path, reports_dir: str | Path) -> 
         _safe_input_path(vault, single_matrix_path),
         (
             "legacy single cross-environment matrix exists; collect per-profile "
-            "raw-registry-cross-environment-matrix-{linux-c-utf8,windows-utf8,macos-utf8}.json "
+            "raw-registry-cross-environment-matrix-{linux-c-utf8,windows-utf8}.json "
             "reports for portability evidence bundle completeness"
         ),
         severity="info",
@@ -247,6 +261,15 @@ def _load_evidence_item(
                     "report is not a raw_registry_cross_environment_matrix artifact",
                 )
             )
+        # Otherwise another profile's report could stand in for an expected one.
+        if path.name == _report_name(expected_profile) and profile != expected_profile:
+            item_diagnostics.append(
+                _diagnostic(
+                    "profile_mismatch",
+                    safe_path,
+                    f"file is named for profile {expected_profile} but reports profile {profile}",
+                )
+            )
 
     semantic_status = _semantic_compare_status(payload, profile) if load_status == "ok" else "unknown"
     report_status = str(payload.get("status") or ("missing" if not exists else "invalid" if load_status != "ok" else "unknown"))
@@ -281,9 +304,13 @@ def _bundle_status(evidence: list[dict[str, Any]], diagnostics: list[dict[str, s
     return "pass"
 
 
-def _summary(evidence: list[dict[str, Any]], diagnostics: list[dict[str, str]]) -> dict[str, int]:
+def _summary(
+    expected_profiles: tuple[str, ...],
+    evidence: list[dict[str, Any]],
+    diagnostics: list[dict[str, str]],
+) -> dict[str, int]:
     return {
-        "expected_profile_count": len(evidence),
+        "expected_profile_count": len(expected_profiles),
         "report_count": sum(1 for item in evidence if item["exists"]),
         "valid_report_count": sum(1 for item in evidence if item["load_status"] == "ok"),
         "missing_report_count": sum(1 for item in evidence if item["load_status"] == "missing"),
@@ -359,7 +386,7 @@ def build_evidence_bundle(
             generated_at=generated_at,
             artifact_kind="raw_registry_cross_environment_evidence_bundle",
             producer=PRODUCER,
-            source_command=SOURCE_COMMAND,
+            source_command=_source_command(expected_profiles),
             resolved_policy_path=resolved_policy_path,
             schema_path=RAW_REGISTRY_CROSS_ENVIRONMENT_EVIDENCE_BUNDLE_SCHEMA_PATH,
             source_paths=[
@@ -380,7 +407,7 @@ def build_evidence_bundle(
         "status": status,
         "reports_dir": report_path(vault, _resolve_input_path(vault, reports_dir)),
         "expected_profiles": list(expected_profiles),
-        "summary": _summary(evidence, diagnostics),
+        "summary": _summary(expected_profiles, evidence, diagnostics),
         "evidence": evidence,
         "diagnostics": diagnostics,
         "failure_causes": _failure_causes(diagnostics),

@@ -362,7 +362,10 @@ after its matrix `exclude` entries. The fast tier keeps Python 3.12, 3.13, and
 3.14 coverage; heavier CI tiers are required on Python 3.12 unless the workflow
 and governance matrix are deliberately expanded together. Singleton checks
 include Windows release smoke, raw-registry cross-environment evidence,
-supply-chain, CodeQL, and dependency review.
+supply-chain, CodeQL, and dependency review. The macOS profile of the
+raw-registry matrix runs but is not required, because GitHub often has no runner
+for it. The evidence bundle passes without its report and fails when the report
+itself says so.
 The release workflow also runs blocking `make public-check-all` before it
 materializes the source ZIP, so the packaged public mirror receives one
 selectorless exported-tree checkpoint in addition to the regular CI matrix.

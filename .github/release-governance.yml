@@ -65,7 +65,6 @@ required_status_checks:
     - "windows-release-smoke / py3.12"
     - "raw-registry-cross-env / linux-c-utf8"
     - "raw-registry-cross-env / windows-utf8"
-    - "raw-registry-cross-env / macos-utf8"
     - "raw-registry-cross-env evidence bundle / py3.12"
     - "supply-chain / py3.12"
     - "codeql / python"

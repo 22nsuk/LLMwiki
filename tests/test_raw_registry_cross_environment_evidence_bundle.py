@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import shlex
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +19,7 @@ from ops.scripts.registry.raw_registry_cross_environment_evidence_bundle import 
     DEFAULT_EXPECTED_PROFILES,
     build_evidence_bundle,
     main as evidence_bundle_main,
+    parse_args,
     write_report as write_evidence_bundle,
 )
 from ops.scripts.registry.raw_registry_cross_environment_matrix import (
@@ -35,6 +37,7 @@ pytestmark = [pytest.mark.report_contract, pytest.mark.report_contract_core]
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+ALL_PROFILES = (*DEFAULT_EXPECTED_PROFILES, "macos-utf8")
 
 
 def fixed_context(hour: int = 0) -> RuntimeContext:
@@ -102,7 +105,7 @@ class RawRegistryCrossEnvironmentEvidenceBundleTest(unittest.TestCase):
             vault.mkdir()
             launcher.mkdir()
             _prepare_vault(vault)
-            for profile in DEFAULT_EXPECTED_PROFILES:
+            for profile in ALL_PROFILES:
                 _write_profile_matrix(vault, profile)
 
             completed = invoke_cli_main(
@@ -133,7 +136,7 @@ class RawRegistryCrossEnvironmentEvidenceBundleTest(unittest.TestCase):
             vault = Path(temp_dir) / "vault"
             vault.mkdir()
             _prepare_vault(vault)
-            for profile in DEFAULT_EXPECTED_PROFILES:
+            for profile in ALL_PROFILES:
                 _write_profile_matrix(vault, profile)
 
             report = build_evidence_bundle(vault, context=fixed_context())
@@ -145,7 +148,7 @@ class RawRegistryCrossEnvironmentEvidenceBundleTest(unittest.TestCase):
             self.assertEqual(report["status"], "pass")
             self.assertEqual(report["summary"]["valid_report_count"], 3)
             self.assertEqual(report["diagnostics"], [])
-            self.assertEqual(set(evidence_by_profile), set(DEFAULT_EXPECTED_PROFILES))
+            self.assertEqual(set(evidence_by_profile), set(ALL_PROFILES))
             self.assertEqual(evidence_by_profile["linux-c-utf8"]["runner_os"], "ubuntu-latest")
             self.assertEqual(evidence_by_profile["windows-utf8"]["runner_os"], "windows-latest")
             self.assertEqual(evidence_by_profile["macos-utf8"]["runner_os"], "macos-latest")
@@ -158,6 +161,63 @@ class RawRegistryCrossEnvironmentEvidenceBundleTest(unittest.TestCase):
             destination = write_evidence_bundle(vault, report, None)
             self.assertEqual(json.loads(destination.read_text(encoding="utf-8")), report)
 
+    def test_macos_report_may_be_missing_but_is_judged_when_present(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir) / "vault"
+            vault.mkdir()
+            _prepare_vault(vault)
+            for profile in DEFAULT_EXPECTED_PROFILES:
+                _write_profile_matrix(vault, profile)
+
+            without_macos = build_evidence_bundle(vault, context=fixed_context())
+            macos_path = _write_profile_matrix(vault, "macos-utf8")
+            payload = json.loads(macos_path.read_text(encoding="utf-8"))
+            macos_path.write_text(json.dumps({**payload, "status": "fail"}), encoding="utf-8")
+            with_failed_macos = build_evidence_bundle(vault, context=fixed_context())
+
+            self.assertEqual(without_macos["status"], "pass")
+            self.assertEqual(with_failed_macos["status"], "fail")
+            self.assertEqual(
+                [item["code"] for item in with_failed_macos["failure_causes"]],
+                ["report_status_fail"],
+            )
+            for report in (without_macos, with_failed_macos):
+                self.assertEqual(report["summary"]["expected_profile_count"], 2)
+
+    def test_report_of_another_profile_does_not_stand_in_for_an_expected_one(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir) / "vault"
+            vault.mkdir()
+            _prepare_vault(vault)
+            for profile in ALL_PROFILES:
+                _write_profile_matrix(vault, profile)
+            reports = vault / "ops" / "reports"
+            (reports / "raw-registry-cross-environment-matrix-macos-utf8.json").replace(
+                reports / "raw-registry-cross-environment-matrix-linux-c-utf8.json"
+            )
+
+            report = build_evidence_bundle(vault, context=fixed_context())
+
+            self.assertEqual(report["status"], "fail")
+            self.assertEqual(
+                [item["code"] for item in report["failure_causes"]], ["profile_mismatch"]
+            )
+
+    def test_source_command_keeps_the_profiles_that_were_asked_for(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir) / "vault"
+            vault.mkdir()
+            _prepare_vault(vault)
+
+            default = build_evidence_bundle(vault, context=fixed_context())
+            all_profiles = build_evidence_bundle(
+                vault, expected_profiles=ALL_PROFILES, context=fixed_context()
+            )
+
+            self.assertNotIn("--expected-profile", default["source_command"])
+            options = parse_args(shlex.split(all_profiles["source_command"])[3:])
+            self.assertEqual(options.expected_profile, list(ALL_PROFILES))
+
     def test_public_mirror_skipped_semantic_compare_warns_without_failed_bundle(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir) / "vault"
@@ -166,7 +226,7 @@ class RawRegistryCrossEnvironmentEvidenceBundleTest(unittest.TestCase):
             launcher.mkdir()
             _prepare_vault(vault)
             _remove_raw_inputs(vault)
-            for profile in DEFAULT_EXPECTED_PROFILES:
+            for profile in ALL_PROFILES:
                 _write_profile_matrix(vault, profile)
 
             report = build_evidence_bundle(vault, context=fixed_context())
@@ -213,7 +273,7 @@ class RawRegistryCrossEnvironmentEvidenceBundleTest(unittest.TestCase):
             vault.mkdir()
             _prepare_vault(vault)
             _remove_raw_inputs(vault)
-            for profile in DEFAULT_EXPECTED_PROFILES:
+            for profile in ALL_PROFILES:
                 _write_profile_matrix(vault, profile)
             linux_path = (
                 vault
@@ -246,7 +306,7 @@ class RawRegistryCrossEnvironmentEvidenceBundleTest(unittest.TestCase):
             vault = Path(temp_dir) / "vault"
             vault.mkdir()
             _prepare_vault(vault)
-            _write_profile_matrix(vault, "linux-c-utf8")
+            _write_profile_matrix(vault, "macos-utf8")
             invalid_path = vault / "ops" / "reports" / "raw-registry-cross-environment-matrix-windows-utf8.json"
             invalid_path.write_text("{not json", encoding="utf-8")
 
@@ -259,9 +319,9 @@ class RawRegistryCrossEnvironmentEvidenceBundleTest(unittest.TestCase):
             self.assertEqual(report["status"], "fail")
             self.assertEqual(report["summary"]["missing_report_count"], 1)
             self.assertEqual(report["summary"]["invalid_report_count"], 1)
-            self.assertEqual(evidence_by_profile["linux-c-utf8"]["load_status"], "ok")
+            self.assertEqual(evidence_by_profile["linux-c-utf8"]["load_status"], "missing")
             self.assertEqual(evidence_by_profile["windows-utf8"]["load_status"], "decode_error")
-            self.assertEqual(evidence_by_profile["macos-utf8"]["load_status"], "missing")
+            self.assertEqual(evidence_by_profile["macos-utf8"]["load_status"], "ok")
             self.assertIn("report_decode_error", diagnostic_codes)
             self.assertIn("missing_report", diagnostic_codes)
             self.assertEqual(
@@ -274,7 +334,7 @@ class RawRegistryCrossEnvironmentEvidenceBundleTest(unittest.TestCase):
             vault = Path(temp_dir) / "vault"
             vault.mkdir()
             _prepare_vault(vault)
-            for profile in DEFAULT_EXPECTED_PROFILES:
+            for profile in ALL_PROFILES:
                 _write_profile_matrix(vault, profile)
             linux_path = (
                 vault
@@ -331,7 +391,7 @@ class RawRegistryCrossEnvironmentEvidenceBundleTest(unittest.TestCase):
 
             self.assertEqual(validate_with_schema(report, schema), [])
             self.assertEqual(report["status"], "fail")
-            self.assertEqual(report["summary"]["missing_report_count"], 3)
+            self.assertEqual(report["summary"]["missing_report_count"], 2)
             self.assertEqual(len(fallback_diagnostics), 1)
             self.assertEqual(fallback_diagnostics[0]["severity"], "info")
             self.assertEqual(
