@@ -329,6 +329,28 @@ class SourceSubstanceCohortRemediateTest(unittest.TestCase):
         self.assertIn("insufficient_key_point_sentences", entry["reason_codes"])
         self.assertIsNone(entry["page_sha256_after"])
 
+    def test_raw_file_with_an_unreadable_header_is_operator_review(self) -> None:
+        page = self._write_page()
+        self._write_raw(raw_markdown().replace("title: Raw fixture", "title: Raw: fixture"))
+        before = page.read_bytes()
+
+        report = remediation.apply_remediation(
+            self.vault, context=FIXED_CONTEXT, enforce_registry=False
+        )
+
+        self.assertEqual(page.read_bytes(), before)
+        self.assertEqual(report["entries"][0]["status"], "operator_review")
+        self.assertEqual(report["entries"][0]["reason_codes"], ["raw_frontmatter_unreadable"])
+
+    def test_section_repair_leaves_a_comment_in_the_header_alone(self) -> None:
+        header = "---\n## Summary\ntitle: Page\n---\n\n"
+
+        self.assertEqual(
+            remediation._replace_section(header + "## Summary\nold\n\n## Key points\n- kept\n", "Summary", "new"),
+            header + "## Summary\n\nnew\n\n## Key points\n- kept\n",
+        )
+        self.assertEqual(remediation._replace_section(header + "text\n", "Summary", "new"), header + "text\n")
+
     def test_missing_raw_path_is_operator_review(self) -> None:
         page = self._write_page(raw_path="raw/does-not-exist.md")
         before = page.read_bytes()

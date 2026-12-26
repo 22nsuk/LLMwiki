@@ -19,6 +19,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     from ops.scripts.core.output_runtime import display_path
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
+    from ops.scripts.core.yaml_runtime import page_body
     from ops.scripts.eval.wiki_snapshot_runtime import build_wiki_runtime_snapshot
     from ops.scripts.eval.wiki_stage2_runtime import (
         inbound_page_linkers,
@@ -36,6 +37,7 @@ else:
     from ops.scripts.core.output_runtime import display_path
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
+    from ops.scripts.core.yaml_runtime import page_body
     from ops.scripts.eval.wiki_snapshot_runtime import build_wiki_runtime_snapshot
     from ops.scripts.eval.wiki_stage2_runtime import (
         inbound_page_linkers,
@@ -118,15 +120,16 @@ def _insert_missing_sections(text: str, sections: list[dict[str, str]]) -> str:
     block = "\n\n".join(
         f"## {section['heading']}\n{section['body'].strip()}" for section in sections
     )
+    page = page_body(text)
     anchor = re.search(
         r"^##\s+(Related pages|Open questions|Source trace)\s*$",
-        text,
+        page,
         flags=re.MULTILINE,
     )
     if not anchor:
         return text.rstrip() + "\n\n" + block + "\n"
-    prefix = text[: anchor.start()].rstrip()
-    suffix = text[anchor.start() :].lstrip()
+    prefix = (text.removesuffix(page) + page[: anchor.start()]).rstrip()
+    suffix = page[anchor.start() :].lstrip()
     return prefix + "\n\n" + block + "\n\n" + suffix
 
 

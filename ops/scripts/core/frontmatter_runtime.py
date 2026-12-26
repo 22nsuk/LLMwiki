@@ -10,12 +10,47 @@ from ops.scripts.registry.raw_registry_runtime import (
 
 from .policy_runtime import report_path
 from .source_page_naming_runtime import source_slug_validation_detail
-from .yaml_runtime import read_frontmatter_block
+from .yaml_runtime import (
+    opens_like_frontmatter,
+    page_lines,
+    read_frontmatter_block,
+    text_below,
+)
 
 
 def parse_frontmatter(text: str) -> dict | None:
-    block = read_frontmatter_block(text.splitlines())
+    block = read_frontmatter_block(page_lines(text))
     return None if block is None else block[0]
+
+
+class UnreadableFrontmatterError(ValueError):
+    """A page opens like frontmatter, but no block can be read from it."""
+
+
+def read_page_frontmatter(text: str) -> tuple[dict[str, Any], str]:
+    """Return a page's metadata and the text under it; ``({}, text)`` without any.
+
+    For callers that act on what the page says about itself. They must not take
+    a damaged or hidden header for a page without one: its values would go
+    unchecked and its lines would count as body text. So the header is either
+    read or refused with UnreadableFrontmatterError.
+    """
+    try:
+        block = read_frontmatter_block(page_lines(text))
+    except ValueError as exc:
+        raise UnreadableFrontmatterError(str(exc)) from exc
+    if block is not None:
+        return block[0], text_below(text, block[1])
+    if opens_like_frontmatter(text):
+        raise UnreadableFrontmatterError(
+            "blank lines, spaces or unseen characters stand at the opening frontmatter delimiter"
+        )
+    return {}, text
+
+
+def frontmatter_text(frontmatter: dict[str, Any], field: str) -> str:
+    value = frontmatter.get(field)
+    return str(value).strip() if value is not None else ""
 
 
 def _type_matches(value: Any, expected_type: str) -> bool:
@@ -80,9 +115,10 @@ def validate_frontmatter(
     allowed_value_mismatches = {}
     for trigger_field, trigger_map in conditional_rules.items():
         trigger_value = frontmatter.get(trigger_field)
-        if trigger_value not in trigger_map:
+        # A list or a mapping is no key to look up. Its type is reported below.
+        rule = next((rule for value, rule in trigger_map.items() if value == trigger_value), None)
+        if rule is None:
             continue
-        rule = trigger_map[trigger_value]
         required_fields.extend(rule.get("required", []))
         for field, expected_value in rule.get("expected", {}).items():
             page_contract["expected"][field] = expected_value

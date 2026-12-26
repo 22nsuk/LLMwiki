@@ -24,7 +24,10 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         write_schema_backed_report,
     )
     from ops.scripts.core.filesystem_runtime import AtomicTextUpdate, atomic_multi_write
-    from ops.scripts.core.frontmatter_runtime import parse_frontmatter
+    from ops.scripts.core.frontmatter_runtime import (
+        UnreadableFrontmatterError,
+        parse_frontmatter,
+    )
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.core.schema_runtime import (
@@ -32,6 +35,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         validate_or_raise,
     )
     from ops.scripts.core.source_trace_runtime import extract_source_trace_refs
+    from ops.scripts.core.yaml_runtime import page_body
     from ops.scripts.eval.source_page_substance_runtime import (
         evaluate_source_page_substance,
     )
@@ -57,7 +61,10 @@ else:
         write_schema_backed_report,
     )
     from ops.scripts.core.filesystem_runtime import AtomicTextUpdate, atomic_multi_write
-    from ops.scripts.core.frontmatter_runtime import parse_frontmatter
+    from ops.scripts.core.frontmatter_runtime import (
+        UnreadableFrontmatterError,
+        parse_frontmatter,
+    )
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.core.schema_runtime import (
@@ -65,6 +72,7 @@ else:
         validate_or_raise,
     )
     from ops.scripts.core.source_trace_runtime import extract_source_trace_refs
+    from ops.scripts.core.yaml_runtime import page_body
     from ops.scripts.eval.source_page_substance_runtime import (
         evaluate_source_page_substance,
     )
@@ -175,16 +183,17 @@ def _discover_source_pages(vault: Path) -> list[Path]:
 
 
 def _replace_section(text: str, heading: str, body: str) -> str:
-    heading_match = re.search(rf"^##\s+{re.escape(heading)}\s*$", text, re.MULTILINE)
+    page = page_body(text)
+    heading_match = re.search(rf"^##\s+{re.escape(heading)}\s*$", page, re.MULTILINE)
     if heading_match is None:
         return text
-    next_heading = re.search(r"^#{1,2}\s+", text[heading_match.end() :], re.MULTILINE)
+    next_heading = re.search(r"^#{1,2}\s+", page[heading_match.end() :], re.MULTILINE)
     end = (
         heading_match.end() + next_heading.start()
         if next_heading is not None
-        else len(text)
+        else len(page)
     )
-    return text[: heading_match.end()] + f"\n\n{body}\n\n" + text[end:]
+    return text.removesuffix(page) + page[: heading_match.end()] + f"\n\n{body}\n\n" + page[end:]
 
 
 def _extract_raw_text(
@@ -381,9 +390,13 @@ def _build_page_candidate(
         entry["reason_codes"] = ["raw_changed_during_extraction"]
         return entry, None
 
-    normalized_raw = _normalize_raw_text(
-        raw_text, markdown=raw_path.suffix.casefold() in {".md", ".markdown"}
-    )
+    try:
+        normalized_raw = _normalize_raw_text(
+            raw_text, markdown=raw_path.suffix.casefold() in {".md", ".markdown"}
+        )
+    except UnreadableFrontmatterError:
+        entry["reason_codes"] = ["raw_frontmatter_unreadable"]
+        return entry, None
     repair = _build_source_substance_section_repair(
         page_text=page_text,
         normalized_raw=normalized_raw,

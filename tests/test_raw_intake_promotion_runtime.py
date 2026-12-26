@@ -607,6 +607,39 @@ takeaway
                 list(CONCEPT_ANALYSIS_SCAFFOLD_HEADINGS),
             )
 
+    def test_scaffold_takes_refresh_metadata_from_the_header_alone(self) -> None:
+        body = "\n# synthesis--old\n\ntitle: Quoted Title\ncreated: 1999-01-01\n"
+        cases = {
+            "comment after the value": ("---\ntitle: Old # working title\ncreated: 2026-04-10\n---\n", "Old", "2026-04-10"),
+            "fields only in the body": ("---\npage_type: synthesis\n---\n", "Old", ""),
+        }
+        for name, (header, title, created) in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temp_dir:
+                vault = Path(temp_dir)
+                (vault / "wiki").mkdir()
+                (vault / "wiki" / "synthesis--old.md").write_text(header + body, encoding="utf-8")
+                write_sample_absorption_matrix(vault / "matrix.json")
+
+                refresh = scaffold_profile_bundle(vault / "matrix.json", vault=vault)["refreshes"][0]
+
+                self.assertEqual(refresh["synthesis"]["title"], title)
+                self.assertEqual(refresh["synthesis"]["created"], created)
+
+    def test_scaffold_refuses_a_refresh_target_whose_header_cannot_be_read(self) -> None:
+        header = "---\ntitle: Old\ncreated: 2026-04-10\n---\n"
+        for name, damaged in {
+            "invalid YAML": header.replace("title: Old", "title: Old: new"),
+            "byte order mark": "\ufeff" + header,
+        }.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temp_dir:
+                vault = Path(temp_dir)
+                (vault / "wiki").mkdir()
+                (vault / "wiki" / "synthesis--old.md").write_text(damaged, encoding="utf-8")
+                write_sample_absorption_matrix(vault / "matrix.json")
+
+                with self.assertRaisesRegex(ValueError, r"wiki/synthesis--old\.md"):
+                    scaffold_profile_bundle(vault / "matrix.json", vault=vault)
+
     def test_validate_manifest_rejects_concept_without_required_scaffold_headings(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             manifest_path = Path(temp_dir) / "manifest.json"

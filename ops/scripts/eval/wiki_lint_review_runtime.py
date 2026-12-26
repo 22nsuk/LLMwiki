@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ops.scripts.core.policy_runtime import report_path
+from ops.scripts.core.yaml_runtime import page_body
 
 from .wiki_page_runtime import load_text, section_body
 from .wiki_stage2_runtime import (
@@ -100,7 +101,7 @@ def review_candidates_for(
             }
         )
 
-    heading_count = sum(1 for line in text.splitlines() if line.startswith("## "))
+    heading_count = sum(1 for line in page_body(text).splitlines() if line.startswith("## "))
     if heading_count > refactor_triggers["max_heading_count_before_review"]:
         candidates.append(
             {
@@ -408,7 +409,7 @@ def concept_taxonomy_advisory_candidates(
     if not advisory.get("enabled", False):
         return []
 
-    applies_to = set(advisory.get("applies_to_page_types", ["concept"]))
+    applies_to = list(advisory.get("applies_to_page_types", ["concept"]))
     recommended_fields = list(advisory.get("recommended_fields", []))
     allowed_roles = list(advisory.get("allowed_concept_roles", []))
     pages_with_missing_fields: list[dict] = []
@@ -484,7 +485,7 @@ def content_quality_advisory_candidates(
     if not advisory.get("enabled", False):
         return []
 
-    applies_to = set(advisory.get("applies_to_page_types", ["concept", "synthesis"]))
+    applies_to = list(advisory.get("applies_to_page_types", ["concept", "synthesis"]))
     recommended_headings = list(advisory.get("recommended_headings", []))
     pages_with_missing_headings: list[dict] = []
     pages_with_body_issues: list[dict] = []
@@ -566,7 +567,7 @@ def _source_route_page_in_scope(
     frontmatter: dict,
     advisory: dict,
 ) -> bool:
-    applies_to = set(advisory.get("applies_to_page_types", ["source"]))
+    applies_to = list(advisory.get("applies_to_page_types", ["source"]))
     if frontmatter.get("page_type") not in applies_to:
         return False
 
@@ -1028,7 +1029,7 @@ def active_source_missing_concept_candidates(
         if not synthesis_links:
             continue
         source_frontmatter = frontmatters.get(stem) or {}
-        source_created = source_frontmatter.get("created")
+        source_created = str(source_frontmatter.get("created") or "")
         if not source_created:
             continue
 
@@ -1036,7 +1037,7 @@ def active_source_missing_concept_candidates(
         linked_older_synthesis = False
         for synthesis_stem in synthesis_links:
             synthesis_frontmatter = frontmatters.get(synthesis_stem) or {}
-            synthesis_created = synthesis_frontmatter.get("created")
+            synthesis_created = str(synthesis_frontmatter.get("created") or "")
             if not synthesis_created or source_created <= synthesis_created:
                 continue
             linked_older_synthesis = True

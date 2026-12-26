@@ -4,9 +4,9 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from ops.scripts.core.frontmatter_runtime import read_page_frontmatter
 from ops.scripts.eval.wiki_page_runtime import section_body
 
-FRONTMATTER_RE = re.compile(r"\A---\s*\n.*?\n---\s*(?:\n|\Z)", re.DOTALL)
 FENCED_BLOCK_RE = re.compile(
     r"^\s*(```|~~~).*?^\s*\1\s*$", re.MULTILINE | re.DOTALL
 )
@@ -86,9 +86,10 @@ COPYRIGHT_MARKERS = (
 
 
 def normalize_raw_text(text: str, *, markdown: bool) -> str:
+    """Reduce raw text to its prose; UnreadableFrontmatterError when the header of a Markdown file cannot be told from it."""
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     if markdown:
-        normalized = FRONTMATTER_RE.sub("", normalized, count=1)
+        _, normalized = read_page_frontmatter(normalized)
         normalized = FENCED_BLOCK_RE.sub("", normalized)
     normalized = IMAGE_RE.sub("", normalized)
     normalized = LINK_RE.sub(r"\1", normalized)

@@ -9,8 +9,6 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
     from ops.scripts.core.artifact_freshness_runtime import (
@@ -19,6 +17,11 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     from ops.scripts.core.artifact_io_runtime import (
         SchemaBackedReportWriteRequest,
         write_schema_backed_report,
+    )
+    from ops.scripts.core.frontmatter_runtime import (
+        UnreadableFrontmatterError,
+        frontmatter_text,
+        read_page_frontmatter,
     )
     from ops.scripts.core.output_runtime import display_path
     from ops.scripts.core.policy_runtime import load_policy, report_path
@@ -43,6 +46,11 @@ else:
     from ops.scripts.core.artifact_io_runtime import (
         SchemaBackedReportWriteRequest,
         write_schema_backed_report,
+    )
+    from ops.scripts.core.frontmatter_runtime import (
+        UnreadableFrontmatterError,
+        frontmatter_text,
+        read_page_frontmatter,
     )
     from ops.scripts.core.output_runtime import display_path
     from ops.scripts.core.policy_runtime import load_policy, report_path
@@ -90,7 +98,6 @@ ROUTE_AUDIT_SOURCE_FIELDS = (
     "current_domain",
 )
 SOURCE_URL_RE = re.compile(r"https?://[^\s`)<>\]}]+")
-FRONTMATTER_RE = re.compile(r"\A---\s*\n(?P<body>.*?)\n---\s*\n", re.DOTALL)
 SOURCE_PAGE_IDENTITY_CHECKS = {
     "matrix_title_matches_source_page_title",
     "matrix_raw_path_matches_source_page_raw_path",
@@ -120,25 +127,12 @@ def _route_basis(entry: dict[str, Any]) -> dict[str, str]:
     }
 
 
-def _frontmatter_value(text: str, field: str) -> str:
-    block_match = FRONTMATTER_RE.match(text)
-    if block_match:
-        try:
-            frontmatter = yaml.safe_load(block_match.group("body")) or {}
-        except yaml.YAMLError:
-            frontmatter = {}
-        if isinstance(frontmatter, dict) and field in frontmatter:
-            value = frontmatter.get(field)
-            return str(value).strip() if value is not None else ""
-
-    pattern = rf'^{re.escape(field)}:\s*(?:"([^"]*)"|\'([^\']*)\'|([^\n#]+))\s*$'
-    match = re.search(pattern, text, flags=re.MULTILINE)
-    if not match:
-        return ""
-    for group in match.groups():
-        if group is not None:
-            return group.strip().strip('"').strip("'")
-    return ""
+def _page_frontmatter(text: str) -> tuple[dict[str, Any], str]:
+    """Return the page's metadata and, when its header cannot be read, the reason."""
+    try:
+        return read_page_frontmatter(text)[0], ""
+    except UnreadableFrontmatterError as exc:
+        return {}, str(exc)
 
 
 def _source_page_title(text: str) -> str:
@@ -147,7 +141,10 @@ def _source_page_title(text: str) -> str:
 
 
 def _source_page_raw_path(text: str) -> str:
-    raw_path = _frontmatter_value(text, "raw_path")
+    frontmatter, problem = _page_frontmatter(text)
+    if problem:
+        return ""
+    raw_path = frontmatter_text(frontmatter, "raw_path")
     if raw_path:
         return raw_path
     source = section_body(text, "Source") or ""
@@ -200,8 +197,10 @@ def _identity_audit(inputs: dict[str, IntakeFile], entry: dict[str, Any]) -> dic
     raw = inputs[matrix_raw_path]
     raw_text = raw.text
     source_text = inputs[_string_value(entry, "source_page")].text
-    raw_title = _frontmatter_value(raw_text, "title")
-    raw_source_url = _frontmatter_value(raw_text, "source")
+    raw_frontmatter, raw_problem = _page_frontmatter(raw_text)
+    source_problem = _page_frontmatter(source_text)[1]
+    raw_title = frontmatter_text(raw_frontmatter, "title")
+    raw_source_url = frontmatter_text(raw_frontmatter, "source")
     source_title = _source_page_title(source_text) if source_text else ""
     source_raw_path = _source_page_raw_path(source_text) if source_text else ""
     source_url = _source_page_url(source_text) if source_text else ""
@@ -224,6 +223,12 @@ def _identity_audit(inputs: dict[str, IntakeFile], entry: dict[str, Any]) -> dic
             "expected": "present",
             "observed": raw.status,
         })
+    for name, problem in (
+        ("raw_frontmatter_readable", raw_problem),
+        ("source_page_frontmatter_readable", source_problem),
+    ):
+        if problem:
+            checks.append({"name": name, "status": "fail", "expected": "readable", "observed": problem})
     statuses = {check["status"] for check in checks}
     source_page_blocked = any(
         check["name"] in SOURCE_PAGE_IDENTITY_CHECKS
@@ -451,6 +456,8 @@ def build_report(
                 "ops/scripts/registry/raw_intake_route_proposal.py",
                 "ops/scripts/registry/raw_intake_input_runtime.py",
                 "ops/scripts/registry/raw_intake_absorption_runtime.py",
+                "ops/scripts/core/frontmatter_runtime.py",
+                "ops/scripts/core/yaml_runtime.py",
             ],
             text_inputs={
                 "matrix": matrix_text,
