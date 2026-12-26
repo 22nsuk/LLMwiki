@@ -41,7 +41,7 @@ help:
 		"  make make-target-inventory-check  validate Make inventory and operator metadata without writing" \
 		"  make test-selectors-sync          regenerate mk/test-selectors.generated.mk from the lane registry" \
 		"  make test-selectors-sync-check    fail if generated test selector Make variables are stale" \
-		"  make review-surface-manifest      refresh reviewer inventory doc and tmp navigation manifest" \
+		"  make review-surface-manifest      write reviewer inventory and navigation manifest under tmp" \
 		"" \
 		"Report contracts:" \
 		"  make test-report-contract-core   run core report contract tests" \

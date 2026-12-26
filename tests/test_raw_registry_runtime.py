@@ -15,6 +15,7 @@ from ops.scripts.core.registry_exceptions_runtime import (
     RawRegistryInvalidEntryHeadingError,
     RawRegistryLegacyCompactEntryError,
     RawRegistryRepeatedFieldError,
+    RawRegistryYamlParseError,
 )
 from ops.scripts.registry.raw_registry_runtime import (
     build_raw_registry_export,
@@ -23,6 +24,7 @@ from ops.scripts.registry.raw_registry_runtime import (
     frontmatter_line_count,
     load_registry_source_trace_resolution_state,
     parse_raw_registry_page,
+    parse_raw_registry_summary_counts,
     registry_entry_locators,
 )
 from tests.minimal_vault_runtime import live_registry_shard_pages, seed_minimal_vault
@@ -82,6 +84,17 @@ class RawRegistryRuntimeTest(unittest.TestCase):
                 self.assertEqual(detail["fields"], fields)
                 for field in fields:
                     self.assertIn(field, str(ctx.exception))
+
+    def test_entry_with_invalid_yaml_is_reported_by_its_id(self) -> None:
+        for value in ("!!bool maybe", "!!int", "[a, b"):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as temp_dir:
+                page = Path(temp_dir) / "registry.md"
+                page.write_text(f"# registry\n\n#### R-200\n- note:\n  part: {value}\n", encoding="utf-8")
+
+                with self.assertRaises(RawRegistryYamlParseError) as ctx:
+                    parse_raw_registry_page(page)
+
+                self.assertEqual(ctx.exception.registry_id, "R-200")
 
     def test_a_field_name_that_only_shows_up_again_is_not_a_repeated_field(self) -> None:
         entry = "#### R-200\n- storage_path: `raw/old.pdf`\n- title: *Old*\n"
@@ -193,8 +206,8 @@ class RawRegistryRuntimeTest(unittest.TestCase):
             self.assertEqual(ctx.exception.line, "#### R-200: Synthetic title")
 
     def test_frontmatter_with_an_indented_first_key_is_left_out_of_the_heading_check(self) -> None:
-        # The frontmatter parser strips the block before reading it, so this
-        # header is a mapping. A separate boundary check read it unstripped,
+        # The frontmatter parser ignores an indentation of the first field alone,
+        # so this header is a mapping. A separate boundary check read it unstripped,
         # found no mapping, and reported the comment as a damaged heading.
         frontmatter = (
             "---\n"
@@ -215,6 +228,34 @@ class RawRegistryRuntimeTest(unittest.TestCase):
             entries = parse_raw_registry_page(page)
 
         self.assertEqual([entry["registry_id"] for entry in entries], ["R-200"])
+
+    def test_a_comment_in_the_frontmatter_is_neither_an_entry_nor_the_summary(self) -> None:
+        fields = "- storage_path: `raw/a.pdf`\n- status: registered-not-ingested\n"
+        header = '---\n#### R-100\n## Summary\n#- entries: `9`\ntitle: "Synthetic shard"\n---\n'
+        with tempfile.TemporaryDirectory() as temp_dir:
+            page = Path(temp_dir) / "registry.md"
+            page.write_text(f"{header}\n## Summary\n- entries: `1`\n\n## Registered\n#### R-200\n{fields}", encoding="utf-8")
+
+            entries = parse_raw_registry_page(page)
+
+            self.assertEqual([entry["registry_id"] for entry in entries], ["R-200"])
+            self.assertEqual(entries[0]["_entry_start_line"], 12)
+            self.assertEqual(parse_raw_registry_summary_counts(page), {"entries": 1})
+
+    def test_a_line_separator_in_the_frontmatter_does_not_end_it(self) -> None:
+        # One line of the page to the shared reader. YAML starts a new line, and here a document, at it.
+        fields = "- storage_path: `raw/a.pdf`\n- status: registered-not-ingested\n"
+        for separator in ("\u0085", "\u2028", "\u2029"):
+            with self.subTest(separator=separator), tempfile.TemporaryDirectory() as temp_dir:
+                page = Path(temp_dir) / "registry.md"
+                page.write_text(
+                    f"---\n# about{separator}---\n#### R-100\ntitle: A\n---\n#### R-200\n{fields}", encoding="utf-8"
+                )
+
+                entries = parse_raw_registry_page(page)
+
+                self.assertEqual([entry["registry_id"] for entry in entries], ["R-200"])
+                self.assertEqual((entries[0]["_entry_start_line"], entries[0]["_entry_end_line"]), (6, 8))
 
     def test_frontmatter_boundary_is_the_one_the_frontmatter_parser_reads(self) -> None:
         comment = "#### maintained by the registry sync; do not edit by hand"
@@ -244,7 +285,14 @@ class RawRegistryRuntimeTest(unittest.TestCase):
 
         self.assertEqual(
             readable_headers,
-            ["plain", "first key indented", "blank lines before the close", "comment only", "empty"],
+            [
+                "plain",
+                "first key indented",
+                "blank lines before the close",
+                "comment only",
+                "empty",
+                "every key indented",
+            ],
         )
 
     def test_leading_block_that_is_not_readable_frontmatter_is_still_checked(self) -> None:

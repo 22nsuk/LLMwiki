@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,15 +10,16 @@ import pytest
 
 from ops.scripts.mechanism.system_log_split import migrate_system_log
 from ops.scripts.public.review_surface_manifest import (
-    CANONICAL_MD_OUT,
-    EPHEMERAL_JSON_OUT,
+    DEFAULT_JSON_OUT,
+    DEFAULT_MD_OUT,
     ReviewSurfaceOutputContractError,
     build_manifest,
+    main as review_surface_manifest_main,
     render_markdown,
-    validate_review_surface_output_paths,
 )
 from ops.scripts.registry.source_substance_cohort_classify import build_report
-from tests.minimal_vault_runtime import REPO_ROOT, seed_minimal_vault
+from tests.cli_test_runtime import invoke_cli_main
+from tests.minimal_vault_runtime import seed_minimal_vault
 
 pytestmark = [
     pytest.mark.public,
@@ -37,37 +39,130 @@ class RemediationSurfaceTests(unittest.TestCase):
             manifest = build_manifest(vault)
             self.assertEqual(manifest["status"], "pass")
             self.assertGreaterEqual(manifest["surfaces"]["docs"]["file_count"], 1)
-            contract = manifest["output_contract"]
-            self.assertEqual(contract["canonical_surface"], CANONICAL_MD_OUT)
-            self.assertEqual(contract["ephemeral_surface"], EPHEMERAL_JSON_OUT)
-            markdown = render_markdown(manifest)
-            self.assertIn("## Recommended commands", markdown)
-            self.assertIn("intentionally ephemeral", markdown)
-            self.assertIn(EPHEMERAL_JSON_OUT, markdown)
+            self.assertIn("## Recommended commands", render_markdown(manifest))
 
-    def test_review_surface_output_contract_rejects_noncanonical_paths(self) -> None:
-        with self.assertRaises(ReviewSurfaceOutputContractError):
-            validate_review_surface_output_paths(
-                json_out="ops/reports/review-surface-manifest.json",
-                md_out=CANONICAL_MD_OUT,
+    def test_review_surface_outputs_are_written_under_tmp_only(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir) / "vault"
+            vault.mkdir()
+            seed_minimal_vault(vault)
+            before = {path for path in vault.rglob("*") if path.is_file()}
+
+            self.assertEqual(review_surface_manifest_main(["--vault", str(vault)]), 0)
+
+            written = {path for path in vault.rglob("*") if path.is_file()} - before
+            self.assertEqual(
+                {path.relative_to(vault).as_posix() for path in written},
+                {DEFAULT_JSON_OUT, DEFAULT_MD_OUT},
             )
-        with self.assertRaises(ReviewSurfaceOutputContractError):
-            validate_review_surface_output_paths(
-                json_out=EPHEMERAL_JSON_OUT,
-                md_out="docs/other-scope.md",
-            )
-        with self.assertRaises(ReviewSurfaceOutputContractError):
-            validate_review_surface_output_paths(
-                json_out="build/review-surface-manifest.json",
-                md_out=CANONICAL_MD_OUT,
+            self.assertTrue(DEFAULT_JSON_OUT.startswith("tmp/"))
+            self.assertTrue(DEFAULT_MD_OUT.startswith("tmp/"))
+
+    def test_review_surface_writes_the_paths_it_checked(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir) / "vault"
+            vault.mkdir()
+            seed_minimal_vault(vault)
+            before = set(vault.rglob("*"))
+
+            review_surface_manifest_main(
+                ["--vault", str(vault), "--json-out", str(Path("tmp/sub/one.json")), "--md-out", "tmp/./scope.md"]
             )
 
-    def test_repo_review_scope_doc_matches_canonical_contract(self) -> None:
-        self.assertTrue((REPO_ROOT / CANONICAL_MD_OUT).is_file())
-        text = (REPO_ROOT / CANONICAL_MD_OUT).read_text(encoding="utf-8")
-        self.assertIn("Canonical full-vault reviewer-facing inventory", text)
-        self.assertIn(EPHEMERAL_JSON_OUT, text)
-        self.assertFalse((REPO_ROOT / "ops/reports/review-surface-manifest.json").exists())
+            written = {path for path in set(vault.rglob("*")) - before if path.is_file()}
+            self.assertEqual(
+                {path.relative_to(vault).as_posix() for path in written},
+                {"tmp/sub/one.json", "tmp/scope.md"},
+            )
+
+    def test_review_surface_does_not_respell_the_name_of_an_output(self) -> None:
+        if os.name != "posix":
+            self.skipTest("a backslash separates folders here")
+        composed, decomposed = "\u00e9", "e\u0301"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir) / "vault"
+            folder = vault / "tmp"
+            folder.mkdir(parents=True)
+            seed_minimal_vault(vault)
+            (folder / f"{composed}.json").write_text("kept", encoding="utf-8")
+            if (folder / f"{decomposed}.json").exists():
+                self.skipTest("both forms of a letter are one name here")
+            for json_out, md_out in (
+                (f"tmp/{decomposed}.json", f"tmp/{decomposed}.md"),
+                ("tmp/a\\b.json", "tmp/ a .md"),
+            ):
+                with self.subTest(json_out=json_out):
+                    before = set(os.listdir(folder))
+                    result = invoke_cli_main(
+                        review_surface_manifest_main,
+                        ["--vault", str(vault), "--json-out", json_out, "--md-out", md_out],
+                    )
+                    self.assertEqual(result.stdout.splitlines(), [json_out, md_out])
+                    self.assertEqual(
+                        set(os.listdir(folder)) - before, {json_out.removeprefix("tmp/"), md_out.removeprefix("tmp/")}
+                    )
+            self.assertEqual((folder / f"{composed}.json").read_text(encoding="utf-8"), "kept")
+
+    def test_review_surface_refuses_outputs_outside_tmp_or_in_one_file(self) -> None:
+        refused = {
+            "stay under tmp/": (
+                ("ops/reports/review-surface-manifest.json", DEFAULT_MD_OUT),
+                ("build/review-surface-manifest.json", DEFAULT_MD_OUT),
+                (DEFAULT_JSON_OUT, "docs/REVIEW_SCOPE.md"),
+                (DEFAULT_JSON_OUT, "tmp/../docs/REVIEW_SCOPE.md"),
+                (DEFAULT_JSON_OUT, "tmp\\..\\docs\\REVIEW_SCOPE.md"),
+                *([("tmp\\one.json", DEFAULT_MD_OUT)] if os.name == "posix" else []),  # Next to tmp/.
+                (DEFAULT_JSON_OUT, "tmp"),
+                (DEFAULT_JSON_OUT, "../scope.md"),
+            ),
+            "must be a .json file": (
+                ("tmp/one.md", "tmp/one.md"),
+                ("tmp/one.md", "tmp/sub/../One.md"),
+                ("tmp/one", "tmp/two.md"),
+            ),
+            "must be a .md file": (
+                ("tmp/one.json", "tmp/one.json"),
+                ("tmp/one.json", "tmp/one.json."),
+            ),
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir) / "vault"
+            vault.mkdir()
+            seed_minimal_vault(vault)
+            # One file to APFS: "e" with an accent, and "e" followed by one.
+            refused["must be a .json file"] += (
+                (str(vault / "tmp" / "\u00e9"), str(vault / "tmp" / "e\u0301")),
+            )
+            before = set(vault.rglob("*"))
+            for message, cases in refused.items():
+                for json_out, md_out in cases:
+                    with self.subTest(json_out=json_out, md_out=md_out):
+                        with self.assertRaisesRegex(ReviewSurfaceOutputContractError, message):
+                            review_surface_manifest_main(
+                                ["--vault", str(vault), "--json-out", json_out, "--md-out", md_out]
+                            )
+                        self.assertEqual(set(vault.rglob("*")), before)
+
+    def test_review_surface_follows_links_before_it_checks_an_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir) / "vault"
+            vault.mkdir()
+            seed_minimal_vault(vault)
+            (vault / "docs").mkdir(exist_ok=True)
+            (vault / "tmp").mkdir()
+            try:
+                (vault / "tmp" / "linked").symlink_to(vault / "docs", target_is_directory=True)
+                (vault / "tmp" / "scope.md").symlink_to(vault / "tmp" / "scope.json")
+            except (NotImplementedError, OSError):
+                self.skipTest("symlinks are not available here")
+            before = set(vault.rglob("*"))
+            for md_out, message in (("tmp/linked/scope.md", "stay under tmp/"), ("tmp/scope.md", "must be a .md file")):
+                with self.subTest(md_out=md_out):
+                    with self.assertRaisesRegex(ReviewSurfaceOutputContractError, message):
+                        review_surface_manifest_main(
+                            ["--vault", str(vault), "--json-out", "tmp/scope.json", "--md-out", md_out]
+                        )
+                    self.assertEqual(set(vault.rglob("*")), before)
 
     def test_system_log_split_writes_events_and_decision_stub(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -118,6 +118,22 @@ class RawIntakeSeedSourceHintsTests(unittest.TestCase):
             self.assertEqual(followup["summary"]["seed_source_missing_hint_count"], 0)
             self.assertEqual(validate_with_schema(report, load_schema(SCHEMA_PATH)), [])
 
+    def test_write_does_not_take_a_comment_in_the_header_for_navigation(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            seed_minimal_vault(vault)
+            source_path = vault / "wiki" / "source--lonely.md"
+            write_seed_source(source_path)
+            header, body = source_path.read_text(encoding="utf-8").split("aliases:\n", 1)
+            header += "## Source trace\naliases:\n"
+            source_path.write_text(header + body, encoding="utf-8")
+
+            build_report(vault, write=True)
+
+            updated = source_path.read_text(encoding="utf-8")
+            self.assertTrue(updated.startswith(header))
+            self.assertEqual(build_report(vault)["summary"]["seed_source_missing_hint_count"], 0)
+
     def test_stable_concept_linker_skips_seed_hint_backfill(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir)

@@ -244,7 +244,10 @@ does not establish fresh-session recovery cost.
 ## Raw Intake And Registry Maintenance
 
 All three intake modes (`raw-intake-source-quality`, `raw-intake-route-proposal`,
-and `raw-intake-absorption-closeout`) validate the complete matrix before reading
+and `raw-intake-absorption-closeout`) check the batch whose matrix is given, as in
+`make raw-intake-source-quality RAW_INTAKE_ABSORPTION_MATRIX=runs/<run-id>/absorption/<matrix>.json`.
+There is no default matrix: without one the command stops before it checks
+anything. Each mode validates the complete matrix before reading
 raw/source/target files. The installed `raw-intake-absorption-matrix` schema owns
 admission; the input's schema declaration or a vault-local schema cannot relax it.
 Malformed JSON, duplicate JSON keys, nonstandard numeric constants, invalid
@@ -316,22 +319,61 @@ historical `ok` alone did not imply the configured length threshold was met.
 
 `raw_markdown_normalize` leaves a file unchanged and reports
 `unreadable_frontmatter` when the file opens like frontmatter but no block can
-be read from it: a byte order mark or blank line before the opening `---`,
-whitespace after a delimiter, a missing closing delimiter, or invalid YAML. The
-report row then carries empty `metadata`; repair the header by hand before
-normalizing. An opening `---` indented by four or more spaces or a tab is an
-indented code block, not a header, so that file is normalized as body text. A
-character that does not show counts as whitespace here: a no-break space,
-another Unicode space, or a zero-width or direction mark. A line above the
-opening `---` that holds only such characters is a blank line, and such a
-character before or after the `---` on its own line does not make it text, so
-both files are reported as `unreadable_frontmatter` too.
+be read from it: a byte order mark or blank line before the opening `---`, a
+missing closing delimiter, or invalid YAML. The report row then carries empty
+`metadata`; repair the header by hand before normalizing. An opening `---`
+indented by four or more spaces or a tab is an indented code block, not a
+header, so that file is normalized as body text. A line above the opening `---`
+that holds only characters that do not show (a no-break space, another Unicode
+space, a zero-width or direction mark) is a blank line, and such a character
+before the `---` on its own line, or a zero-width or direction mark after it,
+does not make it text, so those files are reported as `unreadable_frontmatter`
+too.
 Duplicate or colliding YAML keys are the exception to the per-file report: the
 command stops with an error before it writes any source file or the report,
 in report-only mode as well, so fix the keys and rerun. A numeric `published`
 or `created` value whose day-first and month-first readings differ, such as
 `05/01/2024`, is kept as recorded, whitespace around it included, and reported
 as `ambiguous_date`.
+
+Every command reads a page's header by one rule, kept in
+`ops/scripts/core/yaml_runtime.py`: a delimiter is a line with `---` at its
+start and nothing but spaces after it, and the header ends at the first such
+line below the opening one. The fields between them may share an indentation.
+A header that PyYAML reads is taken as PyYAML reads it. Only when PyYAML refuses
+it, spacing that no value holds is taken off, and never anything that shows. An
+indentation of the first field alone is ignored when the field holds the same
+without it. A line that holds nothing does not change how a header is read: a
+line that looks blank, even with a tab in it, and a comment. Only a comment
+behind a tab under a field is refused, because it may be meant as text of a `|`
+string. Spacing means spaces and tabs, as in YAML: behind a no-break space
+`#tag: x` is a field. Nothing inside a value is changed: blank lines that a `|+`
+string keeps and Unicode line separators stay. Raw normalization writes back what
+it reads, so it takes only what PyYAML reads by itself: any other header stays as
+it is, and the file is reported as `unreadable_frontmatter`.
+
+An indented `---` never opens or closes a header. As the first line of a page,
+with one to three spaces in front, it is taken for a damaged header and the page
+is refused; with four or more spaces or a tab it is a code block and the page has
+no header. Below an opening delimiter it is text of the header, which then ends
+at a later delimiter or is refused because none follows.
+
+The sections of a page stand under its header. A `## Source` line in the header
+is a YAML comment, so no command reads it as a section, rewrites it or counts it
+among the required ones. Under the raw registry shard root a note may open with
+an indented example of a header. It is read without its indentation, and the
+file is refused only when the example is a shard's header or cannot be read,
+because a shard that is passed over would drop its registrations.
+
+No command falls back to lines that look like metadata when a header cannot be
+read. The route proposal and absorption closeout add a failing
+`raw_frontmatter_readable` or `source_page_frontmatter_readable` check to the
+row, and absorption reports `unreadable_frontmatter` for the source or target
+page. The source-quality report adds `raw_frontmatter_unreadable` to `issues`,
+and substance remediation leaves the page to an operator with the same code.
+`raw_intake_promotion scaffold` stops with an error that names the refresh
+target. Lint reports a page with invalid YAML in its header as
+`invalid_frontmatter` and goes on with the others.
 
 Markdown capture review runs through the existing normalization report, wiki
 lint and intake source-quality report. `raw_markdown_normalize` adds

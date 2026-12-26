@@ -23,6 +23,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     from ops.scripts.core.output_runtime import display_path
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
+    from ops.scripts.core.yaml_runtime import opens_like_frontmatter
     from ops.scripts.eval.source_page_substance_runtime import (
         evaluate_source_page_substance,
     )
@@ -56,6 +57,7 @@ else:
     from ops.scripts.core.output_runtime import display_path
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
+    from ops.scripts.core.yaml_runtime import opens_like_frontmatter
     from ops.scripts.eval.source_page_substance_runtime import (
         evaluate_source_page_substance,
     )
@@ -81,10 +83,6 @@ else:
 
 
 
-DEFAULT_MATRIX = (
-    "runs/run-20260422-raw-intake-registration-and-promotion/"
-    "absorption/raw-intake-absorption-matrix-2026-04-22.json"
-)
 DEFAULT_OUT = "tmp/raw-intake-source-quality-report.json"
 PRODUCER = "ops.scripts.raw_intake_source_quality"
 SCHEMA_PATH = "ops/schemas/raw-intake-source-quality-report.schema.json"
@@ -211,6 +209,8 @@ def _source_quality_for_entry(
         issues.append("cleaned_raw_lead_below_min_chars")
     if raw.status == "present" and Path(raw_path).suffix.lower() in {".md", ".markdown", ".txt"}:
         frontmatter_present, metadata, body = split_frontmatter(raw.text, preserve_invalid_header=False)
+        if not frontmatter_present and opens_like_frontmatter(raw.text):
+            issues.append("raw_frontmatter_unreadable")
         issues.extend(raw_markdown_capture_review_reasons(RawMarkdownDocument(
             path=Path(raw_path), text=raw.text, frontmatter_present=frontmatter_present,
             frontmatter=metadata, body=body,
@@ -254,7 +254,7 @@ def _source_quality_for_entry(
 def build_report(
     vault: Path,
     *,
-    matrix_path: str | Path = DEFAULT_MATRIX,
+    matrix_path: str | Path,
     min_summary_chars: int = 80,
     min_key_points: int = 2,
     min_key_point_chars: int = 80,
@@ -296,6 +296,7 @@ def build_report(
                 "ops/scripts/registry/raw_intake_input_runtime.py",
                 "ops/scripts/registry/raw_capture_review_runtime.py",
                 "ops/scripts/registry/raw_markdown_runtime.py",
+                "ops/scripts/core/yaml_runtime.py",
             ],
             text_inputs={
                 "matrix": matrix_text,
@@ -352,7 +353,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Check raw-intake source-only notes with a cleaned lead extractor.",
     )
     parser.add_argument("--vault", default=".")
-    parser.add_argument("--matrix", default=DEFAULT_MATRIX)
+    parser.add_argument(
+        "--matrix",
+        required=True,
+        help="Absorption matrix of the batch to check, relative to the vault.",
+    )
     parser.add_argument("--out", default=DEFAULT_OUT)
     parser.add_argument("--min-summary-chars", type=int, default=80)
     parser.add_argument("--min-key-points", type=int, default=2)

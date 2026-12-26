@@ -81,7 +81,7 @@ output until removal is safe.
 - Source edit closeout: update the human-owned source or override, run
   `make sync-derived` when tracked projections are affected, then run the
   focused owner test before broad `make test`
-- Review scope manifest: `docs/REVIEW_SCOPE.md` is the tracked canonical
-  reviewer inventory; `tmp/review-surface-manifest.json` is an intentionally
-  ephemeral navigation aid from `make review-surface-manifest` and must not be
-  promoted to `ops/reports/`.
+- Review scope manifest: `make review-surface-manifest` writes
+  `tmp/review-scope.md` and `tmp/review-surface-manifest.json`. Both count the
+  files of the vault they are run in, so neither is tracked or promoted to
+  `ops/reports/`.

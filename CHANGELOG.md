@@ -25,6 +25,21 @@
   lower than intended.
 - Goal session selection honors later changes to promotion history. Pytest
   collection and evidence reuse share the selected launcher and its runtime options.
+- Every command reads a page's frontmatter by one rule. The intake route
+  proposal, absorption closeout, promotion scaffold and substance remediation
+  had patterns of their own: some took `title:`, `source:` or `raw_path:` lines
+  from the body, or from a header that is not valid YAML, for metadata. They and
+  the source-quality report now name a page whose header cannot be read. Raw
+  Markdown normalization accepts spaces after a `---` delimiter, as lint does,
+  instead of reporting `unreadable_frontmatter`. An indented `---` no longer
+  opens or closes a header anywhere; a page whose first line is a `---` after one
+  to three spaces is refused. One page with invalid YAML in its header no longer
+  stops lint and evaluation of the whole vault; lint reports it as
+  `invalid_frontmatter`. A field with a value of another type, such as a list for
+  `source_type` or a list that holds itself, is reported as well and stops
+  neither. A `## Source` comment in a header is no longer taken for
+  a section of the page, neither when sections are read nor when they are
+  rewritten. Shard discovery names the file whose header cannot be read.
 - Raw intake promotion rejects page stems that contain path separators, and
   `render` refuses to replace an existing wiki page unless a refresh declares it
   as `target_stem` or `--overwrite-existing` is passed. The check uses the path
@@ -41,6 +56,41 @@
   codemod, which has no flat import left to rewrite, and the Make aliases
   `test-serial`, `test-parallel`, `test-slow-serial`, `test-integration-serial`
   and `test-integration-heavy-serial`. Every other module CLI is unchanged.
+- `make raw-intake-route-proposal`, `make raw-intake-source-quality` and
+  `make raw-intake-absorption-closeout` no longer fall back to the matrix of one
+  April batch. Give `RAW_INTAKE_ABSORPTION_MATRIX`, or `--matrix` when running
+  the module; without it the command stops before it checks anything.
+- `make review-surface-manifest` writes its reviewer inventory to
+  `tmp/review-scope.md`. `docs/REVIEW_SCOPE.md`, a June copy that held the size
+  of the private vault, is no longer tracked. `output_contract` is gone from the
+  companion JSON.
+- The external report action matrix recommends only Make targets that exist, and
+  the queue-unblock proposal for `mutation_proposal_runtime` names the test files
+  that hold its tests instead of one that ran none.
+
+## 2026-11 — Raw intake admission and capture review
+
+- Raw intake commands reject a malformed absorption matrix, with exit code 2 and
+  no report, before they read any source instead of dropping the rows they
+  cannot use.
+- Route proposal reports (version 2) separate route review from reflection:
+  `absorption_closeout` passes only when the source page is bound to its raw file
+  and the concept or synthesis page visibly links back to it. A version 1
+  `closeout_status: pass` established route review only.
+- Source-trace reports (version 2) mark external URLs as `external_unverified`
+  instead of `present`.
+- Source quality picks the first cleaned paragraph that meets
+  `--min-raw-lead-chars`, so a short caption or introduction no longer hides the
+  article text after it.
+- Raw captures without article text, with an automatic summary only, with a
+  second article, or with a title that does not match their text are listed for
+  review by normalization, `make lint` and source quality. Photo credits, rights
+  notices and transport headers are not taken for article text.
+- `make lint` compares the `source pages` count declared in `wiki/index.md` with
+  the source pages in the vault.
+- An empty `Decision / takeaway` section no longer passes the decision check of
+  `make eval`, and title comparisons use the page's `Title` section when it has
+  one.
 
 ## 2026-10 — Git-based distribution
 
@@ -130,7 +180,7 @@
 - README와 `ops/README.md`에 `ci_install_proof` / `lock_evidence` 경계, gate report 경로, optional strict target 운영 계약을 반영했습니다.
 - `ops/README.md`에 generator(`supply_chain_provenance.py`)와 evaluator(`supply_chain_gate_runtime.py`) 분리 구조를 문서화했습니다.
 
-# Supply-chain / Provenance patch bundle
+## Supply-chain / Provenance patch bundle
 
 Included changes:
 

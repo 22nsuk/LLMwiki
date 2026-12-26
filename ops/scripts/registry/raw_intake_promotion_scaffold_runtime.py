@@ -4,6 +4,11 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
+from ops.scripts.core.frontmatter_runtime import (
+    UnreadableFrontmatterError,
+    frontmatter_text,
+    read_page_frontmatter,
+)
 from ops.scripts.core.schema_constants_runtime import (
     RAW_INTAKE_PROMOTION_PROFILE_BUNDLE_SCHEMA_PATH,
 )
@@ -13,7 +18,6 @@ from .raw_intake_promotion_bridge_runtime import suggest_bridge_sources_for_fami
 from .raw_intake_promotion_shared_runtime import (
     CONCEPT_ANALYSIS_SCAFFOLD,
     SYNTHESIS_ANALYSIS_SCAFFOLD,
-    _frontmatter_value,
     _json_load_object,
     _section_evidence_map_rows,
     _section_items,
@@ -127,6 +131,15 @@ def _scaffold_refresh_profile(vault: Path, target_stem: str, items: list[dict]) 
         return profile
 
     text = target_path.read_text(encoding="utf-8")
+    try:
+        frontmatter, _ = read_page_frontmatter(text)
+    except UnreadableFrontmatterError as exc:
+        # The refreshed page is written over this one, so values that cannot be
+        # read must not be replaced by defaults.
+        raise ValueError(
+            f"cannot read the frontmatter of the refresh target wiki/{target_stem}.md: {exc}; "
+            "repair its header and scaffold again"
+        ) from exc
     new_source_stems = _string_list(profile["synthesis"].get("source_stems"))
     existing_source_stems = [
         stem for stem in _section_links(text, "Evidence considered") if stem.startswith("source--")
@@ -134,8 +147,8 @@ def _scaffold_refresh_profile(vault: Path, target_stem: str, items: list[dict]) 
     bridge_source_stems = [stem for stem in existing_source_stems if stem not in set(new_source_stems)]
 
     synthesis = profile["synthesis"]
-    synthesis["title"] = _frontmatter_value(text, "title") or synthesis["title"]
-    synthesis["created"] = _frontmatter_value(text, "created") or synthesis["created"]
+    synthesis["title"] = frontmatter_text(frontmatter, "title") or synthesis["title"]
+    synthesis["created"] = frontmatter_text(frontmatter, "created") or synthesis["created"]
     synthesis["question"] = (section_body(text, "Question") or "").strip()
     synthesis["short_answer"] = (section_body(text, "Short answer") or "").strip()
     synthesis["bridge_source_stems"] = bridge_source_stems

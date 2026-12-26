@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from markdown_it import MarkdownIt
 from markdown_it.rules_inline import StateInline
 
+from ops.scripts.core.frontmatter_runtime import (
+    UnreadableFrontmatterError,
+    read_page_frontmatter,
+)
 from ops.scripts.eval.wikilink_runtime import WIKILINK_RE
 
 from .raw_intake_input_runtime import IntakeFile, read_intake_file
@@ -53,14 +56,16 @@ def _body_evidence(text: str) -> tuple[bool, list[str]]:
     """Read prose and wikilinks from Markdown structure, not rendered text.
 
     Recognize wikilinks during inline parsing so escaped/entity-decoded brackets,
-    code, comments and link destinations cannot manufacture evidence.
+    code, comments and link destinations cannot manufacture evidence. Neither
+    can a header: raises UnreadableFrontmatterError when it cannot be told from
+    the body.
     """
-    text = re.sub(r"\A---\s*\n.*?\n---\s*(?:\n|$)", "", text, flags=re.DOTALL)
+    _, body = read_page_frontmatter(text)
     parser = MarkdownIt("commonmark").enable("table")
     parser.inline.ruler.before("link", "wikilink", _wikilink_rule)
     has_prose = False
     links: list[str] = []
-    for block in parser.parse(text):
+    for block in parser.parse(body):
         if block.type != "inline":
             continue
         for token in block.children or []:
@@ -105,9 +110,13 @@ def absorption_audit(
     ):
         source_status = "invalid_source_page"
     elif source_status == "present":
-        has_prose, _ = _body_evidence(source_file.text)
-        if not has_prose:
-            source_status = "empty_source_page"
+        try:
+            has_prose, _ = _body_evidence(source_file.text)
+        except UnreadableFrontmatterError:
+            source_status = "unreadable_frontmatter"
+        else:
+            if not has_prose:
+                source_status = "empty_source_page"
     checks = audit["checks"]
     checks.append(_check("source_page_readable", "present", source_status))
     if action != "keep_source_only_seed":
@@ -119,7 +128,14 @@ def absorption_audit(
             if target_path not in inputs:
                 inputs[target_path] = read_intake_file(vault, target_path)
             target_file = inputs[target_path]
-            checks.append(_check("target_page_readable", "present", target_file.status))
+            target_status = target_file.status
+            links: list[str] = []
+            if target_status == "present":
+                try:
+                    _, links = _body_evidence(target_file.text)
+                except UnreadableFrontmatterError:
+                    target_status = "unreadable_frontmatter"
+            checks.append(_check("target_page_readable", "present", target_status))
             if action == "update_existing_source":
                 checks.append(_check("updated_source_target", source_path, target_path))
             else:
@@ -133,7 +149,6 @@ def absorption_audit(
                         "absorption_target_kind", "concept_or_synthesis", target_kind
                     )
                 )
-                _, links = _body_evidence(target_file.text)
                 linked = any(
                     _resolve_page(page_paths, link) == (source_path, "resolved")
                     for link in links

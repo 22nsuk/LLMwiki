@@ -12,6 +12,10 @@ from pathlib import Path
 from typing import BinaryIO
 from unittest.mock import patch
 
+from ops.scripts.core.frontmatter_runtime import (
+    parse_frontmatter,
+    read_page_frontmatter,
+)
 from ops.scripts.core.runtime_context import RuntimeContext
 from ops.scripts.core.schema_constants_runtime import (
     RAW_MARKDOWN_NORMALIZATION_REPORT_SCHEMA_PATH,
@@ -350,6 +354,9 @@ Body text.
                 ("title: first\ntitle: second", "duplicate YAML keys"),
                 ("extra: {name: first, name: second}", "duplicate YAML keys"),
                 ("extra: {<<: {name: first, name: second}}", "duplicate YAML keys"),
+                ("extra: &own [*own]", "holds itself"),
+                # Only the copy would get the new date.
+                ("&own\ncreated: May 15, 2024\nmirror: *own", "holds itself"),
                 ("samples: !!set {.inf}", "JSON compliant"),
                 (r'extra: "\uD800"', "surrogates not allowed"),
             ]
@@ -870,9 +877,6 @@ bad � text
             "byte order mark": "\ufeff" + block + body,
             "leading blank line": "\n" + block + body,
             "whitespace-only line, then three spaces before the delimiter": " \t\n   " + block + body,
-            "space after opening delimiter": "--- \n" + block[4:] + body,
-            "no-break space after opening delimiter": "---\u00a0\n" + block[4:] + body,
-            "space and ideographic space after opening delimiter": "--- \u3000\n" + block[4:] + body,
             "zero-width space after opening delimiter": "---\u200b\n" + block[4:] + body,
             "left-to-right mark after opening delimiter": "---\u200e\n" + block[4:] + body,
             "no-break space before opening delimiter": "\u00a0" + block + body,
@@ -880,7 +884,6 @@ bad � text
             "line of form feed above the block": "\f\n" + block + body,
             "line of zero-width space above the block": "\u200b\n" + block + body,
             "blank line, then a line of ideographic space": "\n\u3000\n" + block + body,
-            "space after closing delimiter": block[:-4] + "---  \n" + body,
             "no closing delimiter": block[:-4] + body,
             "unquoted colon in title": block.replace('"Recorded Title"', "Recorded: Title") + body,
         }
@@ -909,6 +912,62 @@ bad � text
                     self.assertEqual(row["removed_noise_classes"], [])
                     self.assertTrue(row["manual_review_required"])
                     self.assertEqual(row["manual_review_reasons"][0], "unreadable_frontmatter")
+
+    def test_spacing_after_a_delimiter_is_read_as_every_other_reader_reads_it(self) -> None:
+        fields = 'title: "Recorded Title"\nsource: "https://example.com/recorded"\npublished: "2024-05-01"\n'
+        body = "\n# Recorded Title\n\nBody text.\n"
+        cases = {
+            "space after opening delimiter": f"--- \n{fields}---\n{body}",
+            "no-break space after opening delimiter": f"---\u00a0\n{fields}---\n{body}",
+            "space and ideographic space after opening delimiter": f"--- \u3000\n{fields}---\n{body}",
+            "space after closing delimiter": f"---\n{fields}---  \n{body}",
+            "space after closing delimiter, Windows line ends": f"---\n{fields}---  \n{body}".replace("\n", "\r\n"),
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temp_dir:
+                vault = Path(temp_dir)
+                path = vault / "recorded.md"
+                path.write_bytes(text.encode("utf-8"))
+                self.assertEqual(split_frontmatter(text)[1:], (parse_frontmatter(text), body))
+
+                result = apply_raw_markdown_normalization(vault, path)
+
+                # "created" is missing, so the header is written again, once.
+                self.assertTrue(result.changed)
+                self.assertNotIn("unreadable_frontmatter", result.manual_review_reasons)
+                written = path.read_text(encoding="utf-8")
+                self.assertEqual(written.count("---\n"), 2)
+                self.assertEqual(written.count("Recorded Title"), 2)
+                metadata, written_body = read_page_frontmatter(written)
+                self.assertEqual(written_body, body)
+                self.assertEqual(
+                    {key: metadata[key] for key in ("title", "source", "published")},
+                    {"title": "Recorded Title", "source": "https://example.com/recorded", "published": "2024-05-01"},
+                )
+
+    def test_a_header_that_is_only_read_with_other_spacing_is_not_rewritten(self) -> None:
+        # Readers pass over such spacing. A rewrite would replace the header by
+        # what was read, so there the file stays as it is and goes to review.
+        rest = "source: https://example.com/recorded\n---\n\n# Recorded\n\nBody text.\n"
+        cases = {
+            "an indented field under a name with a number sign": "\u00a0#tag: keep\n  title: A\n",
+            "an indented field under a comment": "# note\n  title: A\n",
+            "an indented field": "  title: A\n",
+            "a tab on a blank line": "\t\ntitle: A\n",
+            "a separator in a comment": "\t# note\u2028title: A\n",
+        }
+        for name, fields in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temp_dir:
+                vault = Path(temp_dir)
+                path = vault / "sample.md"
+                text = f"---\n{fields}{rest}"
+                path.write_text(text, encoding="utf-8")
+
+                result = apply_raw_markdown_normalization(vault, path)
+
+                self.assertFalse(result.changed)
+                self.assertEqual(result.manual_review_reasons[0], "unreadable_frontmatter")
+                self.assertEqual(path.read_text(encoding="utf-8"), text)
 
     def test_frontmatter_is_still_added_when_the_file_does_not_open_with_a_delimiter(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

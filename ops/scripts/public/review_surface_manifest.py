@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Generate the full-vault review surface manifest and scope doc.
 
-The JSON manifest (default ``tmp/review-surface-manifest.json``) is intentionally
-ephemeral: it is a regenerable navigation aid, not a canonical report envelope, so
-it stays under ``tmp/`` rather than a tracked ``ops/reports`` path. The tracked,
-canonical reviewer-facing surface is ``docs/REVIEW_SCOPE.md``.
+Both outputs count the files of the vault they are run in, so they stay under
+``tmp/``: a tracked copy would be out of date after the next change and would put
+the size of a private vault into the repository.
 """
 from __future__ import annotations
 
@@ -16,56 +15,49 @@ from typing import Any
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-    from ops.scripts.core.output_runtime import display_path, write_output_text
-    from ops.scripts.core.path_runtime import normalize_repo_path_text
+    from ops.scripts.core.output_runtime import write_output_text
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.eval.wiki_page_runtime import discover_pages
 else:
-    from ops.scripts.core.output_runtime import display_path, write_output_text
-    from ops.scripts.core.path_runtime import normalize_repo_path_text
+    from ops.scripts.core.output_runtime import write_output_text
     from ops.scripts.core.policy_runtime import load_policy, report_path
     from ops.scripts.core.runtime_context import RuntimeContext
     from ops.scripts.eval.wiki_page_runtime import discover_pages
 
-CANONICAL_MD_OUT = "docs/REVIEW_SCOPE.md"
-EPHEMERAL_JSON_OUT = "tmp/review-surface-manifest.json"
-DEFAULT_JSON_OUT = EPHEMERAL_JSON_OUT
-DEFAULT_MD_OUT = CANONICAL_MD_OUT
+DEFAULT_JSON_OUT = "tmp/review-surface-manifest.json"
+DEFAULT_MD_OUT = "tmp/review-scope.md"
 PRODUCER = "ops.scripts.public.review_surface_manifest"
 SURFACE_ROOTS = ("wiki", "system", "raw", "runs", "ops", "docs")
 
 
 class ReviewSurfaceOutputContractError(ValueError):
-    """Raised when review-surface output paths violate the canonical contract."""
+    """Raised when an output would leave ``tmp/`` or could replace the other one."""
 
 
-def validate_review_surface_output_paths(*, json_out: str, md_out: str) -> None:
-    json_path = normalize_repo_path_text(json_out)
-    md_path = normalize_repo_path_text(md_out)
-    if md_path != CANONICAL_MD_OUT:
-        raise ReviewSurfaceOutputContractError(
-            f"review scope markdown must be written to {CANONICAL_MD_OUT!r}, not {md_out!r}"
-        )
-    if json_path is None or not json_path.startswith("tmp/"):
-        raise ReviewSurfaceOutputContractError(
-            "review surface JSON must stay under tmp/ as an ephemeral navigation aid; "
-            f"got {json_out!r}"
-        )
-    if json_path.startswith("ops/reports/"):
-        raise ReviewSurfaceOutputContractError(
-            "review surface JSON must not be promoted to ops/reports/; "
-            f"use {EPHEMERAL_JSON_OUT!r} and keep {CANONICAL_MD_OUT!r} canonical"
-        )
+def review_surface_output_paths(vault: Path, *, json_out: str, md_out: str) -> tuple[Path, Path]:
+    """Return the files to write, after checking where they really are."""
 
+    def path_under_tmp(label: str, suffix: str, out: str) -> Path:
+        # The name is taken as the system has it. Another spelling of it, with a
+        # letter in its other Unicode form for example, can be another file.
+        path = (vault / out).resolve()
+        if vault.resolve() / "tmp" not in path.parents:
+            raise ReviewSurfaceOutputContractError(
+                f"review surface {label} must stay under tmp/, not {out!r}: "
+                "it counts the files of the vault it was run in"
+            )
+        # Which names mean one file is up to the file system: some ignore case,
+        # some the Unicode form of a letter. With suffixes of their own the two
+        # outputs are two files on every one of them.
+        if path.suffix.lower() != suffix:
+            raise ReviewSurfaceOutputContractError(
+                f"review surface {label} must be a {suffix} file, not {out!r}: "
+                "the JSON and the markdown must not replace each other"
+            )
+        return path
 
-def review_surface_output_contract() -> dict[str, str]:
-    return {
-        "canonical_surface": CANONICAL_MD_OUT,
-        "ephemeral_surface": EPHEMERAL_JSON_OUT,
-        "canonical_retention": "tracked_generated_doc",
-        "ephemeral_retention": "scratch",
-    }
+    return path_under_tmp("JSON", ".json", json_out), path_under_tmp("markdown", ".md", md_out)
 
 
 def _count_paths(vault: Path, relative_prefix: str) -> tuple[int, int]:
@@ -120,7 +112,6 @@ def build_manifest(vault: Path, *, context: RuntimeContext | None = None) -> dic
         "artifact_kind": "review_surface_manifest",
         "generated_at": runtime_context.isoformat_z(),
         "producer": PRODUCER,
-        "output_contract": review_surface_output_contract(),
         "vault": report_path(vault, vault),
         "policy": {
             "path": report_path(vault, resolved_policy_path),
@@ -135,14 +126,11 @@ def build_manifest(vault: Path, *, context: RuntimeContext | None = None) -> dic
 
 
 def render_markdown(manifest: dict[str, Any]) -> str:
-    contract = manifest.get("output_contract", review_surface_output_contract())
     lines = [
         "# Review Scope",
         "",
-        "Canonical full-vault reviewer-facing inventory.",
-        "Regenerate with `make review-surface-manifest`. The companion JSON at",
-        f"`{contract['ephemeral_surface']}` is intentionally ephemeral and must not",
-        "be promoted to `ops/reports/`.",
+        "Counts of the vault this was generated in, for reviewer orientation.",
+        "Regenerate with `make review-surface-manifest`; do not track this file.",
         "",
         f"Generated at: `{manifest['generated_at']}`",
         "",
@@ -183,9 +171,7 @@ def render_markdown(manifest: dict[str, Any]) -> str:
 
 
 def write_outputs(vault: Path, manifest: dict[str, Any], *, json_out: str, md_out: str) -> tuple[Path, Path]:
-    validate_review_surface_output_paths(json_out=json_out, md_out=md_out)
-    json_path = vault / json_out
-    md_path = vault / md_out
+    json_path, md_path = review_surface_output_paths(vault, json_out=json_out, md_out=md_out)
     json_path.parent.mkdir(parents=True, exist_ok=True)
     md_path.parent.mkdir(parents=True, exist_ok=True)
     write_output_text(json_path, json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
@@ -206,8 +192,8 @@ def main(argv: list[str] | None = None) -> int:
     vault = Path(args.vault).resolve()
     manifest = build_manifest(vault)
     json_path, md_path = write_outputs(vault, manifest, json_out=args.json_out, md_out=args.md_out)
-    print(display_path(vault, json_path))
-    print(display_path(vault, md_path))
+    for path in (json_path, md_path):
+        print(path.relative_to(vault).as_posix())  # As it was written, in no other spelling.
     return 0
 
 

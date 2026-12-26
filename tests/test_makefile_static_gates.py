@@ -1795,13 +1795,32 @@ class MakefileStaticGateTests(unittest.TestCase):
             _target_block(text, "mypy-strict-preview"),
         )
 
+    def test_raw_intake_targets_stop_without_an_absorption_matrix(self) -> None:
+        for target in (
+            "raw-intake-route-proposal",
+            "raw-intake-source-quality",
+            "raw-intake-absorption-closeout",
+        ):
+            with self.subTest(target=target):
+                completed = subprocess.run(
+                    ["make", target, "PYTHON=false", "RAW_INTAKE_ABSORPTION_MATRIX="],
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+
+                self.assertEqual(completed.returncode, 2, completed.stderr)
+                self.assertIn(
+                    "RAW_INTAKE_ABSORPTION_MATRIX is required", completed.stderr
+                )
+                self.assertNotIn("--matrix", completed.stdout)
+
     def test_raw_intake_and_review_classification_targets_exist(self) -> None:
         text = _makefile_text()
 
-        self.assertIn(
-            "RAW_INTAKE_ABSORPTION_MATRIX ?= runs/run-20260422-raw-intake-registration-and-promotion/absorption/raw-intake-absorption-matrix-2026-04-22.json",
-            text,
-        )
         self.assertIn(
             "RAW_INTAKE_ROUTE_PROPOSAL_OUT ?= tmp/raw-intake-route-proposal-report.json",
             text,
