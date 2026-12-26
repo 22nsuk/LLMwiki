@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from collections.abc import Mapping
@@ -11,6 +10,7 @@ from typing import Any
 from .artifact_binding_runtime import (
     CONTENT_BINDING_MODE,
     binding_file_digest,
+    sha256_file,
 )
 from .artifact_freshness_mtime_runtime import parse_generated_at
 from .output_runtime import display_path, resolve_repo_output_path, write_output_text
@@ -154,14 +154,13 @@ def describe_output_file(path: Path) -> dict[str, Any]:
             "sha256": "",
         }
 
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(65536), b""):
-            digest.update(chunk)
+    # The size is taken after the digest. A file that is removed while it is read
+    # is then an error, and one that grows is not reported with its earlier size.
+    digest = sha256_file(path)
     return {
         "exists": True,
         "size_bytes": path.stat().st_size,
-        "sha256": digest.hexdigest(),
+        "sha256": digest,
     }
 
 

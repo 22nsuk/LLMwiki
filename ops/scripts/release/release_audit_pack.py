@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import zipfile
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file
 from ops.scripts.core.artifact_io_runtime import (
     read_json_object,
     resolve_repo_artifact_path,
@@ -17,14 +17,6 @@ DEFAULT_BATCH_MANIFEST = "ops/reports/release-closeout-batch-manifest.json"
 DEFAULT_OUT = "build/release/release-audit-pack.zip"
 PACK_MANIFEST_NAME = "release-audit-pack-manifest.json"
 DETERMINISTIC_ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _safe_repo_rel_path(value: str) -> str:
@@ -138,7 +130,7 @@ def _write_pack_entry(
     if not source.is_file():
         missing_paths.append(rel_path)
         return
-    actual = _sha256_file(source)
+    actual = sha256_file(source)
     expected = str(entry["expected_sha256"])
     if expected and actual != expected:
         digest_mismatches.append(
@@ -220,7 +212,7 @@ def build_audit_pack(
         packed_entries.append(
             {
                 "path": batch_manifest_rel,
-                "sha256": _sha256_file(resolved_batch_manifest),
+                "sha256": sha256_file(resolved_batch_manifest),
                 "role": "canonical_closure_manifest",
             }
         )
@@ -270,7 +262,7 @@ def build_audit_pack(
     return {
         "status": status,
         "path": display_path(vault, resolved_out),
-        "sha256": _sha256_file(resolved_out),
+        "sha256": sha256_file(resolved_out),
         "source_of_truth": batch_manifest_rel,
         "packed_entry_count": len(packed_entries) + 1,
         "missing_required": missing_required,

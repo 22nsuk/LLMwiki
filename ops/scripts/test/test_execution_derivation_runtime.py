@@ -9,6 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file
 from ops.scripts.core.artifact_envelope_runtime import (
     UNKNOWN_LOCAL_CORPUS_POLICY,
     local_corpus_policy_is_current,
@@ -39,7 +40,6 @@ from ops.scripts.test.test_execution_command_runtime import (
 from ops.scripts.test.test_execution_evidence_runtime import (
     junit_test_count_from_xml,
     nodeid_outcome_consistency,
-    sha256_file,
     sha256_text,
 )
 from ops.scripts.test.test_execution_selection_runtime import (

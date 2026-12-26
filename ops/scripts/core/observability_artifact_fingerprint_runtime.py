@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 
+from .artifact_binding_runtime import sha256_file
 from .observability_artifacts_shared_runtime import (
     load_optional_json,
     run_dir_candidates,
@@ -103,14 +103,6 @@ def _artifact_role(rel_path: str) -> str:
     return role.replace("-", "_") or "artifact"
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _run_dir(vault: Path, run_id: str, *, run_root_rel: str | None = None) -> Path:
     if run_root_rel:
         return vault / run_root_rel.strip("/")
@@ -182,7 +174,7 @@ def build_run_artifact_fingerprint(
                     "artifact_role": _artifact_role(rel_path),
                     "schema": schema_rel,
                     "size_bytes": size,
-                    "sha256": _sha256(path),
+                    "sha256": sha256_file(path),
                 }
             )
 
@@ -190,7 +182,7 @@ def build_run_artifact_fingerprint(
     provenance_snapshot = _empty_provenance_snapshot()
     if not _is_archived_run_dir(vault, run_dir) and provenance_path.exists():
         provenance_payload = load_optional_json(provenance_path) or {}
-        provenance_snapshot["report_sha256"] = _sha256(provenance_path)
+        provenance_snapshot["report_sha256"] = sha256_file(provenance_path)
         provenance_snapshot["report_generated_at"] = str(provenance_payload.get("generated_at", ""))
         provenance_snapshot["report_status"] = str(provenance_payload.get("status", ""))
         provenance_snapshot["exists_at_run_start"] = True

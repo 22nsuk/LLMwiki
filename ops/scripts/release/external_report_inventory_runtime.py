@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file
 from ops.scripts.core.policy_runtime import report_path
 
 from .external_report_action_catalog import ACTION_CATALOG
@@ -178,13 +179,7 @@ def report_text(path: Path) -> str:
 
 
 def content_sha256(path: Path) -> str:
-    if not path.is_file():
-        return ""
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return sha256_file(path) if path.is_file() else ""
 
 
 def priority_counts(text: str) -> dict[str, int]:

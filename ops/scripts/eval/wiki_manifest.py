@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import os
 import sys
 from collections.abc import Iterator
@@ -12,6 +11,7 @@ from pathlib import Path
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from ops.scripts.core.artifact_binding_runtime import sha256_file
     from ops.scripts.core.artifact_io_runtime import (
         SchemaBackedReportWriteRequest,
         resolve_schema_backed_report_output_path,
@@ -21,6 +21,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     from ops.scripts.core.path_runtime import normalize_repo_path_text
     from ops.scripts.core.schema_constants_runtime import WIKI_MANIFEST_SCHEMA_PATH
 else:
+    from ops.scripts.core.artifact_binding_runtime import sha256_file
     from ops.scripts.core.artifact_io_runtime import (
         SchemaBackedReportWriteRequest,
         resolve_schema_backed_report_output_path,
@@ -109,14 +110,6 @@ class ReleaseManifestPathClassification:
     @property
     def invalid(self) -> bool:
         return self.status == RELEASE_MANIFEST_PATH_INVALID
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def exclusion_policy() -> dict:

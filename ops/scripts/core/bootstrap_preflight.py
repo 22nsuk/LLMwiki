@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import hashlib
 import importlib.metadata
 import importlib.util
 import json
@@ -15,6 +14,7 @@ from typing import Any
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from ops.scripts.core.artifact_binding_runtime import sha256_file
     from ops.scripts.core.artifact_freshness_mtime_runtime import parse_generated_at
     from ops.scripts.core.output_runtime import display_path, sanitize_report_text
     from ops.scripts.core.source_revision_runtime import resolve_source_revision
@@ -22,6 +22,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         release_source_tree_fingerprint,
     )
 else:
+    from .artifact_binding_runtime import sha256_file
     from .artifact_freshness_mtime_runtime import parse_generated_at
     from .output_runtime import display_path, sanitize_report_text
     from .source_revision_runtime import resolve_source_revision
@@ -85,20 +86,12 @@ def _safe_rel_path(vault: Path, path: Path) -> str:
         return path.as_posix()
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _input_fingerprints(vault: Path, paths: list[str]) -> dict[str, str]:
     fingerprints: dict[str, str] = {}
     for rel_path in paths:
         path = vault / rel_path
         if path.is_file():
-            fingerprints[rel_path] = _sha256_file(path)
+            fingerprints[rel_path] = sha256_file(path)
     return fingerprints
 
 

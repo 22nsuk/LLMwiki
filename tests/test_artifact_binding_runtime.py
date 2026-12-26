@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 import unittest
@@ -13,6 +14,8 @@ from ops.scripts.core.artifact_binding_runtime import (
     REVISION_BINDING_MODE,
     binding_file_digest,
     is_sha256_digest,
+    sha256_file,
+    sha256_file_or,
 )
 
 pytestmark = pytest.mark.public
@@ -28,6 +31,20 @@ def test_sha256_digest_validation_requires_lowercase_hex() -> None:
     assert not is_sha256_digest("a" * 63)
     assert not is_sha256_digest("missing")
     assert not is_sha256_digest(True)
+
+
+def test_file_digest_states_what_an_unreadable_file_gives(tmp_path: Path) -> None:
+    readable = tmp_path / "readable.bin"
+    readable.write_bytes(b"\x00payload\r\n" * 200_000)
+    digest = hashlib.sha256(readable.read_bytes()).hexdigest()
+
+    assert sha256_file(readable) == digest
+    assert sha256_file_or(readable, "") == digest
+    for unreadable in (tmp_path / "missing.bin", tmp_path):
+        with pytest.raises(OSError):
+            sha256_file(unreadable)
+        assert sha256_file_or(unreadable, "") == ""
+        assert sha256_file_or(unreadable, "missing") == "missing"
 
 
 class ArtifactBindingRuntimeTests(unittest.TestCase):

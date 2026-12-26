@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import unicodedata
 import zipfile
@@ -9,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file
 from ops.scripts.core.artifact_freshness_runtime import build_canonical_report_envelope
 from ops.scripts.core.artifact_io_runtime import (
     SchemaBackedReportWriteRequest,
@@ -58,14 +58,6 @@ class ExternalReportReferenceManifestRequest:
     source_command: str = SOURCE_COMMAND
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _line_count(path: Path) -> int | None:
     if path.suffix.lower() != ".md":
         return None
@@ -94,8 +86,8 @@ def _path_reference(vault: Path, path: Path) -> dict[str, Any]:
         "storage_path": storage_path,
         "display_name": display_name,
         "path_aliases": aliases,
-        "sha256": _sha256_file(path),
-        "content_sha256": _sha256_file(path),
+        "sha256": sha256_file(path),
+        "content_sha256": sha256_file(path),
         "byte_count": path.stat().st_size,
         "line_count": _line_count(path),
         "evidence_role": _evidence_role(path),
@@ -194,7 +186,7 @@ def _zip_entry_count(path: Path) -> int:
 def _computed_zip_identity(path: Path) -> dict[str, Any]:
     return _zip_identity(
         path.name,
-        _sha256_file(path),
+        sha256_file(path),
         _zip_entry_count(path),
         source="computed",
     )

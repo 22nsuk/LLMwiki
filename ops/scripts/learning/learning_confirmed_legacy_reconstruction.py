@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file_or
 from ops.scripts.core.artifact_freshness_runtime import build_canonical_report_envelope
 from ops.scripts.core.artifact_io_runtime import (
     SchemaBackedReportWriteRequest,
@@ -29,13 +30,6 @@ SAME_EVAL_PROPOSAL_FAILURE_MODES = {
     "repeated_same_eval_after_promote",
     "repeated_discard_runs",
 }
-
-
-def _sha256_file(path: Path | None) -> str:
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest() if path else ""
-    except OSError:
-        return ""
 
 
 def _canonical_sha256(payload: object) -> str:
@@ -200,7 +194,9 @@ def _reconstruction_row(vault: Path, run_id: str, families: list[str]) -> dict[s
     behavior_delta_rel = _behavior_delta_path(telemetry, promotion_report)
     behavior_delta_path = vault / behavior_delta_rel if behavior_delta_rel else None
     behavior_delta_exists = bool(behavior_delta_path and behavior_delta_path.is_file())
-    behavior_delta_sha256 = _sha256_file(behavior_delta_path) if behavior_delta_exists else ""
+    behavior_delta_sha256 = (
+        sha256_file_or(behavior_delta_path, "") if behavior_delta_path and behavior_delta_exists else ""
+    )
     telemetry_digest = str(telemetry.get("behavior_delta_digest", "")).strip()
     telemetry_digest_valid = bool(HEX_SHA256_RE.fullmatch(telemetry_digest))
     telemetry_digest_normalized = telemetry_digest.lower() if telemetry_digest_valid else telemetry_digest
@@ -249,9 +245,9 @@ def _reconstruction_row(vault: Path, run_id: str, families: list[str]) -> dict[s
         "run_id": run_id,
         "families": families,
         "telemetry_path": report_path(vault, telemetry_path) if telemetry_path else "",
-        "telemetry_sha256": _sha256_file(telemetry_path),
+        "telemetry_sha256": sha256_file_or(telemetry_path, "") if telemetry_path else "",
         "promotion_report_path": report_path(vault, promotion_path) if promotion_path else "",
-        "promotion_report_sha256": _sha256_file(promotion_path),
+        "promotion_report_sha256": sha256_file_or(promotion_path, "") if promotion_path else "",
         "behavior_delta_path": behavior_delta_rel,
         "behavior_delta_artifact_exists": behavior_delta_exists,
         "behavior_delta_artifact_sha256": behavior_delta_sha256,

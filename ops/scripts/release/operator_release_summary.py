@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from ops.scripts.core.artifact_binding_runtime import (
     BINDING_MODES,
+    SHA256_MISSING,
     binding_file_digest,
     is_sha256_digest,
+    sha256_file,
 )
 from ops.scripts.core.artifact_freshness_runtime import build_canonical_report_envelope
 from ops.scripts.core.artifact_io_runtime import (
@@ -103,14 +104,8 @@ class OperatorReleaseRenderInputs:
     signals: OperatorReleaseSignals
 
 
-def _sha256_file(path: Path) -> str:
-    if not path.is_file():
-        return "missing"
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def _sha256_file_or_missing(path: Path) -> str:
+    return sha256_file(path) if path.is_file() else SHA256_MISSING
 
 
 def _load_optional(vault: Path, rel_path: str) -> tuple[dict[str, Any], str]:
@@ -186,7 +181,7 @@ def _batch_verify_snapshot(vault: Path, batch_manifest: dict[str, Any], load_sta
         expected_binding_digest = str(artifact.get("binding_digest", "")).strip() or "missing"
         declared_raw = str(artifact.get("raw_digest", "")).strip() or "missing"
         artifact_path = vault / rel_path if rel_path else None
-        actual_raw = _sha256_file(artifact_path) if artifact_path is not None else "not_checked"
+        actual_raw = _sha256_file_or_missing(artifact_path) if artifact_path is not None else "not_checked"
         actual_binding_digest = "not_checked"
         binding_metadata_valid = bool(
             rel_path
@@ -453,7 +448,7 @@ def _source_zip(vault: Path, batch_manifest: dict[str, Any], load_status: str) -
     expected_sha256 = str(distribution.get("sha256", "")).strip()
     zip_path = vault / rel_path if rel_path else Path()
     file_exists = bool(rel_path) and zip_path.is_file()
-    actual_sha256 = _sha256_file(zip_path) if file_exists else ""
+    actual_sha256 = _sha256_file_or_missing(zip_path) if file_exists else ""
     file_digest_matches_batch = bool(expected_sha256) and actual_sha256 == expected_sha256
     if distribution_status == "materialized" and path_matches and content_matches and file_digest_matches_batch:
         status = "match"

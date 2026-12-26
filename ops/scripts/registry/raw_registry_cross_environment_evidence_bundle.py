@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file_or
 from ops.scripts.core.artifact_freshness_runtime import build_canonical_report_envelope
 from ops.scripts.core.artifact_io_runtime import (
     SchemaBackedReportWriteRequest,
@@ -36,17 +36,6 @@ SOURCE_COMMAND = (
 DEFAULT_EXPECTED_PROFILES = ("linux-c-utf8", "windows-utf8", "macos-utf8")
 REPORT_PREFIX = "raw-registry-cross-environment-matrix-"
 REPORT_SUFFIX = ".json"
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    try:
-        with path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(65536), b""):
-                digest.update(chunk)
-    except OSError:
-        return ""
-    return digest.hexdigest()
 
 
 def _resolve_input_path(vault: Path, raw_path: str | Path) -> Path:
@@ -215,7 +204,7 @@ def _load_evidence_item(
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     safe_path = _safe_input_path(vault, path)
     exists = path.is_file()
-    sha256 = _sha256_file(path) if exists else ""
+    sha256 = sha256_file_or(path, "") if exists else ""
     size_bytes = path.stat().st_size if exists else 0
     payload, diagnostics = load_optional_json_object_with_diagnostics(path)
     load_status = str(diagnostics.get("status", "unknown"))

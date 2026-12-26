@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file
 from ops.scripts.mechanism.goal_runtime_lock import inspect_workspace_lock
 
 from .command_log_summary_runtime import COMMAND_LOG_SUMMARY_FILENAME
@@ -147,14 +148,6 @@ def _read_json_object(path: Path) -> dict[str, Any]:
     except (OSError, json.JSONDecodeError):
         return {}
     return value if isinstance(value, dict) else {}
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _goal_runtime_lock_blocker(vault: Path) -> dict[str, str] | None:
@@ -441,7 +434,7 @@ def _raw_command_log_summary_confirmation(
     for item in streams:
         if not isinstance(item, dict) or item.get("original_path") not in original_path_candidates:
             continue
-        raw_sha256 = _sha256_file(vault / rel_path)
+        raw_sha256 = sha256_file(vault / rel_path)
         if item.get("original_size_bytes") != size_bytes or item.get("original_sha256") != raw_sha256:
             return {
                 "summary_path": summary_rel_path,
@@ -454,7 +447,7 @@ def _raw_command_log_summary_confirmation(
             owning_run=owning_run,
             trace_rel=str(item.get("trace_path", "")).strip(),
         )
-        if not trace_path.is_file() or item.get("trace_sha256") != _sha256_file(trace_path):
+        if not trace_path.is_file() or item.get("trace_sha256") != sha256_file(trace_path):
             return {
                 "summary_path": summary_rel_path,
                 "summary_status": "trace_fingerprint_mismatch",

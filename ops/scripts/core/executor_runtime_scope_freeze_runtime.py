@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from collections.abc import Mapping
 from pathlib import Path
 
+from ops.scripts.core.artifact_binding_runtime import sha256_file
 from ops.scripts.core.path_classification_runtime import (
     LOCAL_SOURCE_CONTRACT_FILES,
     PUBLIC_SOURCE_FILES,
@@ -40,14 +40,6 @@ def normalized_scope_rel_paths(values: object) -> list[str]:
             continue
         normalized.append(rel_path)
     return normalized
-
-
-def file_digest(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def scope_freeze_targets(
@@ -90,7 +82,7 @@ def target_digest_snapshot(workspace_root: Path, targets: list[str]) -> dict[str
     snapshot: dict[str, str | None] = {}
     for rel_path in targets:
         path = workspace_root / rel_path
-        snapshot[rel_path] = file_digest(path) if path.is_file() else None
+        snapshot[rel_path] = sha256_file(path) if path.is_file() else None
     return snapshot
 
 
@@ -111,7 +103,7 @@ def worker_source_digest_snapshot(workspace_root: Path) -> dict[str, str]:
     for rel_path in sorted([*PUBLIC_SOURCE_FILES, *LOCAL_SOURCE_CONTRACT_FILES]):
         path = workspace_root / rel_path
         if is_worker_source_snapshot_file(path, rel_path):
-            snapshot[rel_path] = file_digest(path)
+            snapshot[rel_path] = sha256_file(path)
 
     for prefix in sorted(PUBLIC_SOURCE_PREFIXES):
         root_rel = prefix.rstrip("/")
@@ -131,7 +123,7 @@ def worker_source_digest_snapshot(workspace_root: Path) -> dict[str, str]:
                 path = current / file_name
                 rel_path = path.relative_to(workspace_root).as_posix()
                 if is_worker_source_snapshot_file(path, rel_path):
-                    snapshot[rel_path] = file_digest(path)
+                    snapshot[rel_path] = sha256_file(path)
     return snapshot
 
 

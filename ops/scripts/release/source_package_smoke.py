@@ -14,6 +14,7 @@ from typing import Any
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from ops.scripts.core.artifact_binding_runtime import sha256_file
     from ops.scripts.core.artifact_io_runtime import (
         SchemaBackedReportWriteRequest,
         load_optional_json_object_with_diagnostics,
@@ -28,6 +29,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
         release_source_tree_fingerprint,
     )
 else:
+    from ops.scripts.core.artifact_binding_runtime import sha256_file
     from ops.scripts.core.artifact_io_runtime import (
         SchemaBackedReportWriteRequest,
         load_optional_json_object_with_diagnostics,
@@ -56,14 +58,6 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _resolve(vault: Path, value: str | Path) -> Path:
     path = Path(value)
     return path if path.is_absolute() else (vault / path).resolve()
@@ -75,7 +69,7 @@ def _file_identity(vault: Path, path: Path) -> dict[str, Any]:
         "path": display_path(vault, path),
         "exists": exists,
         "size_bytes": path.stat().st_size if exists else 0,
-        "sha256": _sha256_file(path) if exists else "",
+        "sha256": sha256_file(path) if exists else "",
     }
 
 

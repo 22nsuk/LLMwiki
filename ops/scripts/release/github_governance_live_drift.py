@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import sys
 from collections.abc import Iterable, Mapping
@@ -11,6 +10,7 @@ from typing import Any
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from ops.scripts.core.artifact_binding_runtime import sha256_file
     from ops.scripts.core.artifact_freshness_runtime import (
         build_canonical_report_envelope,
     )
@@ -25,6 +25,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     )
     from ops.scripts.core.yaml_runtime import parse_simple_yaml
 else:
+    from ops.scripts.core.artifact_binding_runtime import sha256_file
     from ops.scripts.core.artifact_freshness_runtime import (
         build_canonical_report_envelope,
     )
@@ -60,14 +61,6 @@ BRANCH_PROTECTION_FIELDS = (
     "allow_deletions",
     "main_direct_push",
 )
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _as_mapping(value: Any) -> dict[str, Any]:
@@ -498,13 +491,13 @@ def build_report(
         "status": status,
         "expected_source": {
             "path": GOVERNANCE_CONTRACT_PATH,
-            "sha256": _sha256_file(vault / GOVERNANCE_CONTRACT_PATH)
+            "sha256": sha256_file(vault / GOVERNANCE_CONTRACT_PATH)
             if (vault / GOVERNANCE_CONTRACT_PATH).is_file()
             else "",
         },
         "live_input": {
             "path": report_path(vault, resolved_live_input),
-            "sha256": _sha256_file(resolved_live_input)
+            "sha256": sha256_file(resolved_live_input)
             if live_input_available
             else "",
             "available": live_input_available,

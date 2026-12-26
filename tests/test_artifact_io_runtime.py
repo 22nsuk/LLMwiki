@@ -5,12 +5,14 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from ops.scripts.core.artifact_binding_runtime import (
     CONTENT_BINDING_MODE,
     RAW_BINDING_MODE,
+    sha256_file,
 )
 from ops.scripts.core.artifact_io_runtime import (
     ReportWriterKernelRequest,
@@ -120,6 +122,27 @@ class ArtifactIoRuntimeTests(unittest.TestCase):
                 describe_output_file(missing),
                 {"exists": False, "size_bytes": 0, "sha256": ""},
             )
+
+    def test_describe_output_file_takes_the_size_of_the_file_after_it_was_read(self) -> None:
+        def removed_after_reading(path: Path) -> str:
+            digest = sha256_file(path)
+            path.unlink()
+            return digest
+
+        def grown_before_the_end(path: Path) -> str:
+            path.write_bytes(path.read_bytes() + b"def")
+            return sha256_file(path)
+
+        reader = "ops.scripts.core.artifact_io_runtime.sha256_file"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            archive = Path(temp_dir) / "archive.zip"
+            archive.write_bytes(b"abc")
+            with patch(reader, grown_before_the_end):
+                description = describe_output_file(archive)
+            self.assertEqual(description, {"exists": True, "size_bytes": 6, "sha256": sha256_file(archive)})
+
+            with patch(reader, removed_after_reading), self.assertRaises(FileNotFoundError):
+                describe_output_file(archive)
 
     def test_write_schema_validated_json_validates_before_writing(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

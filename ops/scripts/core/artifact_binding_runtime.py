@@ -28,6 +28,20 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def sha256_file(path: Path) -> str:
+    """Digest the bytes of a file. Raises OSError when it cannot be read."""
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def sha256_file_or(path: Path, unreadable: str) -> str:
+    """Digest the bytes of a file, or return ``unreadable`` when it cannot be read."""
+    try:
+        return sha256_file(path)
+    except OSError:
+        return unreadable
+
+
 def is_sha256_digest(value: object) -> bool:
     return (
         isinstance(value, str)

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import sys
 from pathlib import Path
@@ -12,8 +11,10 @@ from ops.scripts.core.artifact_binding_runtime import (
     CONTENT_BINDING_MODE,
     RAW_BINDING_MODE,
     REVISION_BINDING_MODE,
+    SHA256_MISSING,
     binding_file_digest,
     is_sha256_digest,
+    sha256_file,
 )
 from ops.scripts.core.artifact_freshness_runtime import build_canonical_report_envelope
 from ops.scripts.core.artifact_io_runtime import (
@@ -47,7 +48,6 @@ FIXED_POINT_PRODUCER = "ops.scripts.release_closeout_fixed_point"
 BATCH_MANIFEST_PATH = "ops/reports/release-closeout-batch-manifest.json"
 SELF_CHECK_PATH = "ops/reports/release-evidence-closeout-self-check.json"
 EXTERNAL_REPORT_MANIFEST_PATH = "external-reports/report-reference-manifest.json"
-SHA256_MISSING = "missing"
 SUPPORTED_BINDING_MODES = {
     CONTENT_BINDING_MODE,
     REVISION_BINDING_MODE,
@@ -60,14 +60,8 @@ FINALITY_ATTESTATION_SOURCE_PATHS = [
 ]
 
 
-def _sha256_file(path: Path) -> str:
-    if not path.is_file():
-        return SHA256_MISSING
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def _sha256_file_or_missing(path: Path) -> str:
+    return sha256_file(path) if path.is_file() else SHA256_MISSING
 
 
 def _normalized_digest_map(value: Any) -> dict[str, str]:
@@ -247,7 +241,7 @@ def _tracked_paths_from_fixed_point(fixed_point: dict[str, Any]) -> list[str]:
 
 
 def _raw_digest_map(vault: Path, paths: list[str]) -> dict[str, str]:
-    return {path: _sha256_file(vault / path) for path in paths}
+    return {path: _sha256_file_or_missing(vault / path) for path in paths}
 
 
 def _binding_digest_map(
@@ -466,7 +460,7 @@ def _sealed_preflight_summary(vault: Path) -> dict[str, Any]:
     currentness_status = str(currentness.get("status", "")).strip()
     return {
         "path": SEALED_PREFLIGHT_PATH,
-        "raw_digest": _sha256_file(vault / SEALED_PREFLIGHT_PATH),
+        "raw_digest": _sha256_file_or_missing(vault / SEALED_PREFLIGHT_PATH),
         "load_status": load_status,
         "status": status,
         "preflight_status": preflight_status,
@@ -693,7 +687,7 @@ def _finality_failure_classification(
 
 def _fixed_point_summary(vault: Path) -> tuple[dict[str, Any], dict[str, Any], str]:
     payload, load_status = _load_optional(vault, FIXED_POINT_REPORT_PATH)
-    raw_digest = _sha256_file(vault / FIXED_POINT_REPORT_PATH)
+    raw_digest = _sha256_file_or_missing(vault / FIXED_POINT_REPORT_PATH)
     summary = {
         "path": FIXED_POINT_REPORT_PATH,
         "raw_digest": raw_digest,
@@ -713,7 +707,7 @@ def _fixed_point_summary(vault: Path) -> tuple[dict[str, Any], dict[str, Any], s
 
 def _batch_manifest_summary(vault: Path) -> tuple[dict[str, Any], dict[str, Any], str]:
     payload, load_status = _load_optional(vault, BATCH_MANIFEST_PATH)
-    raw_digest = _sha256_file(vault / BATCH_MANIFEST_PATH)
+    raw_digest = _sha256_file_or_missing(vault / BATCH_MANIFEST_PATH)
     raw_finality = payload.get("finality")
     finality: dict[str, Any] = raw_finality if isinstance(raw_finality, dict) else {}
     status_view = release_status_v2_view(payload) if payload else {}
@@ -737,7 +731,7 @@ def _batch_manifest_summary(vault: Path) -> tuple[dict[str, Any], dict[str, Any]
 
 def _self_check_summary(vault: Path, *, batch_raw_digest: str) -> tuple[dict[str, Any], dict[str, Any], str]:
     payload, load_status = _load_optional(vault, SELF_CHECK_PATH)
-    raw_digest = _sha256_file(vault / SELF_CHECK_PATH)
+    raw_digest = _sha256_file_or_missing(vault / SELF_CHECK_PATH)
     raw_status = payload.get("status")
     status_payload: dict[str, Any] = raw_status if isinstance(raw_status, dict) else {}
     raw_closeout_inputs = payload.get("closeout_inputs")
@@ -763,7 +757,7 @@ def _external_report_manifest_summary(vault: Path) -> dict[str, Any]:
     provenance: dict[str, Any] = raw_provenance if isinstance(raw_provenance, dict) else {}
     return {
         "path": EXTERNAL_REPORT_MANIFEST_PATH,
-        "raw_digest": _sha256_file(vault / EXTERNAL_REPORT_MANIFEST_PATH),
+        "raw_digest": _sha256_file_or_missing(vault / EXTERNAL_REPORT_MANIFEST_PATH),
         "binding_mode": RAW_BINDING_MODE,
         "load_status": load_status,
         "mode": str(provenance.get("mode", "")).strip(),
@@ -963,7 +957,7 @@ def _attestation_component_verification(
         binding_mode = str(item.get("binding_mode", "")).strip()
         if binding_mode != RAW_BINDING_MODE:
             failures.append(f"{field}_binding_mode_not_raw")
-        actual = _sha256_file(vault / rel_path) if rel_path else SHA256_MISSING
+        actual = _sha256_file_or_missing(vault / rel_path) if rel_path else SHA256_MISSING
         if expected != actual:
             component_binding_mismatches.append(
                 {

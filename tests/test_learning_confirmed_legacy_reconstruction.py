@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -152,6 +153,24 @@ class LearningConfirmedLegacyReconstructionTests(unittest.TestCase):
             self.assertEqual(row["reconstruction_status"], "blocked")
             self.assertIn("behavior-delta artifact digest unavailable", row["reasons"])
             self.assertEqual(validate_with_schema(report, load_schema(SCHEMA_PATH)), [])
+
+    def test_legacy_reconstruction_blocks_when_the_behavior_delta_is_not_a_regular_file(self) -> None:
+        # A device can be read, so its bytes have a digest, but it is no evidence.
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir) / "vault"
+            vault.mkdir()
+            seed_minimal_vault(vault)
+            _seed_inputs(vault, include_behavior_delta=False)
+            try:
+                (vault / "runs" / "legacy-promote" / "behavior-delta.json").symlink_to(os.devnull)
+            except (NotImplementedError, OSError):
+                self.skipTest("symlinks are not available here")
+
+            row = build_report(vault, context=fixed_context())["run_reconstructions"][0]
+
+            self.assertFalse(row["behavior_delta_artifact_exists"])
+            self.assertEqual(row["behavior_delta_artifact_sha256"], "")
+            self.assertEqual(row["reconstruction_status"], "blocked")
 
     def test_legacy_reconstruction_treats_stale_behavior_delta_digest_as_repairable(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

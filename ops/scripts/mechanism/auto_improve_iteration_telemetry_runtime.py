@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 from typing import Any
+
+from ops.scripts.core.artifact_binding_runtime import sha256_file_or
 
 SAME_EVAL_REASON_CODES = {
     "candidate_eval_improved",
@@ -15,22 +16,11 @@ SAME_EVAL_REASON_CODES = {
 }
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    try:
-        with path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                digest.update(chunk)
-    except OSError:
-        return ""
-    return digest.hexdigest()
-
-
 def iteration_behavior_delta_digest(vault: Path, rel_path: str, existing_report: dict[str, Any]) -> str:
     if rel_path:
         path = Path(rel_path)
         if not path.is_absolute():
-            digest = sha256_file(vault / path)
+            digest = sha256_file_or(vault / path, "")
             if digest:
                 return digest
     existing_digest = existing_report.get("behavior_delta_digest")

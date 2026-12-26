@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from ops.scripts.core.artifact_binding_runtime import sha256_file
 
 if TYPE_CHECKING:
     from .codex_exec_executor import _ExecutionSummary
@@ -34,14 +35,6 @@ def _is_non_worker_integrity_ignored(rel_path: str, *, run_id: str) -> bool:
     return any(part in NON_WORKER_INTEGRITY_IGNORE_NAMES for part in parts)
 
 
-def _file_digest(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _workspace_integrity_digests(workspace_root: Path, *, run_id: str) -> dict[str, str]:
     digests: dict[str, str] = {}
     for path in workspace_root.rglob("*"):
@@ -52,7 +45,7 @@ def _workspace_integrity_digests(workspace_root: Path, *, run_id: str) -> dict[s
             continue
         if path.suffix in NON_WORKER_INTEGRITY_IGNORE_SUFFIXES:
             continue
-        digests[rel_path] = _file_digest(path)
+        digests[rel_path] = sha256_file(path)
     return digests
 
 

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import hashlib
 import json
 import os
 import sys
@@ -16,6 +15,7 @@ from typing import Any
 from ops.scripts.core.artifact_binding_runtime import (
     BINDING_MODES,
     binding_file_digest,
+    sha256_file,
 )
 from ops.scripts.core.artifact_freshness_runtime import build_canonical_report_envelope
 from ops.scripts.core.artifact_io_runtime import (
@@ -93,14 +93,6 @@ class _ExecutionContext:
     progress_prefix: str = "release-closeout-fixed-point"
     writer_by_target: Mapping[str, dict[str, Any]] | None = None
     tracked_artifacts: Sequence[dict[str, str]] = ()
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _tail(text: str, *, limit: int = 4000) -> str:
@@ -420,7 +412,7 @@ def _raw_digest_map(
     for item in tracked_artifacts:
         rel_path = item["path"]
         path = vault / rel_path
-        result[rel_path] = _sha256_file(path) if path.is_file() else "missing"
+        result[rel_path] = sha256_file(path) if path.is_file() else "missing"
     return result
 
 
@@ -436,7 +428,7 @@ def _tracked_output_state_map(
             continue
         stat = path.stat()
         result[rel_path] = (
-            _sha256_file(path),
+            sha256_file(path),
             int(stat.st_dev),
             int(stat.st_ino),
             int(stat.st_mtime_ns),

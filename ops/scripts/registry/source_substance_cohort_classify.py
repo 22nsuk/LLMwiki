@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import re
 import sys
 from collections import Counter
@@ -12,6 +11,7 @@ from typing import Any
 
 if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from ops.scripts.core.artifact_binding_runtime import sha256_file
     from ops.scripts.core.artifact_freshness_runtime import (
         build_canonical_report_envelope,
     )
@@ -29,6 +29,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct script fallback
     from ops.scripts.eval.wiki_quality_runtime import resolved_wikilink_targets
     from ops.scripts.eval.wiki_snapshot_runtime import build_wiki_runtime_snapshot
 else:
+    from ops.scripts.core.artifact_binding_runtime import sha256_file
     from ops.scripts.core.artifact_freshness_runtime import (
         build_canonical_report_envelope,
     )
@@ -103,14 +104,6 @@ def _filename_date(path: Path) -> str | None:
     return match.group(1) if match else None
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def resolve_source_raw_path(
     vault: Path, raw_path_value: Any
 ) -> SourceRawPathResolution:
@@ -135,10 +128,10 @@ def _raw_metadata(path: Path | None) -> tuple[bool, str, str | None]:
     resolved = path
     suffix = resolved.suffix.lower()
     if suffix in TEXT_RAW_SUFFIXES:
-        return True, "text", _sha256_file(resolved)
+        return True, "text", sha256_file(resolved)
     if suffix == ".pdf":
-        return True, "pdf", _sha256_file(resolved)
-    return True, "other", _sha256_file(resolved)
+        return True, "pdf", sha256_file(resolved)
+    return True, "other", sha256_file(resolved)
 
 
 def _synthesis_linkage(
@@ -289,7 +282,7 @@ def build_report(
         entries.append(
             {
                 "page": report_path(vault, path),
-                "page_sha256": _sha256_file(path),
+                "page_sha256": sha256_file(path),
                 "corpus": corpus,
                 "registry_id": _frontmatter_text(frontmatter, "registry_id"),
                 "created": _frontmatter_text(frontmatter, "created"),

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
@@ -11,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .artifact_binding_runtime import sha256_file
 from .path_runtime import normalize_repo_path_text
 
 
@@ -439,14 +439,6 @@ def write_shadow_apply_report(path: Path, report: dict[str, Any]) -> Path:
     return atomic_write_json(path, report)
 
 
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _rollback_rehearsal_summary(files: Sequence[dict[str, Any]]) -> dict[str, int]:
     return {
         "total_changed_files": len(files),
@@ -525,7 +517,7 @@ def _seed_rehearsal_live_root(
             continue
         target_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source_path, target_path)
-        baseline_digests[normalized_rel_path] = _file_sha256(source_path)
+        baseline_digests[normalized_rel_path] = sha256_file(source_path)
     return baseline_digests
 
 
@@ -543,7 +535,7 @@ def _verify_rehearsal_apply(item: dict[str, Any]) -> tuple[bool, list[str]]:
             return False, [f"{rel_path}: workspace candidate missing during rehearsal"]
         if not live_path.exists():
             return False, [f"{rel_path}: rehearsal apply did not create live file"]
-        if _file_sha256(live_path) == _file_sha256(workspace_path):
+        if sha256_file(live_path) == sha256_file(workspace_path):
             return True, []
         return False, [f"{rel_path}: rehearsal apply digest mismatch"]
     except OSError as exc:
@@ -563,7 +555,7 @@ def _verify_rehearsal_rollback(
             return False, [f"{rel_path}: rehearsal rollback left new file present"]
         if not live_path.exists():
             return False, [f"{rel_path}: rehearsal rollback did not restore live file"]
-        if _file_sha256(live_path) == baseline_digest:
+        if sha256_file(live_path) == baseline_digest:
             return True, []
         return False, [f"{rel_path}: rehearsal rollback digest mismatch"]
     except OSError as exc:

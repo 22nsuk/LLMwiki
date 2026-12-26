@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import hashlib
 import json
 import sys
 import time
@@ -11,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
 
+from .artifact_binding_runtime import SHA256_MISSING, sha256_file_or
 from .artifact_envelope_runtime import (
     CanonicalReportEnvelopeRequest,
     build_canonical_report_envelope,
@@ -123,13 +123,6 @@ OWNER_VERIFIED_NON_GRAPH_FRESHNESS_EXCLUSION_PATHS = {
     "ops/reports/release-workflow-order-guard.json",
     "ops/reports/workflow-dependency-planner.json",
 }
-
-
-def _sha256_file(path: Path) -> str:
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
-        return "missing"
 
 
 @dataclass(frozen=True)
@@ -486,7 +479,7 @@ def test_target_fingerprint_issues(vault: Path, payload: dict[str, Any]) -> list
         if not path.is_file():
             issues.append(f"test_target_missing:{target['path']}")
             continue
-        if _sha256_file(path) != target["sha256"]:
+        if sha256_file_or(path, SHA256_MISSING) != target["sha256"]:
             issues.append(f"test_target_fingerprint_mismatch:{target['path']}")
     return issues
 

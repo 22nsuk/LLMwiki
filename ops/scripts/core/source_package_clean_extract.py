@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import shlex
 import shutil
@@ -13,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .artifact_binding_runtime import sha256_file
 from .artifact_freshness_runtime import build_canonical_report_envelope
 from .artifact_io_runtime import (
     SchemaBackedReportWriteRequest,
@@ -97,14 +97,6 @@ class _CleanExtractExecution:
     source_package_reproducibility_status: str
     heartbeat_observability: dict[str, Any]
     status: str
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _tail(text: str, *, limit: int = 4000) -> str:
@@ -492,7 +484,7 @@ def _clean_extract_execution(
     paths: _ExtractPaths,
 ) -> _CleanExtractExecution:
     source_zip_exists = paths.source_zip.is_file()
-    source_zip_digest = _sha256_file(paths.source_zip) if source_zip_exists else ""
+    source_zip_digest = sha256_file(paths.source_zip) if source_zip_exists else ""
     extract_status, extract_summary = _extract_zip(paths.source_zip, paths.extract_parent, paths.extract_root)
     command_results = _clean_extract_commands(request, paths, extract_status)
 
@@ -673,7 +665,7 @@ def reusable_report_diagnostics(
     build_context = _build_context(request)
     paths = _extract_paths(request, build_context.policy)
     source_zip_exists = paths.source_zip.is_file()
-    source_zip_digest = _sha256_file(paths.source_zip) if source_zip_exists else ""
+    source_zip_digest = sha256_file(paths.source_zip) if source_zip_exists else ""
     expected_input_fingerprints = _canonical_envelope(
         request,
         build_context,
