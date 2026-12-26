@@ -193,7 +193,7 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
             path.write_text(text, encoding="utf-8")
 
     def test_reachability_follows_every_kind_of_entry_point_and_use(self) -> None:
-        flat_names = ("made", "aliased")
+        flat_names = ("made", "aliased", "alias_member")
         files = {
             "ops/script-flat-import-aliases.json": json.dumps(
                 {"aliases": [{"canonical_module": f"ops.scripts.core.{name}"} for name in flat_names]}
@@ -239,7 +239,7 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
                 "        from ops.scripts.core import shown_by_step\n"
                 "        PY\n"
                 "    - shell: python\n"
-                "      run: import ops.scripts.core.python_step\n"
+                "      run: import ops.scripts.core.python_step, never_run\n"
                 "    - run: ${{ matrix.python }} -m ops.scripts.core.matrix_step\n"
                 "    - run: python run_report.py && python -m checks.report && python .github/scripts/step.py\n"
                 "    - run: python tests/run_x.py; python -P -m never_run; cd docs && python -m never_run\n"
@@ -294,19 +294,23 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
             ".github/workflows/examples/ci.yml": (
                 "jobs:\n  x:\n    steps:\n    - run: python -m ops.scripts.core.example_step\n"
             ),
-            "tools/check.py": "\ufefffrom ops.scripts.core import tool_part\n",
+            "tools/check.py": (
+                "\ufefffrom ops.scripts.core import tool_part\nfrom ops.scripts.alias_member import value\n"
+            ),
             "tools/nested/__init__.py": "",
             "tools/nested/check.py": "from ops.scripts.core import nested_tool_part\n",
             "tests/test_x.py": "from ops.scripts.core import only_tested\n",
             "ops/scripts/__init__.py": "",
             "ops/scripts/core/__init__.py": "from . import package_part\n",
             "ops/scripts/core/made.py": (
+                "import shared.part\n"
                 "def main():\n"
                 "    from .lazy import value\n"
                 '    print([PYTHON, "-m", "ops.scripts.core.only_named"])\n'
                 '    run([PYTHON, "-m", "ops.scripts.core.started_by_name"])\n'
             ),
-            "ops/scripts/core/console.py": "import ops.scripts.release.absolute, shared.part\n",
+            # A console script is started from another folder.
+            "ops/scripts/core/console.py": "import ops.scripts.release.absolute, never_run\n",
             "shared/part.py": "import ops.scripts.core.through_shared\n",
             "ops/scripts/release/absolute.py": "",
         }
@@ -316,7 +320,7 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
             "argument_part", "python_step", "matrix_step", "file_part",
             "workflow_shell", "step_shell", "job_shell", "job_directory",
             "root_file", "root_part", "local_package", "local_part", "beside_part", "other_folder",
-            "through_shared", "root_helper", "script_helper",
+            "through_shared", "root_helper", "script_helper", "alias_member",
         )
         # The text names these modules, but nothing runs or can import them. For
         # "started_by_name" that cannot be told from the text, so it needs a reason.

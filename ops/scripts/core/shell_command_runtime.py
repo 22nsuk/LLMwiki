@@ -23,10 +23,11 @@ SHELL_KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until"
 WORD_ENDS = " \t\n;&|()<>"
 # A redirection up to the word behind it, with the number of what it redirects. "<(" is none.
 REDIRECTION_RE = re.compile(r"(\d+|\{\w+\})?(<<<|<<-?|<>|<&|>&|>>|>\||[<>](?!\())|&>>?")
+BACKQUOTED_RE = re.compile(r"`((?:[^`\\]|\\.)*)", re.DOTALL)
 ANSI_QUOTED_RE = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.DOTALL)
 # An odd number of backslashes at the end.
 CONTINUED_LINE_RE = re.compile(r"(?<!\\)(?:\\\\)*\\\Z")
-ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*\+?=.*", re.DOTALL)
+ASSIGNMENT_RE = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=.*", re.DOTALL)
 ARRAY_NAME_RE = re.compile(r"[A-Za-z_]\w*\+?=")
 # The one script here that runs the command behind "--" in its arguments.
 COMMAND_RUNNERS = frozenset(
@@ -80,6 +81,8 @@ class _ShellReader:
         self.index = 0
         self.commands: list[ShellCommand] = []
         self.awaited: list[_Redirection] = []
+        # Where "((" turned out to be no arithmetic. Asked again at every level, the time would double.
+        self.subshells: set[int] = set()
 
     def read_until(self, closer: str) -> None:
         command = self._new_command()
@@ -152,7 +155,9 @@ class _ShellReader:
     def _pass_arithmetic(self) -> bool:
         """Pass over "((1 + 1))", where only substitutions run. "((a); b)" is no arithmetic."""
         start, before, depth = self.index, len(self.commands), 0
-        while self.text.startswith("((", start) and self.index < len(self.text):
+        if start in self.subshells or not self.text.startswith("((", start):
+            return False
+        while self.index < len(self.text):
             char = self.text[self.index]
             if char not in "()":
                 self._piece(quoted=True)
@@ -164,6 +169,7 @@ class _ShellReader:
             if depth == 1 and self.index > start + 1 and self.text[self.index : self.index + 1] != ")":
                 break
         self.index = start
+        self.subshells.add(start)
         del self.commands[before:]
         return False
 
@@ -196,11 +202,15 @@ class _ShellReader:
         if self.text.startswith("${", start):
             self.index += 1
             while self.index < len(self.text) and self.text[self.index] != "}":
-                self._piece(quoted=quoted)
+                self._piece(quoted=quoted and self.text[self.index] != '"')  # Which opens a string here.
             self.index += 1
             return self.text[start : self.index]
-        if char == "`":
-            self.read_until("`")
+        if found := BACKQUOTED_RE.match(self.text, start):
+            # A backslash gives the text inside its own backquotes.
+            inside = _ShellReader(re.sub(r'\\([`\\$"])' if quoted else r"\\([`\\$])", r"\1", found[1]))
+            inside.read_until("")
+            self.commands.extend(inside.commands)
+            self.index = found.end() + 1
             return self.text[start : self.index]
         if self.text.startswith("(", self.index) and (char == "$" or (char in "<>" and not quoted)):
             if char != "$" or not self._pass_arithmetic():

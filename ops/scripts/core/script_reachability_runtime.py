@@ -94,8 +94,9 @@ class PythonImports:
 
         "from name import member" loads a module of that name unless ``name`` has an attribute of it.
         """
-        name = f"{name}.{member}" if member else name
         name = self._flat_names.get(name, name)
+        if member:
+            name = self._flat_names.get(f"{name}.{member}", f"{name}.{member}")
         parts = name.split(".")
         # Behind that folder comes what is installed. Of this repository that is only "ops".
         folders = [folder for folder in (first, self._vault if parts[0] == "ops" else None) if folder]
@@ -156,7 +157,7 @@ def _starts_in_shell(shell: str, command: str) -> list[PythonStart]:
     """Return the Python that a step starts in its shell. Only sh, bash and Python are read."""
     program = Path(shell.partition(" ")[0]).name
     if program.startswith("python"):
-        return [PythonStart(code=command)]
+        return [PythonStart(code=command, searches_its_folder=False)]  # A script in a folder of the runner.
     return list(python_starts(command)) if program in {"sh", "bash"} else []
 
 
@@ -193,7 +194,7 @@ def _entry_points(vault: Path, imports: PythonImports) -> Iterator[_Loaded]:
         for start in python_starts(command):
             yield from imports.of_start(start, vault)
     for target in project_scripts(vault).values():
-        yield from imports.of_name(target.split(":", maxsplit=1)[0].strip(), vault)
+        yield from imports.of_name(target.split(":", maxsplit=1)[0].strip(), first=None)
     for path in _files_that_github_runs(vault):
         with path.open("rb") as stream:
             for starts, directory in _starts_in_steps(yaml.safe_load(stream)):

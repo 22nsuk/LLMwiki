@@ -90,6 +90,10 @@ def _started_by_bash(text: str, folder: Path) -> str:
         f"echo $((1 + $({RUN} > /dev/null; echo 1)))",
         f"(({RUN}); true)",
         f"echo $'it\\'s'; {RUN}",
+        f"echo `echo \\`{RUN}\\``",
+        f'echo "`{RUN} \\"a b\\"`"',
+        f'echo "${{x:-"}}"}}"; {RUN}',
+        f"a[1]=x {RUN}",
         # Without a quote in its delimiter a here-document is no text.
         f"cat <<END\n$({RUN})\nEND\n",
         f"cat <<-END\n\t'`{RUN}`'\n\tEND\n",
@@ -201,6 +205,14 @@ def test_the_goal_runner_runs_the_command_behind_the_dashes(runner: str) -> None
         PythonStart(file=runner) if is_file else PythonStart(module=runner),
         PythonStart(module="ops.x"),
     ]
+
+
+def test_deep_nesting_does_not_double_the_time_at_each_level() -> None:
+    text = RUN
+    for _ in range(40):
+        text = f"echo $(({text}); true)"
+
+    assert list(python_starts(text)) == [PythonStart(module="ops.x")]
 
 
 def test_input_of_a_python_file_is_not_code() -> None:
