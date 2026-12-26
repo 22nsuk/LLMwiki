@@ -4,6 +4,9 @@ import tomllib
 import unittest
 from pathlib import Path
 
+from ops.scripts.registry.raw_registry_cross_environment_evidence_bundle import (
+    DEFAULT_EXPECTED_PROFILES,
+)
 from tests.workflow_static_helpers import (
     PINNED_ATTEST_BUILD_PROVENANCE_ACTION,
     PINNED_DOWNLOAD_ARTIFACT_ACTION,
@@ -243,7 +246,7 @@ class ReleaseWorkflowStaticTests(unittest.TestCase):
         self.assertIn(_job(ci, "raw-registry-cross-environment-evidence")["name"], singleton_checks)
         self.assertEqual(
             {check for check in singleton_checks if check.startswith("raw-registry-cross-env / ")},
-            {"raw-registry-cross-env / linux-c-utf8", "raw-registry-cross-env / windows-utf8"},
+            {f"raw-registry-cross-env / {profile}" for profile in DEFAULT_EXPECTED_PROFILES},
         )
         self.assertIn(_job(ci, "supply-chain-gate")["name"], singleton_checks)
         codeql_name = str(_job(codeql, "analyze")["name"]).replace(

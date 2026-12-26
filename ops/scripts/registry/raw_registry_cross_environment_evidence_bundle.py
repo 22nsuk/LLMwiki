@@ -33,7 +33,9 @@ SOURCE_COMMAND = (
     "--vault . --reports-dir ops/reports "
     "--out ops/reports/raw-registry-cross-environment-evidence-bundle.json"
 )
-DEFAULT_EXPECTED_PROFILES = ("linux-c-utf8", "windows-utf8", "macos-utf8")
+# macOS is not here because GitHub often has no runner for it. A macOS report that
+# is there is bundled and judged like the others.
+DEFAULT_EXPECTED_PROFILES = ("linux-c-utf8", "windows-utf8")
 REPORT_PREFIX = "raw-registry-cross-environment-matrix-"
 REPORT_SUFFIX = ".json"
 
@@ -128,7 +130,7 @@ def _single_matrix_fallback_diagnostic(vault: Path, reports_dir: str | Path) -> 
         _safe_input_path(vault, single_matrix_path),
         (
             "legacy single cross-environment matrix exists; collect per-profile "
-            "raw-registry-cross-environment-matrix-{linux-c-utf8,windows-utf8,macos-utf8}.json "
+            "raw-registry-cross-environment-matrix-{linux-c-utf8,windows-utf8}.json "
             "reports for portability evidence bundle completeness"
         ),
         severity="info",
@@ -281,9 +283,13 @@ def _bundle_status(evidence: list[dict[str, Any]], diagnostics: list[dict[str, s
     return "pass"
 
 
-def _summary(evidence: list[dict[str, Any]], diagnostics: list[dict[str, str]]) -> dict[str, int]:
+def _summary(
+    expected_profiles: tuple[str, ...],
+    evidence: list[dict[str, Any]],
+    diagnostics: list[dict[str, str]],
+) -> dict[str, int]:
     return {
-        "expected_profile_count": len(evidence),
+        "expected_profile_count": len(expected_profiles),
         "report_count": sum(1 for item in evidence if item["exists"]),
         "valid_report_count": sum(1 for item in evidence if item["load_status"] == "ok"),
         "missing_report_count": sum(1 for item in evidence if item["load_status"] == "missing"),
@@ -380,7 +386,7 @@ def build_evidence_bundle(
         "status": status,
         "reports_dir": report_path(vault, _resolve_input_path(vault, reports_dir)),
         "expected_profiles": list(expected_profiles),
-        "summary": _summary(evidence, diagnostics),
+        "summary": _summary(expected_profiles, evidence, diagnostics),
         "evidence": evidence,
         "diagnostics": diagnostics,
         "failure_causes": _failure_causes(diagnostics),
