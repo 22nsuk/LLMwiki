@@ -302,7 +302,8 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
                 '    print([PYTHON, "-m", "ops.scripts.core.only_named"])\n'
                 '    run([PYTHON, "-m", "ops.scripts.core.started_by_name"])\n'
             ),
-            "ops/scripts/core/console.py": "import ops.scripts.release.absolute\n",
+            "ops/scripts/core/console.py": "import ops.scripts.release.absolute, shared.part\n",
+            "shared/part.py": "import ops.scripts.core.through_shared\n",
             "ops/scripts/release/absolute.py": "",
         }
         used = (
@@ -311,6 +312,7 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
             "argument_part", "python_step", "matrix_step", "file_part",
             "workflow_shell", "step_shell", "job_shell", "job_directory",
             "root_file", "root_part", "local_package", "local_part", "beside_part", "other_folder",
+            "through_shared",
         )
         # The text names these modules, but nothing runs or can import them. For
         # "started_by_name" that cannot be told from the text, so it needs a reason.

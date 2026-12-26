@@ -44,8 +44,8 @@ def _referenced_names(path: Path, package: list[str]) -> set[str]:
     return _names_in_tree(ast.parse(path.read_bytes(), filename=str(path)), package)
 
 
-class _EntryPoints:
-    """The names that run or are imported, followed through the Python files outside ops/scripts.
+class _Names:
+    """Names that run or are imported, followed through the Python files outside ops/scripts.
 
     Such a file is no module that needs an entry point, but what it imports runs
     with it. Tests are not followed.
@@ -133,7 +133,7 @@ def _starts_in_steps(document: Any) -> Iterator[tuple[list[PythonStart], str]]:
 
 
 def _entry_point_names(vault: Path) -> set[str]:
-    entry_points = _EntryPoints(vault)
+    entry_points = _Names(vault)
     for _target, command in makefile_commands(vault):
         entry_points.add_starts(python_starts(command))
     for target in project_scripts(vault).values():
@@ -198,5 +198,8 @@ def scan_script_references(vault: Path) -> ScriptReferences:
         parent = module.rpartition(".")[0]
         package = module if module in packages else parent
         # Importing a module runs the packages above it first.
-        uses[module] = known({parent, *_referenced_names(path, package.split("."))})
+        used = _Names(resolved_vault)
+        for name in {parent, *_referenced_names(path, package.split("."))}:
+            used.add_name(name, resolved_vault)
+        uses[module] = known(used.names)
     return ScriptReferences(known(_entry_point_names(resolved_vault)), uses, packages)
