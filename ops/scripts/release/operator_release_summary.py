@@ -448,7 +448,7 @@ def _source_zip(vault: Path, batch_manifest: dict[str, Any], load_status: str) -
     expected_sha256 = str(distribution.get("sha256", "")).strip()
     zip_path = vault / rel_path if rel_path else Path()
     file_exists = bool(rel_path) and zip_path.is_file()
-    actual_sha256 = sha256_file(zip_path) if file_exists else ""
+    actual_sha256 = _sha256_file_or_missing(zip_path) if file_exists else ""
     file_digest_matches_batch = bool(expected_sha256) and actual_sha256 == expected_sha256
     if distribution_status == "materialized" and path_matches and content_matches and file_digest_matches_batch:
         status = "match"

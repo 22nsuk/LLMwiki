@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from ops.scripts.core.artifact_binding_runtime import binding_file_digest
 from ops.scripts.core.runtime_context import RuntimeContext
@@ -385,6 +386,23 @@ class OperatorReleaseSummaryTests(unittest.TestCase):
         self.assertEqual(report["tmp_json_policy_status"], "clean")
         self.assertEqual(report["artifact_digest_policy_status"], "match")
         self.assertIn("source_zip=drift", report["operator_summary"])
+        self.assertEqual(validate_with_schema(report, load_schema(SCHEMA_PATH)), [])
+
+    def test_operator_summary_reports_drift_when_the_source_zip_goes_away_while_it_is_checked(self) -> None:
+        source_zip = self.vault / "build" / "release" / "LLMwiki-source.zip"
+        is_file = Path.is_file
+
+        def there_only_once(path: Path) -> bool:
+            there = is_file(path)
+            if path == source_zip:
+                path.unlink(missing_ok=True)
+            return there
+
+        with patch.object(Path, "is_file", there_only_once):
+            report = build_report(self.vault, context=fixed_context())
+
+        self.assertEqual(report["source_zip"]["status"], "drift")
+        self.assertEqual(report["source_zip"]["actual_sha256"], "missing")
         self.assertEqual(validate_with_schema(report, load_schema(SCHEMA_PATH)), [])
 
     def test_v1_batch_manifest_is_not_reused_as_current_authority(self) -> None:
