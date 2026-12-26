@@ -154,10 +154,13 @@ def describe_output_file(path: Path) -> dict[str, Any]:
             "sha256": "",
         }
 
+    # The size is taken after the digest. A file that is removed while it is read
+    # is then an error, and one that grows is not reported with its earlier size.
+    digest = sha256_file(path)
     return {
         "exists": True,
         "size_bytes": path.stat().st_size,
-        "sha256": sha256_file(path),
+        "sha256": digest,
     }
 
 
