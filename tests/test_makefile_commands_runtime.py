@@ -112,6 +112,68 @@ include mk/more.mk
 """
 
 
+# In a value every space counts, and so does each backslash in front of a "#".
+SPACE_AND_COMMENTS = r"""
+EMPTY =
+WHICH = $(NAME)
+NAME = part # a comment
+SPACE := $(EMPTY) $(EMPTY)
+HASH = a\#b\\# a comment
+MORE	 =	 x  \
+  \
+	y\\\
+z	
+MORE += $(EMPTY)
+MORE +=
+LATER =
+LATER += first
+define TEXT
+  one $(1) # stays \
+    joined
+define INNER
+endef
+	endef
+endef # a comment
+define TEXT_AGAIN
+$(TEXT)
+endef
+export SHOWN = [$(SPACE)] # a comment ; no recipe
+t: OWN = x ; y # a comment
+t: NAME +=
+t : $(if ,:;#) d \
+ d ; echo inline [$(NAME)] # for the shell
+	echo [$(NAME)_x] [$(SPACE)] [$(HASH)] [$(MORE)] [$(LATER)] [$(SHOWN)] [$(OWN)]
+	echo $(call TEXT_AGAIN,a \
+	   b) \
+	   c # for the shell
+d:
+	echo $(NAME)_x
+ifeq ($(NAME),part)
+	echo only when given
+endif
+ifeq ( part  , part )
+	echo never
+endif
+ifeq ($(EMPTY)part  ,  $(EMPTY)part)
+	echo once
+endif
+ifeq "$(NAME)" "part "
+	echo with its space
+endif
+ifdef $(EMPTY)EMPTY
+	echo only when given
+endif
+ifdef $(WHICH)
+	echo only when given
+endif
+part = set
+e:
+ifdef $(WHICH)
+	echo set
+endif
+"""
+
+
 def _run_make(vault: Path, *arguments: str) -> str:
     if MAKE is None:
         pytest.skip("make is not installed")
@@ -162,6 +224,21 @@ def test_the_commands_are_those_that_make_runs(tmp_path: Path) -> None:
 
     assert len(expected) > 40
     assert _commands_read_here(tmp_path) == expected
+
+
+def test_space_and_comments_are_those_of_make(tmp_path: Path) -> None:
+    (tmp_path / "Makefile").write_bytes(SPACE_AND_COMMENTS.replace("endif\n", "endif\r\n").encode())
+
+    made = {
+        command
+        for name, empty, target in product([[], ["NAME=$${NAME}"]], [[], ["EMPTY=$${EMPTY}"]], "tde")
+        for command in _lines(_run_make(tmp_path, "-n", *name, *empty, target))
+        if not command.startswith("make: ")
+    }
+
+    assert len(made) > 12
+    # Only a given value, "NAME=part" for example, makes the other side of these conditions hold.
+    assert {command for _target, command in makefile_commands(tmp_path)} == made | {"echo only when given"}
 
 
 def test_a_tested_variable_is_the_one_of_the_makefile_or_a_given_one(tmp_path: Path) -> None:

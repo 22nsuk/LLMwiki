@@ -12,7 +12,8 @@ that it prints for every goal and every side of the conditions.
 
 Three things have no answer here and become a word such as "${PYTHON}": PYTHON,
 whose value asks Make which interpreter there is, what Make itself provides, such
-as MAKE, and functions other than "call". A statement that this reader does not
+as MAKE, and functions other than "call". Space is kept as Make keeps it, since "$(NAME)_x" is two
+words when the value of NAME ends in a space. A statement that this reader does not
 know is an error.
 """
 
@@ -21,29 +22,31 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from itertools import takewhile
 from pathlib import Path
 
 from .shell_command_runtime import python_starts
 
+# White space for Make. Python also counts other characters as such, a no-break space for example.
+SPACE = " \t\n\v\f\r"
+WORD_RE = re.compile(r"\S+", re.ASCII)
 _OPERATOR = r"(?P<operator>:{1,3}=|[?+!]?=)"
 _NAME = r"(?P<name>[^\s:#=?+!$]+)"
-ASSIGNMENT_RE = re.compile(rf"(?:export\s+)*{_NAME}\s*{_OPERATOR}\s*(?P<value>.*)", re.DOTALL)
-DEFINITION_RE = re.compile(rf"define\s+{_NAME}\s*{_OPERATOR}?")
-CONDITION_RE = re.compile(r"(?P<side>else\s+)?if(?P<negated>n?)(?P<kind>eq|def)\b\s*(?P<test>.*)")
+ASSIGNMENT_RE = re.compile(rf"\s*(?:export\s+)*{_NAME}\s*{_OPERATOR}\s*(?P<value>.*)", re.ASCII | re.DOTALL)
+# A line of a definition that opens or ends one, unless a tab comes first.
+DEFINITION_LEVEL_RE = re.compile(r"(?!\t)\s*(?P<word>define|endef)(?![^ \t])", re.ASCII)
+DEFINITION_RE = re.compile(rf"define\s+{_NAME}\s*{_OPERATOR}?", re.ASCII)
+CONDITION_RE = re.compile(r"(?P<side>else\s+)?if(?P<negated>n?)(?P<kind>eq|def)\b\s*(?P<test>.*)", re.ASCII)
 # The first comma that stands in no parentheses parts the two sides.
-EQUALITY_RE = re.compile(r"\(((?:[^(),]|\([^()]*\))*),(.*)\)|(['\"])(.*)\3\s*(['\"])(.*)\5")
-RULE_RE = re.compile(
-    r"(?P<targets>(?:\$\([^()]*\)|\$[^(:=#]|[^:=#$])+)(?P<colons>::?)(?!=)(?P<rest>.*)", re.DOTALL
-)
-INCLUDE_RE = re.compile(r"(?P<optional>-|s)?include\s+(?P<paths>.+)")
-EXPORT_RE = re.compile(r"(?:un)?export\s+(?P<names>.+)")
+EQUALITY_RE = re.compile(r"\(((?:[^(),]|\([^()]*\))*),(.*)\)|(['\"])(.*)\3\s*(['\"])(.*)\5", re.ASCII)
+INCLUDE_RE = re.compile(r"(?P<optional>-|s)?include\s+(?P<paths>.+)", re.ASCII)
+EXPORT_RE = re.compile(r"(?:un)?export\s+(?P<names>.+)", re.ASCII)
 # Nothing here needs these, so they are not read: "TARGET: private NAME = value" for example.
 NOT_READ_RE = re.compile(r"\s*(?:(?:private|override|undefine)\s|\$\((?:eval|foreach|call)\b)")
 # Statements that change no command.
 PASSED_OVER_RE = re.compile(r"vpath\b.*|(?:un)?export|\$\((?:info|warning|error)\b.*", re.DOTALL)
 # An odd number of backslashes at the end: the last one is not itself escaped.
-CONTINUED_RE = re.compile(r"(?<!\\)(?:\\\\)*\\$")
+CONTINUED_RE = re.compile(r"(?<!\\)(?:\\\\)*\\\Z")
+CONTINUATION_RE = re.compile(r"(?:(?<![ \t])[ \t]+|(?<!\\)(?P<slashes>(?:\\\\)*))(?:\\\n[ \t]*)+")
 LINE_BREAK_RE = re.compile(r"(?<!\\)((?:\\\\)*)\n")
 # "$$", which is a "$" for the shell, "$(NAME)", "${NAME}", "$N" and "$(call NAME,...)".
 REFERENCE_RE = re.compile(
@@ -52,7 +55,7 @@ REFERENCE_RE = re.compile(
 )
 COMMA_RE = re.compile(r",(?![^()]*\))")
 TARGET_RE = re.compile(r"\$\$|\$@|\$\(@\)")
-DOLLAR_RE = re.compile(r"\$\$|\$(?P<opener>[({])(?P<word>[^\s(){}:,]*)|\$.")
+REFERENCE_WORD_RE = re.compile(r"\$[({]([^\s(){}:,]+)")
 # With one of these a recipe would have to be read in another way.
 CHANGES_RECIPES = frozenset({".ONESHELL", ".RECIPEPREFIX", ".SECONDEXPANSION", ".SHELLFLAGS", "SHELL"})
 LEFT_AS_WRITTEN = frozenset(
@@ -74,10 +77,77 @@ def _logical_lines(text: str) -> Iterator[str]:
         yield line
 
 
+def _parts(text: str) -> Iterator[tuple[str, str]]:
+    """Yield each reference, such as "$(NAME)", "$N" or "$$", behind the text in front of it, and then the rest."""
+    place = 0
+    while (start := text.find("$", place)) >= 0:
+        opener = text[start + 1 : start + 2]
+        closer = {"(": ")", "{": "}"}.get(opener)
+        end = start + 2
+        depth = 1 if closer else 0
+        while depth and end < len(text):
+            depth += {opener: 1, closer: -1}.get(text[end], 0)
+            end += 1
+        yield text[place:start], text[start:end]
+        place = end
+    yield text[place:], ""
+
+
+def _cut(text: str, stops: str) -> tuple[str, str]:
+    """Part a text in front of the first of these characters that is neither in a reference nor escaped.
+
+    In front of such a character two backslashes stand for one, and a single one escapes it.
+    """
+    kept: list[str] = []
+    place = 0
+    for before, reference in _parts(text):
+        done = 0
+        for match in re.finditer(rf"(?<!\\)(?P<slashes>\\*)[{stops}]", before):
+            pairs, escaped = divmod(len(match["slashes"]), 2)
+            kept.append(before[done : match.start()] + "\\" * pairs)
+            if not escaped:
+                return "".join(kept), text[place + match.end() - 1 :]
+            done = match.end() - 1
+        kept += [before[done:], reference]
+        place += len(before) + len(reference)
+    return "".join(kept), ""
+
+
+def _may_be(text: str, value: str) -> bool:
+    """Tell whether a text could be this value, with anything in the place of its references."""
+    pattern = ".*".join(re.escape(before) for before, _reference in _parts(text))
+    return re.fullmatch(pattern, value, re.DOTALL) is not None
+
+
+def _joined(text: str) -> str:
+    """Join a continued line, as Make does outside recipes."""
+    return CONTINUATION_RE.sub(lambda match: (match["slashes"] or "")[::2] + " ", text)
+
+
+def _with_references_in_one_line(recipe: str) -> str:
+    """Join a recipe line where it is continued inside a reference. Elsewhere the shell joins it."""
+    return "".join(before + _joined(reference) for before, reference in _parts(recipe))
+
+
+def _definition(first: str, lines: Iterator[str]) -> str:
+    """Return a definition up to its "endef". The definitions inside it are a part of its text."""
+    taken = [first]
+    depth = 1
+    for line in lines:
+        if level := DEFINITION_LEVEL_RE.match(line):
+            depth += 1 if level["word"] == "define" else -1
+        if not depth:
+            break
+        taken.append(_joined(line))
+    return "\n".join(taken)
+
+
 def _one_line(text: str) -> str:
-    """Join a continued line and drop its comment, as Make does outside recipes."""
-    joined = re.sub(r"\s*\\\n\s*", " ", text)
-    return re.split(r"(?<!\\)#", joined, maxsplit=1)[0].strip().replace("\\#", "#")
+    """Join a continued line and drop its comment.
+
+    Space in front of the comment stays, since it belongs to the value of a variable.
+    """
+    return _cut(_joined(text), "#")[0]
 
 
 def _side(sides: Sides, condition: Condition) -> bool | None:
@@ -151,11 +221,11 @@ class MakefileReader:
                 self._read_file(vault / "Makefile")
 
     def _read_file(self, path: Path) -> None:
-        lines = _logical_lines(path.read_text(encoding="utf-8-sig"))
+        lines = _logical_lines(path.read_bytes().decode("utf-8-sig").replace("\r\n", "\n"))
         # What each statement left open for the recipe lines under it, the last one first.
         opened: list[tuple[list[_Rule], Sides]] = []
         for line in lines:
-            text = _one_line(line)
+            text = _one_line(line).strip(SPACE)
             ways = self._conditions[-1][0] if self._conditions else [{}]
             if line.startswith("\t") and any(rules for rules, _sides in opened):
                 for sides in ways:
@@ -163,7 +233,7 @@ class MakefileReader:
             # Blank lines, comments and conditions leave a rule open. All else ends it.
             elif text and not self._read_condition(text, ways):
                 if DEFINITION_RE.fullmatch(text):
-                    line = "\n".join([text, *takewhile(lambda part: _one_line(part) != "endef", lines)])
+                    line = _definition(text, lines)
                 for sides in ways:
                     rules = self._read_statement(line, text, sides)
                     if rules is None or CHANGES_RECIPES & (self.rules.keys() | self.settings.keys()):
@@ -192,19 +262,26 @@ class MakefileReader:
     def _test(self, kind: str, test: str, sides: Sides) -> Iterator[tuple[bool, Sides]]:
         """Yield the ways to decide a condition, and whether it holds."""
         if kind == "def":
-            for held, way in self._values(test, (), sides):
-                if held != f"$({test})":
-                    yield bool(held), way
+            for text, before in self.expand(test, (), sides):
+                name = text.strip(SPACE)
+                if "$" in name:  # A given value that is not known names a variable, set or not.
+                    yield from ((is_set, last) for last, is_set in _decide(before, {(f"{name} is set", ""): True}))
                     continue
-                yield from ((not empty, last) for last, empty in _decide(way, {(held, ""): True}))
+                for held, way in self._values(name, (), before):
+                    if held != f"$({name})":
+                        yield bool(held), way
+                        continue
+                    yield from ((not empty, last) for last, empty in _decide(way, {(held, ""): True}))
             return
         pieces = EQUALITY_RE.fullmatch(test)
         if pieces is None:
             raise ValueError(f"cannot read this condition of the Makefile: {test}")
-        for first, way in self.expand(pieces[1] or pieces[4] or "", (), sides):
-            for second, last in self.expand(pieces[2] or pieces[6] or "", (), way):
-                tested, value = sorted((first.strip(), second.strip()), key=lambda side: "$" not in side)
-                if tested == value or "$" not in tested:
+        # Only the space around the comma does not count.
+        sides_as_written = (pieces[4], pieces[6]) if pieces[1] is None else (pieces[1].rstrip(SPACE), pieces[2].lstrip(SPACE))
+        for first, way in self.expand(sides_as_written[0], (), sides):
+            for second, last in self.expand(sides_as_written[1], (), way):
+                tested, value = sorted((first, second), key=lambda side: "$" not in side)
+                if tested == value or ("$" not in value and not _may_be(tested, value)):
                     yield tested == value, last
                     continue
                 yield from ((equal, final) for final, equal in _decide(last, {(tested, value): True}))
@@ -222,17 +299,17 @@ class MakefileReader:
         """Read a line that is no recipe. Return the rules that it opens, or None if it is not understood."""
         if definition := DEFINITION_RE.fullmatch(text):
             self._set(definition["name"], definition["operator"] or "=", line.partition("\n")[2], sides)
-        elif assignment := ASSIGNMENT_RE.fullmatch(text):
+        elif assignment := ASSIGNMENT_RE.fullmatch(_one_line(line)):
             self._set(assignment["name"], assignment["operator"], assignment["value"], sides)
         elif exported := EXPORT_RE.fullmatch(text):
             # To Make a new name is empty from here on, so a "?=" below sets nothing.
-            for name in exported["names"].split():
+            for name in WORD_RE.findall(exported["names"]):
                 self._set(name, "?:=", "", sides)
         elif included := INCLUDE_RE.fullmatch(text):
             for paths, way in self.expand(included["paths"], (), sides):
                 if "$" in paths:
                     return None
-                for path in paths.split():
+                for path in WORD_RE.findall(paths):
                     self._include(path, way, optional=included["optional"] is not None)
         elif not PASSED_OVER_RE.fullmatch(text):
             return self._read_rule(line, sides)
@@ -248,28 +325,32 @@ class MakefileReader:
         self._conditions.pop()
 
     def _read_rule(self, line: str, sides: Sides) -> list[_Rule] | None:
-        rule = RULE_RE.match(line)
-        if rule is None or NOT_READ_RE.match(rule["targets"]) or NOT_READ_RE.match(rule["rest"]):
+        # The recipe behind a ";" is for the shell, with its comments. A comment in front holds no recipe.
+        statement, inline = _cut(line, ";#")
+        targets, needs_text = _cut(_joined(statement), ":=")
+        if not needs_text.startswith(":") or NOT_READ_RE.match(targets):
             return None
-        own = ASSIGNMENT_RE.fullmatch(_one_line(rule["rest"]))
-        inline = ";" in rule["rest"].split("#")[0]
-        needs_text = "" if own else _one_line(rule["rest"].partition(";")[0] if inline else rule["rest"])
+        separate = needs_text.startswith("::")
+        needs_text = needs_text.lstrip(":")
+        if needs_text.startswith("=") or NOT_READ_RE.match(needs_text):
+            return None
+        own = ASSIGNMENT_RE.fullmatch(needs_text + (_joined(inline) if inline.startswith(";") else ""))
         opened: list[_Rule] = []
-        for names, way in self.expand(_one_line(rule["targets"]), (), sides):
+        for names, way in self.expand(targets, (), sides):
             if own and "%" in names:
                 return None
             if own:
-                for target in names.split():
+                for target in WORD_RE.findall(names):
                     self._set(own["name"], own["operator"], own["value"], way, target)
                 continue
             for needs, last in self.expand(needs_text, (), way):
-                for target in names.split():
-                    read = _Rule(_needs_of(target, needs), last, rule["colons"] == "::")
+                for target in WORD_RE.findall(names):
+                    read = _Rule(_needs_of(target, needs), last, separate)
                     self.rules.setdefault(target, []).append(read)
                     opened.append(read)
-        if inline:
+        if inline.startswith(";"):
             for read in opened:
-                read.recipe.append((rule["rest"].partition(";")[2], read.sides))
+                read.recipe.append((inline[1:].replace("\\\n\t", "\\\n"), read.sides))
         return opened
 
     def _set(self, name: str, operator: str, value: str, sides: Sides, target: str = "") -> None:
@@ -315,7 +396,10 @@ class MakefileReader:
             for way, holds in _decide(sides, setting.sides):
                 now = held
                 if holds:
-                    now = f"{held} {setting.value}" if setting.appends and held is not None else setting.value
+                    now = setting.value
+                    # An empty value adds nothing, except to the variable of one target.
+                    if setting.appends and held:
+                        now = f"{held} {now}" if now or setting.target else held
                 yield from after(place + 1, now, way)
 
         return after(0, None, sides)
@@ -394,7 +478,7 @@ class MakefileReader:
         found: dict[tuple[str, str], None] = {}
         for target, made_for, sides in self._ways():
             for line, way in self._recipe_lines(self.rules[target], sides):
-                for first, last in self.expand(line, made_for, way):
+                for first, last in self.expand(_with_references_in_one_line(line), made_for, way):
                     # The end of a line may decide what a given value at its start is.
                     text, _last = next(self.expand(first, made_for, last))
                     for command in LINE_BREAK_RE.sub("\\1\0", text).split("\0"):
@@ -415,30 +499,24 @@ def _as_the_shell_gets_it(text: str) -> str:
     The text inside a function is not for the shell: "$(info a; b)" runs no b.
     """
     pieces: list[str] = []
-    place = 0
-    while match := DOLLAR_RE.search(text, place):
-        pieces.append(text[place : match.start()])
-        place = match.end()
-        if match[0] == "$$":
+    for before, reference in _parts(text):
+        pieces.append(before)
+        if reference == "$$":
             pieces.append("$")
-            continue
-        pieces.append(f"${{{match['word'] or 'automatic'}}}")
-        opener = match["opener"]
-        depth = 1 if opener else 0
-        while depth and place < len(text):
-            depth += {opener: 1, {"(": ")", "{": "}"}[opener]: -1}.get(text[place], 0)
-            place += 1
-    return "".join([*pieces, text[place:]])
+        elif reference:
+            word = REFERENCE_WORD_RE.match(reference)
+            pieces.append(f"${{{word[1] if word else 'automatic'}}}")
+    return "".join(pieces)
 
 
 def _needs_of(target: str, needs: str) -> list[str]:
     """Return what a target needs. In "a.o b.o: %.o: %.c" that depends on its name."""
     pattern, separator, listed = needs.partition(":")
     if not separator:
-        return needs.replace("|", " ").split()
-    before, _, behind = pattern.strip().partition("%")
+        return WORD_RE.findall(needs.replace("|", " "))
+    before, _, behind = pattern.strip(SPACE).partition("%")
     stem = target.removeprefix(before).removesuffix(behind)
-    return listed.replace("|", " ").replace("%", stem).split()
+    return WORD_RE.findall(listed.replace("|", " ").replace("%", stem))
 
 
 def makefile_commands(vault: Path) -> list[tuple[str, str]]:
