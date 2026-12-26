@@ -67,6 +67,9 @@
 - The external report action matrix recommends only Make targets that exist, and
   the queue-unblock proposal for `mutation_proposal_runtime` names the test files
   that hold its tests instead of one that ran none.
+- The macOS profile of the raw registry matrix is no longer a required check,
+  because GitHub often has no runner for it. The evidence bundle passes without
+  the macOS report. A macOS report that exists and fails still fails it.
 - A test names every module under `ops/scripts` that no command starts and no
   other file imports, unless the test gives a reason for keeping it. The
   admission check for a `rationale` is gone: the generator writes one for every
