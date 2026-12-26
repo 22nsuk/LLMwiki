@@ -172,15 +172,30 @@ def _files_that_github_runs(vault: Path) -> list[Path]:
 
 
 def _matrix_jobs(matrix: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return the jobs of a matrix. None of them, when an expression computes a part of it."""
-    if not all(isinstance(part, list) for part in matrix.values()):
+    """Return the jobs of a matrix. None of them, when an expression computes a part of it.
+
+    As GitHub documents it, the excluded jobs are taken away first. An included entry then adds
+    its values to every job of the axes, over those of an earlier entry but not over those of
+    the axes. Where it fits no job, it is one itself.
+    """
+    if "${{" in str(matrix) or not all(isinstance(part, list) for part in matrix.values()):
         return []
     axes = {name: values for name, values in matrix.items() if name not in {"include", "exclude"}}
-    jobs = [dict(zip(axes, values, strict=True)) for values in product(*axes.values())] if axes else []
-    left_out = [entry for entry in matrix.get("exclude", []) if isinstance(entry, dict)]
-    jobs = [job for job in jobs if not any(entry.items() <= job.items() for entry in left_out)]
-    # An included entry adds to a job with the same values or is a job itself.
-    return jobs + [entry for entry in matrix.get("include", []) if isinstance(entry, dict)]
+    of_axes = [dict(zip(axes, values, strict=True)) for values in product(*axes.values())] if axes else []
+    left_out = matrix.get("exclude", [])
+    jobs = [(job, dict(job)) for job in of_axes if not any(entry.items() <= job.items() for entry in left_out)]
+    apart = []
+    for entry in matrix.get("include", []):
+        fitting = [job for own, job in jobs if {**own, **entry} == {**entry, **own}]
+        for job in fitting:
+            job.update(entry)
+        if not fitting:
+            apart.append(entry)
+    return [job for _own, job in jobs] + apart
+
+
+def _with_values(text: str, job: dict[str, Any]) -> str:
+    return MATRIX_VALUE_RE.sub(lambda name: str(job.get(name[1], name[0])), text)
 
 
 def _runs_beside_windows(holder: dict[str, Any]) -> bool:
@@ -188,9 +203,8 @@ def _runs_beside_windows(holder: dict[str, Any]) -> bool:
     runner = str(holder.get("runs-on", ""))
     matrix = (holder.get("strategy") or {}).get("matrix")
     runners = [runner]
-    if (found := MATRIX_VALUE_RE.search(runner)) and isinstance(matrix, dict):
-        values = [job[found[1]] for job in _matrix_jobs(matrix) if found[1] in job]
-        runners = [f"{runner[: found.start()]}{value}{runner[found.end() :]}" for value in values]
+    if isinstance(matrix, dict) and "${{" in runner:
+        runners = [_with_values(runner, job) for job in _matrix_jobs(matrix)]
     return any("windows" not in name.lower() and "${{" not in name for name in runners)
 
 

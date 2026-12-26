@@ -55,7 +55,8 @@ otherwise:
     sets. Only `sh`, `bash` and `python` are read. A PowerShell step, also the
     default on a Windows runner, counts for nothing. The runners of a job may
     come from a matrix that is written out in it; one that is computed is not
-    known. GitHub runs the workflows that lie directly in `.github/workflows`
+    known. An `if` is not read, so in a job that also runs elsewhere, name the
+    shell of a step that is meant for Windows only. GitHub runs the workflows that lie directly in `.github/workflows`
     and a composite action's `action.yml`, so other YAML in these folders is not
     read.
   - The values of a shell array are words, not commands, and so are the lines of a

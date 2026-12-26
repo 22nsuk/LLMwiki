@@ -7,8 +7,9 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
-from ops.scripts.core.script_reachability_runtime import PythonImports
+from ops.scripts.core.script_reachability_runtime import PythonImports, _matrix_jobs
 from ops.scripts.core.shell_command_runtime import python_starts
 
 pytestmark = [pytest.mark.public, pytest.mark.report_contract]
@@ -81,3 +82,26 @@ def test_an_import_finds_the_file_that_python_loads(vault: Path, command: str) -
     found = imports.loaded_from(first for start in python_starts(command) for first in imports.of_start(start, vault))
 
     assert {path.relative_to(vault).as_posix() for path in found} == loaded
+
+
+@pytest.mark.parametrize(
+    ("matrix", "jobs"),
+    [
+        # The example in GitHub's documentation of "include".
+        (
+            "{fruit: [apple, pear], animal: [cat, dog], include: [{color: green}, {color: pink, animal: cat},"
+            " {fruit: apple, shape: circle}, {fruit: banana}, {fruit: banana, animal: cat}]}",
+            "[{fruit: apple, animal: cat, color: pink, shape: circle}, {fruit: apple, animal: dog, color: green,"
+            " shape: circle}, {fruit: pear, animal: cat, color: pink}, {fruit: pear, animal: dog, color: green},"
+            " {fruit: banana}, {fruit: banana, animal: cat}]",
+        ),
+        ("{os: [a, b], tier: [x, y], exclude: [{os: a, tier: x}, {os: b}]}", "[{os: a, tier: y}]"),
+        # The excluded jobs are gone before an entry is included.
+        ("{os: [a, b], exclude: [{os: a}], include: [{os: a}]}", "[{os: b}, {os: a}]"),
+        ("{include: [{os: a}, {os: a, tier: x}]}", "[{os: a}, {os: a, tier: x}]"),
+        ("{os: [a, b], exclude: [{os: '${{ inputs.x }}'}]}", "[]"),
+        ("{os: '${{ fromJSON(inputs.x) }}'}", "[]"),
+    ],
+)
+def test_a_matrix_gives_the_jobs_that_github_runs(matrix: str, jobs: str) -> None:
+    assert _matrix_jobs(yaml.safe_load(matrix)) == yaml.safe_load(jobs)
