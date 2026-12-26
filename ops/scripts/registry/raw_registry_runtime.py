@@ -26,8 +26,10 @@ from ops.scripts.core.registry_exceptions_runtime import (
 )
 from ops.scripts.core.yaml_runtime import (
     page_body,
+    page_lines,
     parse_simple_yaml,
     read_frontmatter_block,
+    text_below,
     yaml_line_is_scalar_text,
 )
 
@@ -647,11 +649,12 @@ def frontmatter_line_count(lines: list[str]) -> int:
 
 def parse_raw_registry_page(page_path: Path) -> list[dict]:
     try:
-        lines = page_path.read_text(encoding="utf-8").splitlines()
+        text = page_path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
         raise RawRegistryPageReadError(page_path, operation="read", reason=str(exc)) from exc
     # A "####" line inside the frontmatter is a YAML comment, not a heading.
-    frontmatter_lines = frontmatter_line_count(lines)
+    frontmatter_lines = frontmatter_line_count(page_lines(text))
+    lines = text_below(text, frontmatter_lines).splitlines()
     entries: list[dict] = []
     current_registry_id: str | None = None
     current_entry_lines: list[str] = []
@@ -669,7 +672,7 @@ def parse_raw_registry_page(page_path: Path) -> list[dict]:
         current_entry_lines = []
         current_entry_start_line = None
 
-    for line_number, line in enumerate(lines[frontmatter_lines:], start=frontmatter_lines + 1):
+    for line_number, line in enumerate(lines, start=frontmatter_lines + 1):
         heading_match = ENTRY_ID_RE.match(line.strip())
         if heading_match:
             if current_registry_id is not None:
@@ -704,7 +707,7 @@ def parse_raw_registry_page(page_path: Path) -> list[dict]:
         current_entry_lines.append(line)
 
     if current_registry_id is not None:
-        finalize_current_entry(len(lines))
+        finalize_current_entry(frontmatter_lines + len(lines))
     return entries
 
 

@@ -576,6 +576,10 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
                 "has shard frontmatter",
             ),
             "indented delimiter": ("    " + page, "has shard frontmatter"),
+            "indented delimiter, another role inside a field": (
+                "  " + page.replace("\n---\n\n# ", '\nexample:\n  special_role: "note"\n  page_type: "note"\n---\n\n# ', 1),
+                "has shard frontmatter",
+            ),
             "indented header": (
                 "".join(f"\t{line}\n" for line in page.split("\n\n# ")[0].splitlines()) + page.split("\n---\n")[1],
                 "has shard frontmatter",
@@ -740,6 +744,10 @@ class RawRegistryShardPolicySyncTests(unittest.TestCase):
                 "code example under a blank line": f"\n    ---\n    title: Example\n    ---\n\n{body}",
                 "code example with tabs": f"\t---\n\tparent:\n\t\tchild: Example\n\t---\n\n{body}",
                 "code example with tabs and spaces": f"\t---\n    title: Example\n  \t---\n\n{body}",
+                "code example with a shard header inside a field": (
+                    "    ---\n    example:\n      special_role: raw-registry-shard\n    text: |\n"
+                    f"      page_type: registry-shard\n    ---\n\n{body}"
+                ),
                 "code example with dashes in a value": (
                     f"    ---\n    title: |\n      ---\n    page: Example\n    ---\n\n{body}"
                 ),

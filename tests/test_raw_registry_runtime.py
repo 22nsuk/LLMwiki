@@ -242,6 +242,21 @@ class RawRegistryRuntimeTest(unittest.TestCase):
             self.assertEqual(entries[0]["_entry_start_line"], 12)
             self.assertEqual(parse_raw_registry_summary_counts(page), {"entries": 1})
 
+    def test_a_line_separator_in_the_frontmatter_does_not_end_it(self) -> None:
+        # One line of the page to the shared reader. YAML starts a new line, and here a document, at it.
+        fields = "- storage_path: `raw/a.pdf`\n- status: registered-not-ingested\n"
+        for separator in ("\u0085", "\u2028", "\u2029"):
+            with self.subTest(separator=separator), tempfile.TemporaryDirectory() as temp_dir:
+                page = Path(temp_dir) / "registry.md"
+                page.write_text(
+                    f"---\n# about{separator}---\n#### R-100\ntitle: A\n---\n#### R-200\n{fields}", encoding="utf-8"
+                )
+
+                entries = parse_raw_registry_page(page)
+
+                self.assertEqual([entry["registry_id"] for entry in entries], ["R-200"])
+                self.assertEqual((entries[0]["_entry_start_line"], entries[0]["_entry_end_line"]), (6, 8))
+
     def test_frontmatter_boundary_is_the_one_the_frontmatter_parser_reads(self) -> None:
         comment = "#### maintained by the registry sync; do not edit by hand"
         headers = {

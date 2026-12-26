@@ -144,14 +144,31 @@ def _indentation(line: str) -> int:
     return len(line[: len(line) - len(line.lstrip(" \t"))].expandtabs(4))
 
 
+def _unindented_block(lines: list[str], indentation: int) -> list[str] | None:
+    """Return ``lines`` without the indentation, up to the delimiter that closes them.
+
+    None when a line stands further out than the block or no delimiter closes it.
+    """
+    block = []
+    for line in lines:
+        depth = _indentation(line) - indentation
+        if depth < 0 and line.strip():
+            return None
+        block.append(" " * depth + line.lstrip(" \t"))
+        if block[-1].rstrip() == FRONTMATTER_DELIMITER:
+            return block
+    return None
+
+
 def _frontmatter_behind_unseen_characters(text: str) -> tuple[int, list[str]] | None:
     """Find the frontmatter that only characters which show nothing keep unread.
 
     Blank lines above the opening delimiter are passed over, and so are
     spacing around it and control and format characters on its own line, such
-    as a byte order mark or a zero-width space. The lines under an indented
-    delimiter are read without its indentation, so that a code example in it
-    ends where it does for a reader. "- - -" is a Markdown rule and no delimiter.
+    as a byte order mark or a zero-width space. A block that is indented as a
+    whole, such as a code example, is read without that indentation. Where only
+    the delimiter is indented, the lines under it are read as they stand.
+    "- - -" is a Markdown rule and no delimiter.
     Returns the number of lines above the delimiter and the lines from the
     delimiter on, or None when the first line that shows anything is not one.
     """
@@ -160,9 +177,7 @@ def _frontmatter_behind_unseen_characters(text: str) -> tuple[int, list[str]] | 
         shown = _shown(line)
         if shown.strip() == FRONTMATTER_DELIMITER:
             below = lines[index + 1 :]
-            if indentation := _indentation(shown):
-                below = [" " * (_indentation(each) - indentation) + each.lstrip(" \t") for each in below]
-            return index, [FRONTMATTER_DELIMITER, *below]
+            return index, [FRONTMATTER_DELIMITER, *(_unindented_block(below, _indentation(shown)) or below)]
         if shown.strip():
             break
     return None

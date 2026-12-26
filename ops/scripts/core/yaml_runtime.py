@@ -189,6 +189,8 @@ def page_lines(text: str) -> list[str]:
 
 def text_below(text: str, line_count: int) -> str:
     """Return what follows the first ``line_count`` lines of a page, unchanged."""
+    if not line_count:  # To "split" a maximum of 0 is none.
+        return text
     pieces = _LINE_BREAK_RE.split(text, maxsplit=line_count)
     return pieces[line_count] if len(pieces) > line_count else ""
 
@@ -285,6 +287,14 @@ def _parse_fields(fields: list[str]) -> dict[str, Any]:
                 fields[index] = "#\n"
 
 
+def _is_the_same_yaml(one: dict[str, Any], other: dict[str, Any]) -> bool:
+    # A value may hold itself through an alias, and "==" does not end there.
+    try:
+        return dump_simple_yaml(one) == dump_simple_yaml(other)
+    except RecursionError:
+        return False
+
+
 def _holds_the_same_at_the_margin(fields: list[str]) -> bool:
     """Tell whether the first field holds the same without its indentation.
 
@@ -299,7 +309,7 @@ def _holds_the_same_at_the_margin(fields: list[str]) -> bool:
         rest = fields[1:below]
         try:
             as_it_stands = _parse_fields([" " * len(indentation) + field, *rest])
-            return as_it_stands == _parse_fields([field, *rest])
+            return _is_the_same_yaml(as_it_stands, _parse_fields([field, *rest]))
         except ValueError:
             continue  # The value goes on: an open quote or bracket.
     return False

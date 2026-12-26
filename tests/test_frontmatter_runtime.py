@@ -234,6 +234,15 @@ class FrontmatterRuntimeTest(unittest.TestCase):
             for issue in issues:
                 self.assertIn("not valid YAML", issue["detail"])
 
+    def test_an_indented_first_field_may_hold_itself(self) -> None:
+        for value in ("&own [*own]", "&own {again: *own}", "&own\n    - *own"):
+            with self.subTest(value=value):
+                metadata = parse_frontmatter(f"---\n  aliases: {value}\ntitle: A\n---\n") or {}
+
+                self.assertEqual(metadata["title"], "A")
+                held = metadata["aliases"]
+                self.assertIs(held[0] if isinstance(held, list) else held["again"], held)
+
     def test_only_the_shared_module_matches_a_frontmatter_delimiter(self) -> None:
         # Four modules once found the block with a pattern of their own and
         # read other values than the shared reader. Dashes that a module
