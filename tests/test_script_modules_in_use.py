@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from ops.scripts._compatibility_alias_policy import discover_flat_reexport_targets
-from ops.scripts.public.public_surface_policy import is_public_excluded_by_local_state
+from ops.scripts.public.export_public_repo import iter_public_files
 from tests.minimal_vault_runtime import REPO_ROOT
 
 pytestmark = pytest.mark.public
@@ -37,19 +37,10 @@ KEPT = {
 }
 
 
-def _python_files(root: Path, folder: str) -> list[Path]:
-    """Files of the repository, not those of a virtual environment or a cache in it."""
-    return [
-        path
-        for path in (root / folder).rglob("*.py")
-        if not is_public_excluded_by_local_state(path.relative_to(root).as_posix())
-    ]
-
-
-def _imported(root: Path, path: Path) -> set[str]:
-    package = path.relative_to(root).parent.parts
+def _imported(root: Path, name: str) -> set[str]:
+    package = Path(name).parent.parts
     names: set[str] = set()
-    for node in ast.walk(ast.parse(path.read_bytes())):
+    for node in ast.walk(ast.parse((root / name).read_bytes())):
         if isinstance(node, ast.Import):
             names |= {alias.name for alias in node.names}
         elif isinstance(node, ast.ImportFrom):
@@ -60,30 +51,37 @@ def _imported(root: Path, path: Path) -> set[str]:
 
 
 def _unused(root: Path) -> set[str]:
-    scripts = _python_files(root, "ops/scripts")
+    # The files that the export takes, so no virtual environment or cache.
+    files = iter_public_files(root)
     commands = [
-        root / "Makefile",
-        root / "pyproject.toml",
-        *(root / "mk").glob("*.mk"),
-        *(root / ".github" / "workflows").glob("*.y*ml"),
+        name
+        for name in files
+        if name in {"Makefile", "pyproject.toml"}
+        or name.endswith(".mk")
+        or (name.startswith(".github/") and name.endswith((".yml", ".yaml")))
+    ]
+    python = [
+        name
+        for name in files
+        if name.startswith(("ops/scripts/", "tools/")) and name.endswith(".py")
     ]
     used = {
-        name
-        for path in commands
-        for match in COMMAND_RE.findall(path.read_text(encoding="utf-8"))
-        for name in match
+        module
+        for name in commands
+        for match in COMMAND_RE.findall((root / name).read_text(encoding="utf-8"))
+        for module in match
     }
-    for path in [*scripts, *_python_files(root, "tools")]:
-        used |= _imported(root, path)
+    for name in python:
+        used |= _imported(root, name)
     used |= {
         target.canonical_module
         for target in discover_flat_reexport_targets(root / "ops" / "scripts").values()
         if target.alias_name in used
     }
     modules = {
-        ".".join(path.relative_to(root).with_suffix("").parts)
-        for path in scripts
-        if path.name != "__init__.py"
+        name.removesuffix(".py").replace("/", ".")
+        for name in python
+        if name.startswith("ops/scripts/") and not name.endswith("/__init__.py")
     }
     return modules - used
 
