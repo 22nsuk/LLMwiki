@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ops.scripts.core.policy_runtime import report_path
+from ops.scripts.core.yaml_runtime import page_body
 
 from .wiki_page_runtime import load_text, section_body
 from .wiki_stage2_runtime import (
@@ -100,7 +101,7 @@ def review_candidates_for(
             }
         )
 
-    heading_count = sum(1 for line in text.splitlines() if line.startswith("## "))
+    heading_count = sum(1 for line in page_body(text).splitlines() if line.startswith("## "))
     if heading_count > refactor_triggers["max_heading_count_before_review"]:
         candidates.append(
             {

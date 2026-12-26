@@ -24,6 +24,7 @@ from ops.scripts.registry.raw_registry_runtime import (
     frontmatter_line_count,
     load_registry_source_trace_resolution_state,
     parse_raw_registry_page,
+    parse_raw_registry_summary_counts,
     registry_entry_locators,
 )
 from tests.minimal_vault_runtime import live_registry_shard_pages, seed_minimal_vault
@@ -227,6 +228,19 @@ class RawRegistryRuntimeTest(unittest.TestCase):
             entries = parse_raw_registry_page(page)
 
         self.assertEqual([entry["registry_id"] for entry in entries], ["R-200"])
+
+    def test_a_comment_in_the_frontmatter_is_neither_an_entry_nor_the_summary(self) -> None:
+        fields = "- storage_path: `raw/a.pdf`\n- status: registered-not-ingested\n"
+        header = '---\n#### R-100\n## Summary\n#- entries: `9`\ntitle: "Synthetic shard"\n---\n'
+        with tempfile.TemporaryDirectory() as temp_dir:
+            page = Path(temp_dir) / "registry.md"
+            page.write_text(f"{header}\n## Summary\n- entries: `1`\n\n## Registered\n#### R-200\n{fields}", encoding="utf-8")
+
+            entries = parse_raw_registry_page(page)
+
+            self.assertEqual([entry["registry_id"] for entry in entries], ["R-200"])
+            self.assertEqual(entries[0]["_entry_start_line"], 12)
+            self.assertEqual(parse_raw_registry_summary_counts(page), {"entries": 1})
 
     def test_frontmatter_boundary_is_the_one_the_frontmatter_parser_reads(self) -> None:
         comment = "#### maintained by the registry sync; do not edit by hand"

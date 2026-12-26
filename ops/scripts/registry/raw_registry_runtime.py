@@ -25,6 +25,7 @@ from ops.scripts.core.registry_exceptions_runtime import (
     raw_registry_exception_detail,
 )
 from ops.scripts.core.yaml_runtime import (
+    page_body,
     parse_simple_yaml,
     read_frontmatter_block,
     yaml_line_is_scalar_text,
@@ -668,7 +669,7 @@ def parse_raw_registry_page(page_path: Path) -> list[dict]:
         current_entry_lines = []
         current_entry_start_line = None
 
-    for line_number, line in enumerate(lines, start=1):
+    for line_number, line in enumerate(lines[frontmatter_lines:], start=frontmatter_lines + 1):
         heading_match = ENTRY_ID_RE.match(line.strip())
         if heading_match:
             if current_registry_id is not None:
@@ -683,7 +684,7 @@ def parse_raw_registry_page(page_path: Path) -> list[dict]:
             continue
 
         if current_registry_id is None:
-            if line_number > frontmatter_lines and ENTRY_HEADING_LEVEL_RE.match(line.strip()):
+            if ENTRY_HEADING_LEVEL_RE.match(line.strip()):
                 # Skipping this line would also skip the fields under it and
                 # drop the registration without a diagnostic.
                 raise RawRegistryInvalidEntryHeadingError(
@@ -719,7 +720,7 @@ def parse_raw_registry_pages(page_paths: list[Path]) -> list[dict]:
 
 def parse_raw_registry_summary_counts(page_path: Path) -> dict[str, int]:
     try:
-        lines = page_path.read_text(encoding="utf-8").splitlines()
+        lines = page_body(page_path.read_text(encoding="utf-8")).splitlines()
     except (OSError, UnicodeError) as exc:
         raise RawRegistryPageReadError(page_path, operation="read", reason=str(exc)) from exc
     counts: dict[str, int] = {}
