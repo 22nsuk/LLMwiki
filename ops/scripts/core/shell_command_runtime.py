@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
+from itertools import count
 from pathlib import Path
 
 # "python3.12", also at the end of a path, "$PYTHON", "${PYTHON}" and "${{matrix.python}}".
@@ -52,6 +53,10 @@ class _Redirection:
 @dataclass
 class ShellCommand:
     words: list[str] = field(default_factory=list)
+    # The subshells around it, "(...)" and substitutions. What "cd" does in one ends with it.
+    subshells: tuple[int, ...] = ()
+    # Beside a "|" or in front of a "&" a command has a subshell of its own.
+    is_apart: bool = False
     input: _Redirection | None = None
     unfinished: _Redirection | None = None
 
@@ -73,19 +78,22 @@ class ShellCommand:
 class _ShellReader:
     """Split a shell text into commands, those in command substitutions included.
 
-    A substitution stays in its word as it is written.
+    They come in the order in which they end, so a substitution comes before the
+    command that it is a part of, where it stays in its word as it is written.
     """
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, subshells: tuple[int, ...] = (), numbers: Iterator[int] | None = None) -> None:
         self.text = text
         self.index = 0
+        self.subshells = subshells
+        self.numbers = numbers or count()
         self.commands: list[ShellCommand] = []
         self.awaited: list[_Redirection] = []
         # Where "((" turned out to be no arithmetic. Asked again at every level, the time would double.
-        self.subshells: set[int] = set()
+        self.not_arithmetic: set[int] = set()
 
     def read_until(self, closer: str) -> None:
-        command = self._new_command()
+        command = ShellCommand(subshells=self.subshells)
         word: str | None = None
         # For each open "case", whether a pattern comes next. The ")" behind one closes nothing.
         cases: list[bool] = []
@@ -122,22 +130,37 @@ class _ShellReader:
                     word = None
                     if command.words[-3:-2] == ["case"] and command.words[-1] == "in":
                         cases.append(True)
-                        command = self._new_command()
+                        command = self._next(command)
                     elif command.words == ["esac"] and cases:
                         cases.pop()
                 if self.text.startswith((";;", ";&"), self.index) and cases:
                     cases[-1] = True
+                before = self.text[max(self.index - 1, 0) : self.index]
                 if not self._pass_arithmetic():
                     self.index += 1
                     if char == "(":
-                        self.read_until(")")
+                        self._read_subshell()
                     elif char == "\n":
                         self._read_here_documents()
                 if char in "\n;&|()":
-                    command = self._new_command()
+                    is_single = char in "&|" and char not in (before, self.text[self.index : self.index + 1])
+                    command.is_apart = command.is_apart or is_single
+                    command = self._next(command)
+                    command.is_apart = is_single and char == "|"
         if word is not None:
             command.take(word)
+        self.commands.append(command)
         self.index += 1
+
+    def _read_subshell(self) -> None:
+        outside = self.subshells
+        self.subshells = (*outside, next(self.numbers))
+        self.read_until(")")
+        self.subshells = outside
+
+    def _next(self, command: ShellCommand) -> ShellCommand:
+        self.commands.append(command)
+        return ShellCommand(subshells=self.subshells)
 
     def _array(self) -> str:
         """Pass over the values of an array. They are words, whatever they say, unless substituted."""
@@ -155,7 +178,7 @@ class _ShellReader:
     def _pass_arithmetic(self) -> bool:
         """Pass over "((1 + 1))", where only substitutions run. "((a); b)" is no arithmetic."""
         start, before, depth = self.index, len(self.commands), 0
-        if start in self.subshells or not self.text.startswith("((", start):
+        if start in self.not_arithmetic or not self.text.startswith("((", start):
             return False
         while self.index < len(self.text):
             char = self.text[self.index]
@@ -169,13 +192,9 @@ class _ShellReader:
             if depth == 1 and self.index > start + 1 and self.text[self.index : self.index + 1] != ")":
                 break
         self.index = start
-        self.subshells.add(start)
+        self.not_arithmetic.add(start)
         del self.commands[before:]
         return False
-
-    def _new_command(self) -> ShellCommand:
-        self.commands.append(ShellCommand())
-        return self.commands[-1]
 
     def _piece(self, *, quoted: bool) -> str:
         start = self.index
@@ -207,7 +226,8 @@ class _ShellReader:
             return self.text[start : self.index]
         if found := BACKQUOTED_RE.match(self.text, start):
             # A backslash gives the text inside its own backquotes.
-            inside = _ShellReader(re.sub(r'\\([`\\$"])' if quoted else r"\\([`\\$])", r"\1", found[1]))
+            text = re.sub(r'\\([`\\$"])' if quoted else r"\\([`\\$])", r"\1", found[1])
+            inside = _ShellReader(text, (*self.subshells, next(self.numbers)), self.numbers)
             inside.read_until("")
             self.commands.extend(inside.commands)
             self.index = found.end() + 1
@@ -215,7 +235,7 @@ class _ShellReader:
         if self.text.startswith("(", self.index) and (char == "$" or (char in "<>" and not quoted)):
             if char != "$" or not self._pass_arithmetic():
                 self.index += 1
-                self.read_until(")")
+                self._read_subshell()
             return self.text[start : self.index]
         return char
 
@@ -249,7 +269,7 @@ class _ShellReader:
                 lines.append(line)
             document.text = "\n".join(lines)
             if not document.is_quoted:
-                body = _ShellReader(document.text)
+                body = _ShellReader(document.text, self.subshells, self.numbers)
                 while body.index < len(body.text):
                     body._piece(quoted=True)
                 self.commands.extend(body.commands)
@@ -300,13 +320,19 @@ def _python_start(arguments: list[str], text: str) -> PythonStart | None:
     return PythonStart(file=rest[0], searches_its_folder=searches)
 
 
-def _starts_of(words: list[str], text: str) -> Iterator[PythonStart]:
+def _program(words: list[str]) -> list[str]:
+    """Return the program that a command runs and its arguments."""
     first = 0
     while first < len(words) and (words[first] in SHELL_KEYWORDS or ASSIGNMENT_RE.fullmatch(words[first])):
         first += 2 if words[first] == "function" else 1  # Its name.
-    if first >= len(words) or not PYTHON_RE.fullmatch(words[first]):
+    return words[first:]
+
+
+def _starts_of(words: list[str], text: str) -> Iterator[PythonStart]:
+    program = _program(words)
+    if not program or not PYTHON_RE.fullmatch(program[0]):
         return
-    arguments = words[first + 1 :]
+    arguments = program[1:]
     start = _python_start(arguments, text)
     if start is None:
         return
@@ -319,11 +345,14 @@ def python_starts(text: str) -> Iterator[PythonStart]:
     """Yield every start of Python in a shell text."""
     reader = _ShellReader(text)
     reader.read_until("")
-    moved = False
+    moved: set[tuple[int, ...]] = set()  # The subshells in which the directory is no longer known.
     for command in reader.commands:
+        is_moved = any(command.subshells[:depth] in moved for depth in range(len(command.subshells) + 1))
         for start in _starts_of(command.words, command.input.text if command.input else ""):
-            if not moved:
+            if not is_moved:
                 yield start
             elif not start.file:  # Behind "cd" it is not known which file a path names.
                 yield replace(start, searches_its_folder=False)
-        moved = moved or command.words[:1] in (["cd"], ["pushd"])
+        program = [word for word in _program(command.words) if word not in {"builtin", "command"}]
+        if program[:1] in (["cd"], ["pushd"], ["popd"]) and not command.is_apart:
+            moved.add(command.subshells)

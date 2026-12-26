@@ -53,9 +53,11 @@ otherwise:
     is an error, not a guess.
   - A step runs in the shell and the directory that it, its job or its workflow
     sets. Only `sh`, `bash` and `python` are read. A PowerShell step, also the
-    default on a Windows runner, counts for nothing. GitHub runs the workflows
-    that lie directly in `.github/workflows` and a composite action's
-    `action.yml`, so other YAML in these folders is not read.
+    default on a Windows runner, counts for nothing. The runners of a job may
+    come from a matrix that is written out in it; one that is computed is not
+    known. GitHub runs the workflows that lie directly in `.github/workflows`
+    and a composite action's `action.yml`, so other YAML in these folders is not
+    read.
   - The values of a shell array are words, not commands, and so are the lines of a
     here-document. Only a substitution among them runs, and none in a
     here-document with a quoted delimiter. The word behind a redirection is no

@@ -15,6 +15,7 @@ from .makefile_commands_runtime import makefile_commands
 from .script_lifecycle_policy import project_scripts
 from .shell_command_runtime import PythonStart, python_starts
 
+MATRIX_VALUE_RE = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
 WORKFLOW_EXPRESSION_RE = re.compile(r"\$\{\{\s*(.*?)\s*\}\}", re.DOTALL)
 
 
@@ -169,6 +170,23 @@ def _files_that_github_runs(vault: Path) -> list[Path]:
     return sorted([*workflows, *actions])
 
 
+def _runs_beside_windows(holder: dict[str, Any]) -> bool:
+    """Tell whether a job, or one of its matrix, has a runner that is known not to be Windows."""
+    runner = str(holder.get("runs-on", ""))
+    matrix = (holder.get("strategy") or {}).get("matrix")
+    runners = [runner]
+    if (found := MATRIX_VALUE_RE.search(runner)) and isinstance(matrix, dict):
+        name = found[1]
+        # A part that an expression computes is no list, and gives nothing.
+        listed, included, left_out = (
+            part if isinstance(part, list) else [] for part in map(matrix.get, (name, "include", "exclude"))
+        )
+        values = [value for value in listed if {name: value} not in left_out]
+        values += [entry[name] for entry in included if isinstance(entry, dict) and name in entry]
+        runners = [f"{runner[: found.start()]}{value}{runner[found.end() :]}" for value in values]
+    return any("windows" not in name.lower() and "${{" not in name for name in runners)
+
+
 def _starts_in_steps(document: Any) -> Iterator[tuple[list[PythonStart], str]]:
     """Yield what each step of a workflow or a composite action starts, and in which directory.
 
@@ -178,8 +196,7 @@ def _starts_in_steps(document: Any) -> Iterator[tuple[list[PythonStart], str]]:
         return
     for holder in (*(document.get("jobs") or {}).values(), document.get("runs") or {}):
         # Without a word on it, the runner decides: PowerShell on Windows, bash elsewhere.
-        runner = str(holder.get("runs-on", "")).lower()
-        settings = {"shell": "" if "windows" in runner or "${{" in runner else "bash"}
+        settings = {"shell": "bash" if _runs_beside_windows(holder) else ""}
         for level in (document, holder):
             settings.update((level.get("defaults") or {}).get("run") or {})
         for step in holder.get("steps") or []:

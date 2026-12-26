@@ -248,6 +248,15 @@ def test_a_name_may_be_an_alias_and_a_file_has_to_be_there(tmp_path: Path) -> No
         ("python -I x.py", False),
         ("python -Pc 'import x'", False),
         ("cd ops && python -c 'import x'", False),
+        ("if cd ops; then python -m x; fi", False),
+        ("X=1 builtin cd ops; python -m x", False),
+        ("(cd ops; echo $(python -m x))", False),
+        # A subshell takes its directory with it, and each side of a pipe is one.
+        ("(cd ops); python -m x", True),
+        ("echo $(cd ops) `cd ops`; python -m x", True),
+        ("cd ops | cat; python -m x", True),
+        ("cd ops & python -m x", True),
+        ("cd $(python -m x)", True),
     ],
 )
 def test_it_is_said_whether_python_searches_its_folder(command: str, searches: bool) -> None:
@@ -255,8 +264,5 @@ def test_it_is_said_whether_python_searches_its_folder(command: str, searches: b
 
 
 def test_behind_a_change_of_directory_a_path_names_no_file() -> None:
-    text = "python first.py; (cd ops && python x.py); python -m ops.x"
-    assert list(python_starts(text)) == [
-        PythonStart(file="first.py"),
-        PythonStart(module="ops.x", searches_its_folder=False),
-    ]
+    text = "python first.py; (cd ops && python x.py); python last.py"
+    assert list(python_starts(text)) == [PythonStart(file="first.py"), PythonStart(file="last.py")]

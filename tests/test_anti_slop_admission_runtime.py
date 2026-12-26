@@ -280,6 +280,26 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
                 "    - run: python -m ops.scripts.core.job_shell; python core/job_directory.py\n"
                 "    - {working-directory: tools, run: python core/other_directory.py}\n"
             ),
+            # The shell of each runner in a matrix is known when the matrix is written out.
+            ".github/workflows/matrix.yml": (
+                "jobs:\n"
+                "  listed:\n"
+                "    runs-on: ${{ matrix.os }}\n"
+                "    strategy: {matrix: {os: [windows-latest, ubuntu-latest]}}\n"
+                "    steps:\n    - run: python -m ops.scripts.core.matrix_list\n"
+                "  included:\n"
+                "    runs-on: ${{ matrix.system }}-latest\n"
+                "    strategy: {matrix: {include: [{system: windows}, {system: macos}]}}\n"
+                "    steps:\n    - run: python -m ops.scripts.core.matrix_include\n"
+                "  windows:\n"
+                "    runs-on: ${{ matrix.os }}\n"
+                "    strategy: {matrix: {os: [windows-latest, ubuntu-latest], exclude: [{os: ubuntu-latest}]}}\n"
+                "    steps:\n    - run: python -m ops.scripts.core.text_for_windows\n"
+                "  computed:\n"
+                "    runs-on: ${{ matrix.os }}\n"
+                "    strategy: {matrix: {os: '${{ fromJSON(needs.plan.outputs.os) }}', exclude: '${{ inputs.x }}'}}\n"
+                "    steps:\n    - run: python -m ops.scripts.core.text_for_windows\n"
+            ),
             ".github/workflows/windows.yml": (
                 "jobs:\n  windows:\n    runs-on: windows-latest\n"
                 "    steps:\n    - run: python -m ops.scripts.core.text_for_windows\n"
@@ -321,6 +341,7 @@ class AntiSlopAdmissionRuntimeTests(unittest.TestCase):
             "workflow_shell", "step_shell", "job_shell", "job_directory",
             "root_file", "root_part", "local_package", "local_part", "beside_part", "other_folder",
             "through_shared", "root_helper", "script_helper", "alias_member",
+            "matrix_list", "matrix_include",
         )
         # The text names these modules, but nothing runs or can import them. For
         # "started_by_name" that cannot be told from the text, so it needs a reason.
