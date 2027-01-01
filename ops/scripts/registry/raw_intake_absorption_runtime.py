@@ -4,7 +4,6 @@ import json
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from markdown_it import MarkdownIt
 from markdown_it.rules_inline import StateInline
 
 from ops.scripts.core.frontmatter_runtime import (
@@ -13,6 +12,7 @@ from ops.scripts.core.frontmatter_runtime import (
 )
 from ops.scripts.eval.wikilink_runtime import WIKILINK_RE
 
+from .raw_capture_review_runtime import commonmark_parser
 from .raw_intake_input_runtime import IntakeFile, read_intake_file
 
 
@@ -61,7 +61,7 @@ def _body_evidence(text: str) -> tuple[bool, list[str]]:
     the body.
     """
     _, body = read_page_frontmatter(text)
-    parser = MarkdownIt("commonmark").enable("table")
+    parser = commonmark_parser().enable("table")
     parser.inline.ruler.before("link", "wikilink", _wikilink_rule)
     has_prose = False
     links: list[str] = []
