@@ -496,6 +496,38 @@ Body text.
                     self.assertEqual(result.removed_noise_classes, [])
                     self.assertIn(example, path.read_text(encoding="utf-8"))
 
+    def test_lines_that_look_blank_part_transport_headers_as_empty_lines_do(self) -> None:
+        headers = ("Title: Feed title", "URL Source: https://example.org/report", "Markdown Content:")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for blank in ("", "\u00a0", "\u3000", "\u0085"):
+                for lines in (
+                    (blank, *headers), (blank, "", *headers), (headers[0], blank, *headers[1:]), (*headers[:2], blank),
+                ):
+                    for heading in ("", "Title: A heading\n===\n\n"):
+                        with self.subTest(lines=lines, heading=heading):
+                            path.write_text("\n".join(lines) + f"\n\n{heading}Article text.\n", encoding="utf-8")
+                            result = apply_raw_markdown_normalization(vault, path)
+                            self.assertEqual(result.removed_noise_classes, ["transport_header"])
+                            text = path.read_text(encoding="utf-8")
+                            self.assertNotIn("URL Source:", text)
+                            self.assertTrue(text.endswith(f"\n{heading}Article text.\n"), text)
+                            self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
+    def test_tag_named_in_an_attribute_protects_nothing(self) -> None:
+        banner = "This website uses cookies\nAllow all Customize Allow selection Deny\n"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for title in ("<code @x>", "<code>"):
+                with self.subTest(title=title):
+                    help_text = f'Text <span @click="go" title="{title}">Help</span>.\n'
+                    path.write_text(f"{help_text}\nblob:http://localhost/123\n\n{banner}", encoding="utf-8")
+                    result = apply_raw_markdown_normalization(vault, path)
+                    self.assertEqual(result.removed_noise_classes, ["cookie_banner", "blob_localhost"])
+                    self.assertEqual(split_frontmatter(path.read_text(encoding="utf-8"))[2], f"\n{help_text}")
+
     def test_start_tag_that_commonmark_reads_as_text_protects_what_it_quotes(self) -> None:
         blob = "blob:http://localhost/123\n"
         with tempfile.TemporaryDirectory() as temp_dir:

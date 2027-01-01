@@ -23,7 +23,9 @@
   4.3 and 4.4. Version 4.4 keeps a line of, say, a no-break space as text, which
   left cookie notices, blob URLs and transport headers in the paragraph beside
   it. Lines of other whitespace that looks blank, such as U+0085, had that effect
-  under 4.3 too. An opening tag such as `<code @x>` now protects what it quotes.
+  under 4.3 too, and so had any such line above or between transport headers. An
+  opening tag such as `<code @x>` now protects what it quotes, and one named in an
+  attribute of another tag no longer does.
 - A YAML mapping that merges a list of mappings takes a key from the first of
   them that has it, whatever the PyYAML version. 6.0.4 takes the last one for
   ordinary keys, 6.0.5 for a key or base that the mappings share, and a raw

@@ -417,16 +417,15 @@ class _SourceHTMLScope(HTMLParser):
         return not (self.open_tags or self.rawdata)
 
 
-def _protected_start_tag(state: StateInline, silent: bool) -> bool:
-    """Let a start tag protect what it quotes also where CommonMark takes it for text.
+def _complete_start_tag(state: StateInline, silent: bool) -> bool:
+    """Take a start tag for one also where CommonMark reads it as text.
 
-    To HTML ``<code @x>`` is an element all the same. Parser versions differ in
-    this too: from 4.4 on a no-break space between attributes makes a tag text.
+    To HTML ``<code @x>`` opens an element that protects what it quotes, and a
+    tag inside an attribute value opens none. Parser versions differ in this
+    too: from 4.4 on a no-break space between attributes makes a tag text.
     """
     opening = _START_TAG.match(state.src, state.pos)
-    if not opening or opening[1].lower() not in _SourceHTMLScope.protected:
-        return False
-    tail = _TAG_TAIL.match(state.src, opening.end(), state.posMax)
+    tail = opening and _TAG_TAIL.match(state.src, opening.end(), state.posMax)
     if not tail:
         return False
     if not silent:
@@ -437,7 +436,7 @@ def _protected_start_tag(state: StateInline, silent: bool) -> bool:
 
 _ROW_MARKDOWN = MarkdownIt("commonmark")
 _ROW_MARKDOWN.inline.ruler.before("newline", "capture_row_break", _record_row_break)
-_ROW_MARKDOWN.inline.ruler.after("html_inline", "capture_protected_tag", _protected_start_tag)
+_ROW_MARKDOWN.inline.ruler.after("html_inline", "capture_start_tag", _complete_start_tag)
 
 
 def _independent_boundaries(block: Token, env: EnvType, scope: _SourceHTMLScope) -> set[int]:
