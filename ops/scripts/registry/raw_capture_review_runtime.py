@@ -12,6 +12,7 @@ from typing import NamedTuple
 
 from markdown_it import MarkdownIt
 from markdown_it.common.html_blocks import block_names
+from markdown_it.common.html_re import HTML_TAG_RE
 from markdown_it.rules_block import StateBlock
 from markdown_it.rules_inline import StateInline, escape, html_inline, newline
 from markdown_it.token import Token
@@ -47,10 +48,13 @@ MIN_TITLE_TOKENS = 3
 MIN_BODY_COMPARISON_CHARS = 160
 MIN_BOUNDARY_PROSE_CHARS = 80
 _RAW_TEXT_CLOSE = {tag: re.compile(rf"</{tag}(?=[ \t\r\n\f>])", re.I) for tag in ("script", "style")}
-_START_TAG = re.compile(r"<([a-z][a-z0-9:-]*)(?=[\s/>]|$)", re.I)
-_HIDDEN_START = re.compile(r"<!--|<(script|style)(?=[\s/>]|$)", re.I)
+# As in HTML, ASCII whitespace, '/' or '>' ends the name, whatever else stands
+# in it. Other whitespace ends it here too, but stays a part of it.
+_START_TAG = re.compile(r"<([A-Za-z][^\s/<>]*(?:[^\S \t\r\n\f]|(?=[\s/>]|$)))")
+_HIDDEN_START = re.compile(r"<!--|<(script|style)(?=[ \t\r\n\f/>]|$)", re.I)
 # Complete attributes on the source document; a quoted '>' belongs to the value.
-_TAG_TAIL = re.compile(r"""[^'"<>]*(?:(?:"[^"]*"|'[^']*')[^'"<>]*)*>""")
+# As in HTML, a quote opens a value only right after the '='.
+_TAG_TAIL = re.compile(r"""(?>[^<>=]+|=\s*+(?:"[^"]*"|'[^']*'|(?!["'])))*+>""")
 _END_TAG_TAIL = re.compile(r"[ \t\r\n\f]*>")
 _COMMENT_END = re.compile(r"--!?>")
 
@@ -84,18 +88,42 @@ def _markup_end(source: str, opening: int, tag: str,
         return close.end() if close else len(source)
 
     end = _end_of_tag(_TAG_TAIL, source, opening + len(tag) + 1, prefix_end)
-    if end is None or tag not in _RAW_TEXT_CLOSE:
+    raw_text_close = _RAW_TEXT_CLOSE.get(tag.lower())
+    if end is None or raw_text_close is None:
         return end
-    for close in _RAW_TEXT_CLOSE[tag].finditer(source, end):
+    for close in raw_text_close.finditer(source, end):
         end = _end_of_tag(_END_TAG_TAIL, source, close.end(), prefix_end)
         if end is not None:
             return end
     return len(source)
 
 
+def _complete_start_tag(state: StateInline, silent: bool) -> bool:
+    """Take a start tag to its end for one also where CommonMark reads it as text.
+
+    To HTML ``<code @x>`` opens an element that protects what it quotes, and a
+    tag inside an attribute value opens none. Parser versions differ in this
+    too: from 4.4 on a no-break space between attributes makes a tag text.
+    """
+    opening = _START_TAG.match(state.src, state.pos)
+    tail = opening and _TAG_TAIL.match(state.src, opening.end(), state.posMax)
+    if not tail:
+        return False
+    if not silent:
+        state.push("html_inline", "", 0).content = state.src[state.pos:tail.end()]
+    state.pos = tail.end()
+    return True
+
+
 def _locate_inline_markup(state: StateInline, silent: bool) -> bool:
     start = state.pos
     parsed = html_inline(state, silent)
+    if not parsed and _complete_start_tag(state, silent):
+        # CommonMark shows such a tag, so it hides nothing. Only 4.4 finds
+        # fault with whitespace other than ASCII, and a script stays one then.
+        if not HTML_TAG_RE.match(re.sub(r"\s", " ", state.src[start:state.pos])):
+            return True
+        parsed = True
     match = _HIDDEN_START.match(state.src, start)
     if not match:
         if parsed:
@@ -104,9 +132,7 @@ def _locate_inline_markup(state: StateInline, silent: bool) -> bool:
         match = _START_TAG.match(state.src, start)
     if not match:
         return False
-    tag = (match[1] or "!--").lower()
-    if not parsed and tag != "!--" and _TAG_TAIL.match(state.src, match.end(), state.posMax):
-        return False  # CommonMark rejected a complete inline tag.
+    tag = match[1] or "!--"
     end = _markup_end(state.src, start, tag)
     if not silent:
         token = state.tokens[-1] if parsed else state.push("html_inline", "", 0)
@@ -148,7 +174,7 @@ def _markup_starts(token: Token, env: EnvType) -> Iterator[_TagPosition]:
             # or comment terminator.
             pending = _HIDDEN_START.match(html.rawdata) or _START_TAG.match(html.rawdata)
             if pending:
-                html.record((pending[1] or "!--").lower())
+                html.record(pending[1] or "!--")
         except (ValueError, AssertionError):
             pass  # Retain positions confirmed before malformed HTML.
         yield from html.starts
@@ -209,7 +235,7 @@ class _CaptureVisibility:
                 continue
             # Preserve the layout of an ordinary start tag whose attributes
             # crossed a block boundary; only its line breaks need collapsing.
-            replacement = ("<!---->" if tag == "!--" or tag in _RAW_TEXT_CLOSE
+            replacement = ("<!---->" if tag == "!--" or tag.lower() in _RAW_TEXT_CLOSE
                            else self.body[opening:end].replace("\n", " "))
             if self.joined_rows is not None:
                 # The row classifier reads the projection, but deletes from the
@@ -394,10 +420,6 @@ def _record_row_break(state: StateInline, silent: bool) -> bool:
     return matched
 
 
-_ROW_MARKDOWN = MarkdownIt("commonmark")
-_ROW_MARKDOWN.inline.ruler.before("newline", "capture_row_break", _record_row_break)
-
-
 class _SourceHTMLScope(HTMLParser):
     """Track quoted or literal source across Markdown tokens and block boundaries."""
 
@@ -406,6 +428,17 @@ class _SourceHTMLScope(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=False)
         self.open_tags: list[str] = []
+
+    def feed(self, data: str) -> None:
+        if self.cdata_elem:
+            # Only its own end tag ends raw text. HTMLParser waits for it with
+            # the rest in hand, and newer releases can then miss it.
+            end = re.search(rf"</{self.cdata_elem}(?=[ \t\r\n\f/>])", data, re.I)
+            self.rawdata = "" if end else data
+            if not end:
+                return
+            data = data[end.start():]
+        super().feed(data)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in self.protected:
@@ -421,6 +454,11 @@ class _SourceHTMLScope(HTMLParser):
         return not (self.open_tags or self.rawdata)
 
 
+_ROW_MARKDOWN = MarkdownIt("commonmark")
+_ROW_MARKDOWN.inline.ruler.before("newline", "capture_row_break", _record_row_break)
+_ROW_MARKDOWN.inline.ruler.after("html_inline", "capture_start_tag", _complete_start_tag)
+
+
 def _independent_boundaries(block: Token, env: EnvType, scope: _SourceHTMLScope) -> set[int]:
     """Return the source offsets at which a paragraph row can begin or end."""
     if "<" not in block.content and "\n" not in block.content:
@@ -434,6 +472,24 @@ def _independent_boundaries(block: Token, env: EnvType, scope: _SourceHTMLScope)
     if scope.outside:
         boundaries.add(len(block.content))
     return boundaries
+
+
+def _first_text_row(rows: list[str], text: list[str]) -> int | None:
+    """Tell at which of its source rows the text of a block begins.
+
+    The block map counts every row. The text can lack rows at either end that
+    look blank, and markdown-it-py versions differ in which ones, so count how
+    many the text still begins with. None when rows and text do not fit.
+    """
+    def blank_rows(some: list[str]) -> int:
+        return next((i for i, row in enumerate(some) if row.strip()), len(some))
+
+    missing = len(rows) - len(text)
+    if missing == 0:
+        return 0
+    above = blank_rows(rows) - blank_rows(text)
+    below = rows[above + len(text):]
+    return above if 0 <= above <= missing and blank_rows(below) == len(below) else None
 
 
 def markdown_row_blocks(body: str, lines: list[str]) -> Iterator[tuple[Token, set[int]]]:
@@ -457,15 +513,11 @@ def markdown_row_blocks(body: str, lines: list[str]) -> Iterator[tuple[Token, se
                 inline = blocks[index + 1]
                 assert inline.map is not None
                 boundaries = _independent_boundaries(inline, env, scope)
-                first, end = inline.map
-                # markdown-it trims whitespace from inline content but keeps its block map.
-                while first < end and not lines[first].strip():
-                    first += 1
-                while first < end and not lines[end - 1].strip():
-                    end -= 1
-                offsets = [-1, *(m.start() for m in re.finditer("\n", inline.content)), len(inline.content)]
-                if len(offsets) == end - first + 1:
-                    rows.update(first + i for i in range(end - first)
+                first = _first_text_row(lines[slice(*inline.map)], inline.content.split("\n"))
+                if first is not None:
+                    first += inline.map[0]
+                    offsets = [-1, *(m.start() for m in re.finditer("\n", inline.content)), len(inline.content)]
+                    rows.update(first + i for i in range(len(offsets) - 1)
                                 if offsets[i] in boundaries and offsets[i + 1] in boundaries)
         except (ValueError, AssertionError):
             # After malformed HTML we can only establish the earlier rows.

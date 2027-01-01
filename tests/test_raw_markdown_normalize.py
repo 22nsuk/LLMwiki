@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from itertools import product
 from pathlib import Path
 from typing import BinaryIO
 from unittest.mock import patch
@@ -22,6 +23,7 @@ from ops.scripts.core.schema_constants_runtime import (
 )
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
 from ops.scripts.registry import raw_markdown_runtime
+from ops.scripts.registry.raw_intake_source_quality import extract_clean_lead
 from ops.scripts.registry.raw_markdown_normalize import build_report, main
 from ops.scripts.registry.raw_markdown_runtime import (
     apply_raw_markdown_normalization,
@@ -462,6 +464,134 @@ Body text.
                     self.assertEqual(split_frontmatter(path.read_text())[2], "\n\u00a0\n\n\u00a0\nIntro.\nArticle.\n")
                     self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
 
+    def test_noise_goes_from_a_paragraph_with_a_line_that_looks_blank_at_an_end(self) -> None:
+        banner = "This website uses cookies\nAllow all Customize Allow selection Deny\n"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            # Parser versions differ in which of these they keep as text of the paragraph.
+            for blank in ("\u00a0\n", "\u3000\n", "\u0085\n", "\u00a0\n\u3000\n"):
+                for noise_class, before, noise, after in (
+                    ("cookie_banner", f"{blank}Intro.\n", banner, "Article.\n"),
+                    ("cookie_banner", "Intro.\n", banner, f"Article.\n{blank}"),
+                    ("blob_localhost", f"{blank}Intro.\n", "blob:http://localhost/123\n", f"Article.\n{blank}"),
+                    ("transport_header", "", "Title: Feed title\nMarkdown Content:\n", f"{blank}\nArticle.\n"),
+                ):
+                    with self.subTest(noise_class=noise_class, before=before, after=after):
+                        path.write_text(before + noise + after, encoding="utf-8")
+                        result = apply_raw_markdown_normalization(vault, path)
+                        self.assertEqual(result.removed_noise_classes, [noise_class])
+                        self.assertEqual(split_frontmatter(path.read_text(encoding="utf-8"))[2], f"\n{before}{after}")
+                        self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
+    def test_lines_that_look_blank_do_not_shift_the_row_that_is_removed(self) -> None:
+        # A parser can drop such lines at one end of a paragraph and keep them at the other.
+        example = "Intro.\nAn example: `begin\nblob:http://localhost/123\nend` here.\n"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for above, below in product(("", "\u0085\n" * 2, "\u00a0\n" * 2, "\u00a0\n\u0085\n"), repeat=2):
+                with self.subTest(above=above, below=below):
+                    path.write_text(f"{above}{example}{below}", encoding="utf-8")
+                    result = apply_raw_markdown_normalization(vault, path)
+                    self.assertEqual(result.removed_noise_classes, [])
+                    self.assertIn(example, path.read_text(encoding="utf-8"))
+
+    def test_lines_that_look_blank_part_transport_headers_as_empty_lines_do(self) -> None:
+        headers = ("Title: Feed title", "URL Source: https://example.org/report", "Markdown Content:")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for blank in ("", "\u00a0", "\u3000", "\u0085"):
+                for lines in (
+                    (blank, *headers), (blank, "", *headers), (headers[0], blank, *headers[1:]), (*headers[:2], blank),
+                ):
+                    for heading in ("", "Title: A heading\n===\n\n"):
+                        with self.subTest(lines=lines, heading=heading):
+                            path.write_text("\n".join(lines) + f"\n\n{heading}Article text.\n", encoding="utf-8")
+                            result = apply_raw_markdown_normalization(vault, path)
+                            self.assertEqual(result.removed_noise_classes, ["transport_header"])
+                            text = path.read_text(encoding="utf-8")
+                            self.assertNotIn("URL Source:", text)
+                            self.assertTrue(text.endswith(f"\n{heading}Article text.\n"), text)
+                            self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+                for underline in ("---", "==="):
+                    with self.subTest(blank=blank, underline=underline):
+                        # Only a title directly above an underline belongs to it.
+                        rest = f"{blank}\n{underline}\n\nArticle text.\n"
+                        path.write_text("\n".join(headers) + f"\n{rest}", encoding="utf-8")
+                        result = apply_raw_markdown_normalization(vault, path)
+                        self.assertEqual(result.removed_noise_classes, ["transport_header"])
+                        self.assertEqual(
+                            split_frontmatter(path.read_text(encoding="utf-8"))[2].lstrip(), rest.lstrip(),
+                        )
+                        self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
+    def test_tag_named_in_an_attribute_protects_nothing(self) -> None:
+        banner = "This website uses cookies\nAllow all Customize Allow selection Deny\n"
+        article = (
+            "The library will extend evening opening hours on weekdays following a six-week trial, "
+            "and the council allocated funding for additional staff."
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for name, title in (
+                *product(("span", "help-tip_v2.1", "math-\u03b1", "script\u1680-panel"), ("<code @x>", "<code>", "<script>", "<style>", "<!-- x")),
+                ("span data=it's", "<code>"),
+            ):
+                tag = f'{name} @click="go" title="{title}"'
+                with self.subTest(tag=tag):
+                    help_text = f"Text <{tag}>Help</{name.split(' ')[0]}>.\n"
+                    source = f"{help_text}\nblob:http://localhost/123\n\n{banner}\n{article}\n"
+                    self.assertEqual(extract_clean_lead(source, min_chars=100), article)
+                    path.write_text(source, encoding="utf-8")
+                    result = apply_raw_markdown_normalization(vault, path)
+                    self.assertEqual(result.removed_noise_classes, ["cookie_banner", "blob_localhost"])
+                    self.assertEqual(
+                        split_frontmatter(path.read_text(encoding="utf-8"))[2], f"\n{help_text}\n\n\n{article}\n",
+                    )
+
+    def test_text_that_holds_no_tags_ends_with_its_own_tag(self) -> None:
+        banner = "This website uses cookies\nAllow all Customize Allow selection Deny\n"
+        article = "The library will extend evening opening hours on weekdays following a six-week trial."
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for field, attribute, text in product(
+                ("textarea", "title", "iframe"),
+                ("", " @x"),
+                ('<script @load="ready">', "<samp>x</samp>", "<samp @x></samp>", "a\n\nb <script @x>"),
+            ):
+                with self.subTest(field=field, attribute=attribute, text=text):
+                    example = f"Edit <{field}{attribute}>{text}</{field}>.\n"
+                    source = f"{example}\nblob:http://localhost/123\n\n{banner}\n{article}\n"
+                    self.assertEqual(extract_clean_lead(source, min_chars=80), article)
+                    path.write_text(source, encoding="utf-8")
+                    apply_raw_markdown_normalization(vault, path)
+                    self.assertEqual(
+                        split_frontmatter(path.read_text(encoding="utf-8"))[2], f"\n{example}\n\n\n{article}\n",
+                    )
+
+    def test_start_tag_that_commonmark_reads_as_text_protects_what_it_quotes(self) -> None:
+        blob = "blob:http://localhost/123\n"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for name, attributes in (
+                ("code", " @x"), ("code", ' class="a"\u00a0id="b"'), ("code", "\n\u3000\nhidden"), ("Q", " cite='a>b' @x"),
+                ("code", " title=it's @x"),
+            ):
+                tag = f"<{name}{attributes}>"
+                with self.subTest(tag=tag):
+                    example = f"An example: {tag}\n{blob}</{name}> ends.\n"
+                    path.write_text(f"{example}{blob}Article. Literal `<code @x>` only.\n{blob}", encoding="utf-8")
+                    apply_raw_markdown_normalization(vault, path)
+                    self.assertEqual(
+                        split_frontmatter(path.read_text(encoding="utf-8"))[2],
+                        f"\n{example}Article. Literal `<code @x>` only.\n",
+                    )
+
     def test_blob_cleanup_respects_multiline_inline_syntax(self) -> None:
         url = "blob:http://localhost/123"
         image = f"![Photo]({url})"
@@ -497,6 +627,8 @@ Body text.
         banner = "This website uses cookies\nAllow all Customize Allow selection Deny"
         examples = (
             f'Code example <code\n\nclass="sample">\n{banner}\n</code> ends.',
+            f'Code example <code\n\n\u3000\nclass="sample">\n{banner}\n</code> ends.',
+            f"Code example <code\n\ndata-path=docs\u00a0/v1>\n{banner}\n</code> ends.",
             f"Editorial note <!-- comment\n\n{banner}\n\n--> ends.",
         )
         with tempfile.TemporaryDirectory() as temp_dir:

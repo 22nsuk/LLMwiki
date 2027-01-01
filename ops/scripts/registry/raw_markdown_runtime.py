@@ -8,6 +8,7 @@ import stat
 from collections.abc import Sequence
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
+from itertools import groupby
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -623,28 +624,33 @@ def _transport_header_end(body: str, lines: list[str], frontmatter: dict[str, An
         setext = block.type == "heading_open" and block.markup in {"=", "-"}
         if block.type != "paragraph_open" and not setext:
             break
-        start, stop = block.map
-        # A Setext underline can absorb the transport prefix into the heading.
-        # Keep its title and underline, even when the title starts with "Title:".
-        for i in range(start, stop - 2 if setext else stop):
-            label = lines[i].lstrip(" ")
-            if i not in rows or lines[i].startswith("    ") or not label.startswith(TRANSPORT_HEADER_PREFIXES):
-                return end
-            if label.rstrip() == "Markdown Content:":
-                return i + 1
-            if frontmatter is not None:
-                key, _, value = label.partition(":")
-                field = {"Title": "title", "URL Source": "source", "Published Time": "published"}.get(key)
-                stored = _string_value(frontmatter.get(field)) if field else None
-                if stored is not None and stored != value.strip():
+        # To the parser a row that looks blank can be text. It parts headers as an empty one does.
+        stop = block.map[1] - setext
+        texts = [list(group) for blank, group in groupby(
+            range(block.map[0], stop), key=lambda i: not lines[i].strip()) if not blank]
+        for text in texts:
+            # A Setext underline can absorb the transport prefix into the heading.
+            # Keep its title and underline, even when the title starts with "Title:".
+            heading = setext and text[-1] == stop - 1
+            for i in text[:-1] if heading else text:
+                label = lines[i].lstrip(" ")
+                if i not in rows or lines[i].startswith("    ") or not label.startswith(TRANSPORT_HEADER_PREFIXES):
                     return end
-                duplicate_prefix &= stored is not None
-            elif not setext:
-                end = i + 1
+                if label.rstrip() == "Markdown Content:":
+                    return i + 1
+                if frontmatter is not None:
+                    key, _, value = label.partition(":")
+                    field = {"Title": "title", "URL Source": "source", "Published Time": "published"}.get(key)
+                    stored = _string_value(frontmatter.get(field)) if field else None
+                    if stored is not None and stored != value.strip():
+                        return end
+                    duplicate_prefix &= stored is not None
+                elif not heading:
+                    end = i + 1
+            if duplicate_prefix and not heading:
+                end = text[-1] + 1
         if setext:
             break
-        if duplicate_prefix:
-            end = stop
     return end
 
 

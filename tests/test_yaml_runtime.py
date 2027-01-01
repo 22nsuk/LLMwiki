@@ -127,6 +127,48 @@ class YamlRuntimeTest(unittest.TestCase):
         self.assertEqual(parsed, expected)
         self.assertEqual(parse_simple_yaml(dump_simple_yaml(parsed), for_rewrite=True), expected)
 
+    def test_the_first_of_a_list_of_merged_mappings_gives_the_value(self) -> None:
+        # PyYAML 6.0.4 and 6.0.5 each read some of these otherwise.
+        for name, mappings in {
+            "keys of their own": "one: &one {title: one}\ntwo: &two {title: two}\n",
+            "a key reused by alias": "one: &one {&key title: one}\ntwo: &two {*key : two}\n",
+            "a common base": "base: &base {title: one}\none: &one {<<: *base}\ntwo: &two {<<: *base, title: two}\n",
+        }.items():
+            for merge, title in (("[*one, *two]", "one"), ("[*two, *one]", "two")):
+                for for_rewrite in (False, True):
+                    with self.subTest(name=name, merge=merge, for_rewrite=for_rewrite):
+                        data = parse_simple_yaml(f"{mappings}<<: {merge}\n", for_rewrite=for_rewrite)
+                        self.assertEqual(data["title"], title)
+
+    def test_reading_keeps_the_fields_of_every_merge_key(self) -> None:
+        text = "extra: {<<: {name: first, role: author}, name: own, <<: {name: second, year: 1}, <<: {year: 2}}"
+        self.assertEqual(parse_simple_yaml(text)["extra"], {"name": "own", "role": "author", "year": 2})
+
+    def test_a_merged_value_that_another_one_overrides_still_has_to_be_readable(self) -> None:
+        for value in ("!!timestamp tomorrow", "!draft tomorrow"):
+            for for_rewrite in (False, True):
+                with self.subTest(value=value, for_rewrite=for_rewrite), self.assertRaises(ValueError):
+                    parse_simple_yaml(f"<<: [{{title: one}}, {{title: {value}}}]\n", for_rewrite=for_rewrite)
+        with self.assertRaises(YamlKeyCollision):
+            parse_simple_yaml("<<: [{title: one}, {title: {edition: 1, edition: 2}}]\n", for_rewrite=True)
+
+    def test_mappings_that_merge_one_another_do_not_double_in_size(self) -> None:
+        levels = ["m0: &m0 {a: 0, [b]: 0}", *(f"m{i}: &m{i} {{<<: [*m{i - 1}, *m{i - 1}], a: {i}}}" for i in range(1, 40))]
+        loader = WikiLoader("\n".join(levels))
+        node = loader.get_single_node()
+        for size, (_, mapping) in enumerate(node.value, start=2):
+            loader.flatten_mapping(mapping)
+            self.assertEqual(len(mapping.value), size)
+
+    def test_only_mappings_can_be_merged(self) -> None:
+        for value in ("text", "[{a: 1}, text]", "[[{a: 1}]]", ""):
+            for for_rewrite in (False, True):
+                with (
+                    self.subTest(value=value, for_rewrite=for_rewrite),
+                    self.assertRaisesRegex(ValueError, "expected a mapping or list of mappings for merging"),
+                ):
+                    parse_simple_yaml(f"<<: {value}\n", for_rewrite=for_rewrite)
+
     def test_unreadable_text_is_always_a_value_error(self) -> None:
         # Callers catch ValueError. PyYAML also raises YAMLError, KeyError,
         # IndexError, AttributeError and RecursionError for damaged text.
