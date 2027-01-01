@@ -19,6 +19,13 @@
   `unreadable_frontmatter` when its frontmatter block cannot be read, instead of
   adding a second block above it. A day/month-ambiguous numeric `published` or
   `created` value is kept as recorded and reported as `ambiguous_date`.
+- Raw Markdown normalization removes cookie notices, blob URLs and transport
+  headers from a paragraph that begins or ends with a line of, say, a no-break
+  space under markdown-it-py 4.4 as well. That version keeps such a line as text.
+- A YAML mapping that merges a list of mappings takes a key from the first of
+  them that has it, whatever the PyYAML version. 6.0.4 takes the last one for
+  ordinary keys, 6.0.5 for a key or base that the mappings share, and a raw
+  Markdown rewrite saved that value.
 - Mechanism assessment again scores changes to `promotion_gate`, `wiki_lint`
   and `wiki_eval` as interface changes. The list named paths that do not exist,
   so these changes scored 20 points lower and could be routed one subagent rung

@@ -208,9 +208,10 @@ class _CaptureVisibility:
             if end is None:
                 continue
             # Preserve the layout of an ordinary start tag whose attributes
-            # crossed a block boundary; only its line breaks need collapsing.
+            # crossed a block boundary; only its whitespace needs collapsing.
+            # CommonMark takes no other than ASCII whitespace inside a tag.
             replacement = ("<!---->" if tag == "!--" or tag in _RAW_TEXT_CLOSE
-                           else self.body[opening:end].replace("\n", " "))
+                           else re.sub(r"\s", " ", self.body[opening:end]))
             if self.joined_rows is not None:
                 # The row classifier reads the projection, but deletes from the
                 # original file. Each collapsed newline joins a physical row.
@@ -458,12 +459,14 @@ def markdown_row_blocks(body: str, lines: list[str]) -> Iterator[tuple[Token, se
                 assert inline.map is not None
                 boundaries = _independent_boundaries(inline, env, scope)
                 first, end = inline.map
-                # markdown-it trims whitespace from inline content but keeps its block map.
-                while first < end and not lines[first].strip():
-                    first += 1
-                while first < end and not lines[end - 1].strip():
-                    end -= 1
                 offsets = [-1, *(m.start() for m in re.finditer("\n", inline.content)), len(inline.content)]
+                # markdown-it-py up to 4.3 drops rows of, say, a no-break space from either
+                # end of the text; later versions keep them. The block map counts them
+                # anyway, so skip only as many as the text lacks.
+                while end - first >= len(offsets) and not lines[first].strip():
+                    first += 1
+                while end - first >= len(offsets) and not lines[end - 1].strip():
+                    end -= 1
                 if len(offsets) == end - first + 1:
                     rows.update(first + i for i in range(end - first)
                                 if offsets[i] in boundaries and offsets[i + 1] in boundaries)

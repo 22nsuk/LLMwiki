@@ -462,6 +462,26 @@ Body text.
                     self.assertEqual(split_frontmatter(path.read_text())[2], "\n\u00a0\n\n\u00a0\nIntro.\nArticle.\n")
                     self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
 
+    def test_noise_goes_from_a_paragraph_with_a_line_that_looks_blank_at_an_end(self) -> None:
+        banner = "This website uses cookies\nAllow all Customize Allow selection Deny\n"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            # Parser versions differ in which of these they keep as text of the paragraph.
+            for blank in ("\u00a0\n", "\u3000\n", "\u0085\n", "\u00a0\n\u3000\n"):
+                for noise_class, before, noise, after in (
+                    ("cookie_banner", f"{blank}Intro.\n", banner, "Article.\n"),
+                    ("cookie_banner", "Intro.\n", banner, f"Article.\n{blank}"),
+                    ("blob_localhost", f"{blank}Intro.\n", "blob:http://localhost/123\n", f"Article.\n{blank}"),
+                    ("transport_header", "", "Title: Feed title\nMarkdown Content:\n", f"{blank}\nArticle.\n"),
+                ):
+                    with self.subTest(noise_class=noise_class, before=before, after=after):
+                        path.write_text(before + noise + after, encoding="utf-8")
+                        result = apply_raw_markdown_normalization(vault, path)
+                        self.assertEqual(result.removed_noise_classes, [noise_class])
+                        self.assertEqual(split_frontmatter(path.read_text(encoding="utf-8"))[2], f"\n{before}{after}")
+                        self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+
     def test_blob_cleanup_respects_multiline_inline_syntax(self) -> None:
         url = "blob:http://localhost/123"
         image = f"![Photo]({url})"
@@ -497,6 +517,7 @@ Body text.
         banner = "This website uses cookies\nAllow all Customize Allow selection Deny"
         examples = (
             f'Code example <code\n\nclass="sample">\n{banner}\n</code> ends.',
+            f'Code example <code\u3000\n\n\u00a0\nclass="sample">\n{banner}\n</code> ends.',
             f"Editorial note <!-- comment\n\n{banner}\n\n--> ends.",
         )
         with tempfile.TemporaryDirectory() as temp_dir:

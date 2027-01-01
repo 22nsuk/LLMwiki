@@ -19,10 +19,43 @@ except ModuleNotFoundError as exc:  # pragma: no cover - dependency bootstrap
     ) from exc
 
 
+_MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
 class WikiLoader(yaml.SafeLoader):
     # Isolate resolver mutations from yaml.SafeLoader so local timestamp handling
     # does not leak into unrelated callers that import PyYAML directly.
     yaml_implicit_resolvers = deepcopy(yaml.SafeLoader.yaml_implicit_resolvers)
+
+    def flatten_mapping(self, node: yaml.MappingNode) -> None:
+        """Put what ``<<`` brings into a mapping in front of its own entries.
+
+        Of a list of mappings the first that has a key gives its value. PyYAML
+        6.0.4 and 6.0.5 each take a later one in some lists, so the order is
+        settled here and they are left no merge key to read.
+        """
+        merges = [value for key, value in node.value if key.tag == _MERGE_TAG]
+        if merges:
+            node.value = [entry for entry in node.value if entry[0].tag != _MERGE_TAG]
+            # The last entry of a key counts. The ones before it are dropped, or
+            # mappings that merge one another would double at every level.
+            merged: dict[Any, tuple[yaml.Node, yaml.Node]] = {}
+            for value in merges:
+                for source in reversed(value.value) if isinstance(value, yaml.SequenceNode) else [value]:
+                    if not isinstance(source, yaml.MappingNode):
+                        raise yaml.constructor.ConstructorError(
+                            "while constructing a mapping", node.start_mark,
+                            f"expected a mapping or list of mappings for merging, but found {source.id}",
+                            source.start_mark,
+                        )
+                    self.flatten_mapping(source)
+                    for entry in source.value:
+                        key = entry[0]
+                        identity = (key.tag, key.value) if isinstance(key, yaml.ScalarNode) else key
+                        merged.pop(identity, None)
+                        merged[identity] = entry
+            node.value = [*merged.values(), *node.value]
+        super().flatten_mapping(node)
 
 
 def _drop_implicit_resolver(tag: str) -> None:
@@ -143,7 +176,7 @@ class _RoundTripLoader(WikiLoader):
                     continue
                 tag = key_node.tag
                 identity: tuple[str, Any]
-                if tag == "tag:yaml.org,2002:merge":
+                if tag == _MERGE_TAG:
                     identity = (tag, None)
                 elif tag == "tag:yaml.org,2002:value":
                     # SafeLoader treats the special '=' key as a string.
