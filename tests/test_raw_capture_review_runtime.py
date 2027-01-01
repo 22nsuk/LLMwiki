@@ -284,6 +284,7 @@ def test_credit_spans_keep_surrounding_text(line, lead):
     ("\u00a0\nLibrary <script>hidden</script>hours", "Library hours"),
     (f"# Heading <script>\n\n```js\n\n</script>\n\n<style>{OTHER}</style>{ARTICLE}", ARTICLE),
     (f"<div><script>\n\n{OTHER}\n\n</script><p>{ARTICLE}</p></div>", ARTICLE),
+    (f'Library <script type="application/ld+json" @load="ready">\n\n{OTHER}\n\n</script>hours', "Library hours"),
     (f"Title: {TITLE}\nMarkdown Content:\n{ARTICLE}", ARTICLE),
     (f"---\ntitle: Capture\n---\n\nTitle: Article material\n{ARTICLE}", f"Title: Article material {ARTICLE}"),
     (f"{ARTICLE}\nTitle: new weekday schedule", f"{ARTICLE} Title: new weekday schedule"),

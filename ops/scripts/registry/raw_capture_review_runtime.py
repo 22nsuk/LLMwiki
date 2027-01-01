@@ -47,7 +47,8 @@ MIN_TITLE_TOKENS = 3
 MIN_BODY_COMPARISON_CHARS = 160
 MIN_BOUNDARY_PROSE_CHARS = 80
 _RAW_TEXT_CLOSE = {tag: re.compile(rf"</{tag}(?=[ \t\r\n\f>])", re.I) for tag in ("script", "style")}
-_START_TAG = re.compile(r"<([a-z][a-z0-9:-]*(?:[._]+[a-z0-9:-]+)*)(?=[\s/>]|$)", re.I)
+# As in HTML, whitespace, '/' or '>' ends the name, whatever else stands in it.
+_START_TAG = re.compile(r"<([A-Za-z][^\s/<>]*)(?=[\s/>]|$)")
 _HIDDEN_START = re.compile(r"<!--|<(script|style)(?=[\s/>]|$)", re.I)
 # Complete attributes on the source document; a quoted '>' belongs to the value.
 # As in HTML, a quote opens a value only right after the '='.
@@ -85,9 +86,10 @@ def _markup_end(source: str, opening: int, tag: str,
         return close.end() if close else len(source)
 
     end = _end_of_tag(_TAG_TAIL, source, opening + len(tag) + 1, prefix_end)
-    if end is None or tag not in _RAW_TEXT_CLOSE:
+    raw_text_close = _RAW_TEXT_CLOSE.get(tag.lower())
+    if end is None or raw_text_close is None:
         return end
-    for close in _RAW_TEXT_CLOSE[tag].finditer(source, end):
+    for close in raw_text_close.finditer(source, end):
         end = _end_of_tag(_END_TAG_TAIL, source, close.end(), prefix_end)
         if end is not None:
             return end
@@ -113,9 +115,7 @@ def _complete_start_tag(state: StateInline, silent: bool) -> bool:
 
 def _locate_inline_markup(state: StateInline, silent: bool) -> bool:
     start = state.pos
-    parsed = html_inline(state, silent)
-    if not parsed and _complete_start_tag(state, silent):
-        return True
+    parsed = html_inline(state, silent) or _complete_start_tag(state, silent)
     match = _HIDDEN_START.match(state.src, start)
     if not match:
         if parsed:
@@ -124,7 +124,7 @@ def _locate_inline_markup(state: StateInline, silent: bool) -> bool:
         match = _START_TAG.match(state.src, start)
     if not match:
         return False
-    tag = (match[1] or "!--").lower()
+    tag = match[1] or "!--"
     end = _markup_end(state.src, start, tag)
     if not silent:
         token = state.tokens[-1] if parsed else state.push("html_inline", "", 0)
@@ -166,7 +166,7 @@ def _markup_starts(token: Token, env: EnvType) -> Iterator[_TagPosition]:
             # or comment terminator.
             pending = _HIDDEN_START.match(html.rawdata) or _START_TAG.match(html.rawdata)
             if pending:
-                html.record((pending[1] or "!--").lower())
+                html.record(pending[1] or "!--")
         except (ValueError, AssertionError):
             pass  # Retain positions confirmed before malformed HTML.
         yield from html.starts
@@ -227,7 +227,7 @@ class _CaptureVisibility:
                 continue
             # Preserve the layout of an ordinary start tag whose attributes
             # crossed a block boundary; only its line breaks need collapsing.
-            replacement = ("<!---->" if tag == "!--" or tag in _RAW_TEXT_CLOSE
+            replacement = ("<!---->" if tag == "!--" or tag.lower() in _RAW_TEXT_CLOSE
                            else self.body[opening:end].replace("\n", " "))
             if self.joined_rows is not None:
                 # The row classifier reads the projection, but deletes from the

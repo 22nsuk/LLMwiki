@@ -537,7 +537,7 @@ Body text.
             vault = Path(temp_dir)
             path = vault / "article.md"
             for name, title in (
-                *product(("span", "help-tip_v2", "help-tip.v2"), ("<code @x>", "<code>", "<script>", "<style>", "<!-- x")),
+                *product(("span", "help-tip_v2.1", "math-\u03b1"), ("<code @x>", "<code>", "<script>", "<style>", "<!-- x")),
                 ("span data=it's", "<code>"),
             ):
                 tag = f'{name} @click="go" title="{title}"'
