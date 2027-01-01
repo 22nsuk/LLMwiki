@@ -12,7 +12,6 @@ from typing import NamedTuple
 
 from markdown_it import MarkdownIt
 from markdown_it.common.html_blocks import block_names
-from markdown_it.common.html_re import HTML_TAG_RE
 from markdown_it.rules_block import StateBlock
 from markdown_it.rules_inline import StateInline, escape, html_inline, newline
 from markdown_it.token import Token
@@ -21,10 +20,45 @@ from markdown_it.utils import EnvType
 SUMMARY_START = re.compile(r"^(?:세\s*줄\s*요약|AI\s*요약|AI[- ]generated summary|Auto(?:matic)? summary)$", re.I)
 SUMMARY_END = re.compile(r"인공지능이 자동으로|기사 본문과 함께|End of (?:AI|auto).*summary|Read the full article", re.I)
 RELATED_START = re.compile(r"^(?:관심기사 예측|관련\s*기사|함께 (?:읽기|보면)|추천\s*기사|.*뉴스를 추천해|Related (?:articles|stories)|Recommended (?:articles|stories))", re.I)
-MARKDOWN = MarkdownIt("commonmark", {"inline_definitions": True})
+
+# A CommonMark tag with any whitespace between its parts, as markdown-it-py read
+# it before 4.4, which takes only a space, tab or line end. Whitespace other than
+# ASCII can also be part of an unquoted value, unless an attribute follows it.
+# Every part is possessive, so a tag that does not match fails in linear time.
+_ATTRIBUTE_NAME = r"[A-Za-z_:][A-Za-z0-9:._-]*+"
+_OTHER_SPACE = r"[^\S\x00-\x20]"
+_ATTRIBUTE_VALUE = rf"""(?:\s*+(?:'[^']*+'|"[^"]*+"|(?!{_ATTRIBUTE_NAME}\s*+=)(?:
+    [^\s"'=<>`\x00-\x1f]++|{_OTHER_SPACE}++(?!{_ATTRIBUTE_NAME}\s*+=))++)|[\t-\r\x1c-\x20]*+{_OTHER_SPACE})"""
+_SPACED_TAG = re.compile(rf"""
+    <[A-Za-z][A-Za-z0-9-]*+ (?:\s++{_ATTRIBUTE_NAME}(?:\s*+={_ATTRIBUTE_VALUE})?+)*+ \s*+/?>
+    |</[A-Za-z][A-Za-z0-9-]*+\s*+>
+""", re.X)
+
+
+def _inline_html(state: StateInline, silent: bool) -> bool:
+    """Read inline HTML, and its tags whatever whitespace stands in them."""
+    if html_inline(state, silent):
+        return True
+    tag = _SPACED_TAG.match(state.src, state.pos, state.posMax)
+    if not tag:
+        return False
+    if not silent:
+        state.push("html_inline", "", 0).content = tag[0]
+    state.pos = tag.end()
+    return True
+
+
+def commonmark_parser(**options: bool) -> MarkdownIt:
+    """A CommonMark parser that reads tags alike with every markdown-it-py."""
+    parser = MarkdownIt("commonmark", options)
+    parser.inline.ruler.at("html_inline", _inline_html)
+    return parser
+
+
+MARKDOWN = commonmark_parser(inline_definitions=True)
 # Tags are resolved first. Decode character references in the visible tokens
 # only after recognizing embedded Markdown links, images and emphasis.
-HTML_TEXT_MARKDOWN = MarkdownIt("commonmark").disable(["autolink", "entity"])
+HTML_TEXT_MARKDOWN = commonmark_parser().disable(["autolink", "entity"])
 PAREN_ATTRIBUTION = re.compile(r"\([©ⓒ][^()]*\)")
 COVER_COPYRIGHT = re.compile(r"^(?:©|Copyright\b|저작권자)", re.I)
 # A symbol can label a free-form publisher, including a domain. A bare
@@ -102,8 +136,7 @@ def _complete_start_tag(state: StateInline, silent: bool) -> bool:
     """Take a start tag to its end for one also where CommonMark reads it as text.
 
     To HTML ``<code @x>`` opens an element that protects what it quotes, and a
-    tag inside an attribute value opens none. Parser versions differ in this
-    too: from 4.4 on a no-break space between attributes makes a tag text.
+    tag inside an attribute value opens none.
     """
     opening = _START_TAG.match(state.src, state.pos)
     tail = opening and _TAG_TAIL.match(state.src, opening.end(), state.posMax)
@@ -117,13 +150,9 @@ def _complete_start_tag(state: StateInline, silent: bool) -> bool:
 
 def _locate_inline_markup(state: StateInline, silent: bool) -> bool:
     start = state.pos
-    parsed = html_inline(state, silent)
+    parsed = _inline_html(state, silent)
     if not parsed and _complete_start_tag(state, silent):
-        # CommonMark shows such a tag, so it hides nothing. Only 4.4 finds
-        # fault with whitespace other than ASCII, and a script stays one then.
-        if not HTML_TAG_RE.match(re.sub(r"\s", " ", state.src[start:state.pos])):
-            return True
-        parsed = True
+        return True  # CommonMark shows such a tag, so it hides nothing.
     match = _HIDDEN_START.match(state.src, start)
     if not match:
         if parsed:
@@ -278,7 +307,7 @@ def _scan_visible_block(state: StateBlock, start: int, stop: int, silent: bool) 
 
 
 # Locate markup in the document before parsing the projection into Markdown blocks.
-_VISIBILITY_MARKDOWN = MarkdownIt("commonmark", {"inline_definitions": True})
+_VISIBILITY_MARKDOWN = commonmark_parser(inline_definitions=True)
 _VISIBILITY_MARKDOWN.inline.ruler.at("html_inline", _locate_inline_markup)
 _VISIBILITY_MARKDOWN.block.ruler.before("code", "capture_visibility", _scan_visible_block)
 
@@ -454,7 +483,7 @@ class _SourceHTMLScope(HTMLParser):
         return not (self.open_tags or self.rawdata)
 
 
-_ROW_MARKDOWN = MarkdownIt("commonmark")
+_ROW_MARKDOWN = commonmark_parser()
 _ROW_MARKDOWN.inline.ruler.before("newline", "capture_row_break", _record_row_break)
 _ROW_MARKDOWN.inline.ruler.after("html_inline", "capture_start_tag", _complete_start_tag)
 

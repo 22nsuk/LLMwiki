@@ -100,6 +100,8 @@ def test_reviewed_missing_target_is_proposal_only_and_cli_blocks_closeout(intake
         ("![[source--fake]]", True),
         ("![Example [[source--fake]]](image.png)", False),
         ('<span title="[[source--fake]]">Example</span>', False),
+        ('<span\u00a0title="[[source--fake]]">Example</span>', False),
+        ('<span\u00a0title="Example">[[source--fake]]</span>', True),
         ("<span>[[source--fake]]</span>", True),
         ("Text <!--\n[[source--fake]]\n-->", False),
         ("`` ` [[source--fake]] ``", False),
@@ -167,6 +169,7 @@ def test_closeout_ignores_quoted_fenced_code(intake, prefix, fence, ending):
         "> >     raw/fake.pdf\n",
         "-     raw/fake.pdf\n",
         "<!-- raw/fake.pdf -->",
+        "<br\u00a0/> <br\f/>",
     ],
 )
 def test_closeout_rejects_source_without_prose(intake, body):

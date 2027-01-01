@@ -592,6 +592,21 @@ Body text.
                         f"\n{example}Article. Literal `<code @x>` only.\n",
                     )
 
+    def test_tags_are_read_whatever_whitespace_stands_in_them(self) -> None:
+        blob = "blob:http://localhost/123\n"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for name, space in product(("code", "q", "textarea"), (" ", "\t", "\f")):
+                for attribute in ("", f'{space}title="a"\u00a0lang=en'):
+                    with self.subTest(name=name, space=space, attribute=attribute):
+                        example = f"An example: <{name}{attribute}>\n{blob}</{name}{space}> ends.\n"
+                        path.write_text(f"{example}{blob}Article.\n", encoding="utf-8")
+                        apply_raw_markdown_normalization(vault, path)
+                        self.assertEqual(
+                            split_frontmatter(path.read_text(encoding="utf-8"))[2], f"\n{example}Article.\n",
+                        )
+
     def test_blob_cleanup_respects_multiline_inline_syntax(self) -> None:
         url = "blob:http://localhost/123"
         image = f"![Photo]({url})"
