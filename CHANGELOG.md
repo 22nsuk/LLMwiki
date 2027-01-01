@@ -27,7 +27,9 @@
   opening tag such as `<code @x>` now protects what it quotes. One named in an
   attribute of another tag no longer does, and a `<script>` or comment named
   there no longer hides the text after it from the source-quality lead. That lead
-  leaves out a script or style also when CommonMark does not accept its tag.
+  leaves out a script or style also when CommonMark does not accept its tag. A
+  tag or comment in the text of a closed `<textarea>` or `<title>` counts for
+  neither.
 - A YAML mapping that merges a list of mappings takes a key from the first of
   them that has it, whatever the PyYAML version. 6.0.4 takes the last one for
   ordinary keys, 6.0.5 for a key or base that the mappings share, and a raw

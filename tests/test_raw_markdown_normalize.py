@@ -537,12 +537,12 @@ Body text.
             vault = Path(temp_dir)
             path = vault / "article.md"
             for name, title in (
-                *product(("span", "help-tip_v2.1", "math-\u03b1"), ("<code @x>", "<code>", "<script>", "<style>", "<!-- x")),
+                *product(("span", "help-tip_v2.1", "math-\u03b1", "script\u1680-panel"), ("<code @x>", "<code>", "<script>", "<style>", "<!-- x")),
                 ("span data=it's", "<code>"),
             ):
                 tag = f'{name} @click="go" title="{title}"'
                 with self.subTest(tag=tag):
-                    help_text = f"Text <{tag}>Help</{name.split()[0]}>.\n"
+                    help_text = f"Text <{tag}>Help</{name.split(' ')[0]}>.\n"
                     source = f"{help_text}\nblob:http://localhost/123\n\n{banner}\n{article}\n"
                     self.assertEqual(extract_clean_lead(source, min_chars=100), article)
                     path.write_text(source, encoding="utf-8")
@@ -550,6 +550,27 @@ Body text.
                     self.assertEqual(result.removed_noise_classes, ["cookie_banner", "blob_localhost"])
                     self.assertEqual(
                         split_frontmatter(path.read_text(encoding="utf-8"))[2], f"\n{help_text}\n\n\n{article}\n",
+                    )
+
+    def test_text_field_holds_no_tag(self) -> None:
+        banner = "This website uses cookies\nAllow all Customize Allow selection Deny\n"
+        article = "The library will extend evening opening hours on weekdays following a six-week trial."
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for field, attribute, text in product(
+                ("textarea", "title"),
+                ("", " @x"),
+                ("<script>", '<script @load="ready">', "<!-- x", "<samp>x</samp>", "<samp @x></samp>", "a\n\nb <script @x>"),
+            ):
+                with self.subTest(field=field, attribute=attribute, text=text):
+                    example = f"Edit <{field}{attribute}>{text}</{field}>.\n"
+                    source = f"{example}\nblob:http://localhost/123\n\n{banner}\n{article}\n"
+                    self.assertEqual(extract_clean_lead(source, min_chars=80), article)
+                    path.write_text(source, encoding="utf-8")
+                    apply_raw_markdown_normalization(vault, path)
+                    self.assertEqual(
+                        split_frontmatter(path.read_text(encoding="utf-8"))[2], f"\n{example}\n\n\n{article}\n",
                     )
 
     def test_start_tag_that_commonmark_reads_as_text_protects_what_it_quotes(self) -> None:

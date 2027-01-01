@@ -47,9 +47,12 @@ MIN_TITLE_TOKENS = 3
 MIN_BODY_COMPARISON_CHARS = 160
 MIN_BOUNDARY_PROSE_CHARS = 80
 _RAW_TEXT_CLOSE = {tag: re.compile(rf"</{tag}(?=[ \t\r\n\f>])", re.I) for tag in ("script", "style")}
-# As in HTML, whitespace, '/' or '>' ends the name, whatever else stands in it.
-_START_TAG = re.compile(r"<([A-Za-z][^\s/<>]*)(?=[\s/>]|$)")
-_HIDDEN_START = re.compile(r"<!--|<(script|style)(?=[\s/>]|$)", re.I)
+# These show what they hold, but no tag or comment begins there.
+_PLAIN_TEXT_CLOSE = {tag: re.compile(rf"</{tag}(?=[ \t\r\n\f/>])", re.I) for tag in ("textarea", "title")}
+# As in HTML, ASCII whitespace, '/' or '>' ends the name, whatever else stands
+# in it. Other whitespace ends it here too, but stays a part of it.
+_START_TAG = re.compile(r"<([A-Za-z][^\s/<>]*(?:[^\S \t\r\n\f]|(?=[\s/>]|$)))")
+_RAW_START = re.compile(r"<!--|<(script|style|textarea|title)(?=[ \t\r\n\f/>]|$)", re.I)
 # Complete attributes on the source document; a quoted '>' belongs to the value.
 # As in HTML, a quote opens a value only right after the '='.
 _TAG_TAIL = re.compile(r"""(?>[^<>=]+|=\s*+(?:"[^"]*"|'[^']*'|(?!["'])))*+>""")
@@ -96,6 +99,13 @@ def _markup_end(source: str, opening: int, tag: str,
     return len(source)
 
 
+def _plain_text_end(source: str, start: int, tag: str) -> int:
+    """Pass over the text of a text field, where it is closed."""
+    pattern = _PLAIN_TEXT_CLOSE.get(tag.lower())
+    close = pattern and pattern.search(source, start)
+    return close.start() if close else start
+
+
 def _complete_start_tag(state: StateInline, silent: bool) -> bool:
     """Take a start tag to its end for one also where CommonMark reads it as text.
 
@@ -116,7 +126,7 @@ def _complete_start_tag(state: StateInline, silent: bool) -> bool:
 def _locate_inline_markup(state: StateInline, silent: bool) -> bool:
     start = state.pos
     parsed = html_inline(state, silent) or _complete_start_tag(state, silent)
-    match = _HIDDEN_START.match(state.src, start)
+    match = _RAW_START.match(state.src, start)
     if not match:
         if parsed:
             return True
@@ -129,7 +139,7 @@ def _locate_inline_markup(state: StateInline, silent: bool) -> bool:
     if not silent:
         token = state.tokens[-1] if parsed else state.push("html_inline", "", 0)
         token.meta["markup_start"] = (start, tag)
-    state.pos = min(end if end is not None else match.end(), state.posMax)
+    state.pos = min(match.end() if end is None else _plain_text_end(state.src, end, tag), state.posMax)
     return True
 
 
@@ -149,7 +159,7 @@ class _MarkupStarts(HTMLParser):
         self.starts.append(_TagPosition(line - 1, column, name))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in _RAW_TEXT_CLOSE:
+        if tag in _RAW_TEXT_CLOSE or tag in _PLAIN_TEXT_CLOSE:
             self.record(tag)
 
     def handle_comment(self, data: str) -> None:
@@ -164,7 +174,7 @@ def _markup_starts(token: Token, env: EnvType) -> Iterator[_TagPosition]:
             # HTMLParser buffers an unfinished lexeme at getpos(). The
             # document, not the fragment, supplies its remaining attributes
             # or comment terminator.
-            pending = _HIDDEN_START.match(html.rawdata) or _START_TAG.match(html.rawdata)
+            pending = _RAW_START.match(html.rawdata) or _START_TAG.match(html.rawdata)
             if pending:
                 html.record(pending[1] or "!--")
         except (ValueError, AssertionError):
@@ -234,7 +244,8 @@ class _CaptureVisibility:
                 # original file. Each collapsed newline joins a physical row.
                 self.joined_rows.update(range(bisect_right(self.offsets, opening), bisect_right(self.offsets, end)))
             self.pieces.extend((self.body[self.cursor:opening], replacement))
-            self.cursor = end
+            self.cursor = _plain_text_end(self.body, end, tag)
+            self.pieces.append(self.body[end:self.cursor])
             if self.joined_rows is None and heading and end >= self.offsets[token.map[1]]:
                 self.pieces.append("\n")
 
@@ -280,7 +291,7 @@ def _visible_capture_source(body: str, *, joined_rows: set[int] | None = None) -
     body = body.replace("\r\n", "\n").replace("\r", "\n")
     if not body.endswith("\n"):
         body += "\n"
-    if not (_HIDDEN_START.search(body) or (joined_rows is not None and _START_TAG.search(body))):
+    if not (_RAW_START.search(body) or (joined_rows is not None and _START_TAG.search(body))):
         return body
     scan = _CaptureVisibility(body, joined_rows)
     _VISIBILITY_MARKDOWN.block.parse(body, _VISIBILITY_MARKDOWN, {"capture_visibility": scan}, [])
@@ -420,6 +431,17 @@ class _SourceHTMLScope(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=False)
         self.open_tags: list[str] = []
+
+    def feed(self, data: str) -> None:
+        if self.cdata_elem:
+            # Only its own end tag ends raw text. HTMLParser waits for it with
+            # the rest in hand, and newer releases can then miss it.
+            end = re.search(rf"</{self.cdata_elem}(?=[ \t\r\n\f/>])", data, re.I)
+            self.rawdata = "" if end else data
+            if not end:
+                return
+            data = data[end.start():]
+        super().feed(data)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in self.protected:
