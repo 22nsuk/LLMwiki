@@ -37,9 +37,11 @@ class WikiLoader(yaml.SafeLoader):
         merges = [value for key, value in node.value if key.tag == _MERGE_TAG]
         if merges:
             node.value = [entry for entry in node.value if entry[0].tag != _MERGE_TAG]
-            # The last entry of a key counts. The ones before it are dropped, or
-            # mappings that merge one another would double at every level.
-            merged: dict[Any, tuple[yaml.Node, yaml.Node]] = {}
+            # The last entry of a key counts, but the ones before it stay: each
+            # value has to be readable. Only an entry that comes in again through
+            # an alias is moved, or mappings that merge one another would double
+            # at every level.
+            merged: dict[tuple[yaml.Node, yaml.Node], None] = {}
             for value in merges:
                 for source in reversed(value.value) if isinstance(value, yaml.SequenceNode) else [value]:
                     if not isinstance(source, yaml.MappingNode):
@@ -50,11 +52,9 @@ class WikiLoader(yaml.SafeLoader):
                         )
                     self.flatten_mapping(source)
                     for entry in source.value:
-                        key = entry[0]
-                        identity = (key.tag, key.value) if isinstance(key, yaml.ScalarNode) else key
-                        merged.pop(identity, None)
-                        merged[identity] = entry
-            node.value = [*merged.values(), *node.value]
+                        merged.pop(entry, None)
+                        merged[entry] = None
+            node.value = [*merged, *node.value]
         super().flatten_mapping(node)
 
 

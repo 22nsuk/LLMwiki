@@ -19,9 +19,11 @@
   `unreadable_frontmatter` when its frontmatter block cannot be read, instead of
   adding a second block above it. A day/month-ambiguous numeric `published` or
   `created` value is kept as recorded and reported as `ambiguous_date`.
-- Raw Markdown normalization removes cookie notices, blob URLs and transport
-  headers from a paragraph that begins or ends with a line of, say, a no-break
-  space under markdown-it-py 4.4 as well. That version keeps such a line as text.
+- Raw Markdown normalization cleans a capture the same way under markdown-it-py
+  4.3 and 4.4. Version 4.4 keeps a line of, say, a no-break space as text, which
+  left cookie notices, blob URLs and transport headers in the paragraph beside
+  it. Lines of other whitespace that looks blank, such as U+0085, had that effect
+  under 4.3 too. An opening tag such as `<code @x>` now protects what it quotes.
 - A YAML mapping that merges a list of mappings takes a key from the first of
   them that has it, whatever the PyYAML version. 6.0.4 takes the last one for
   ordinary keys, 6.0.5 for a key or base that the mappings share, and a raw

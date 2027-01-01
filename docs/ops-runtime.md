@@ -488,8 +488,10 @@ between the opening and closing controls. The closing action row may be
 immediately followed by article text in the same paragraph. Blob cleanup
 preserves lines inside multiline code spans and link destinations. Cookie and
 blob cleanup preserve HTML quotations, code examples and comments, including
-opening tags and comments that span Markdown blocks. Metadata repairs retain structured
-YAML values and explicit timestamp types. The JSON report represents dates as ISO text, binary values as Base64 text,
+opening tags and comments that span Markdown blocks and opening tags whose
+attributes CommonMark does not accept. A line that looks blank, such as one of a
+no-break space, above or below a paragraph does not keep its noise. Metadata
+repairs retain structured YAML values and explicit timestamp types. The JSON report represents dates as ISO text, binary values as Base64 text,
 and sets as sorted arrays. If distinct YAML keys compare equal in Python (such as `true` and `1`) or produce the same JSON object name,
 normalization reports an error. Write mode checks that the complete report is valid UTF-8 JSON before editing any source.
 Non-finite numeric values and unpaired Unicode surrogates cause this check to fail.

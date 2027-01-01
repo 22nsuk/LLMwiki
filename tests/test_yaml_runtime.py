@@ -144,13 +144,21 @@ class YamlRuntimeTest(unittest.TestCase):
         text = "extra: {<<: {name: first, role: author}, name: own, <<: {name: second, year: 1}, <<: {year: 2}}"
         self.assertEqual(parse_simple_yaml(text)["extra"], {"name": "own", "role": "author", "year": 2})
 
-    def test_mappings_that_merge_one_another_stay_small(self) -> None:
+    def test_a_merged_value_that_another_one_overrides_still_has_to_be_readable(self) -> None:
+        for value in ("!!timestamp tomorrow", "!draft tomorrow"):
+            for for_rewrite in (False, True):
+                with self.subTest(value=value, for_rewrite=for_rewrite), self.assertRaises(ValueError):
+                    parse_simple_yaml(f"<<: [{{title: one}}, {{title: {value}}}]\n", for_rewrite=for_rewrite)
+        with self.assertRaises(YamlKeyCollision):
+            parse_simple_yaml("<<: [{title: one}, {title: {edition: 1, edition: 2}}]\n", for_rewrite=True)
+
+    def test_mappings_that_merge_one_another_do_not_double_in_size(self) -> None:
         levels = ["m0: &m0 {a: 0, [b]: 0}", *(f"m{i}: &m{i} {{<<: [*m{i - 1}, *m{i - 1}], a: {i}}}" for i in range(1, 40))]
         loader = WikiLoader("\n".join(levels))
         node = loader.get_single_node()
-        for _, mapping in node.value:
+        for size, (_, mapping) in enumerate(node.value, start=2):
             loader.flatten_mapping(mapping)
-            self.assertLessEqual(len(mapping.value), 3)
+            self.assertEqual(len(mapping.value), size)
 
     def test_only_mappings_can_be_merged(self) -> None:
         for value in ("text", "[{a: 1}, text]", "[[{a: 1}]]", ""):

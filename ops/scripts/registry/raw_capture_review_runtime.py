@@ -208,10 +208,9 @@ class _CaptureVisibility:
             if end is None:
                 continue
             # Preserve the layout of an ordinary start tag whose attributes
-            # crossed a block boundary; only its whitespace needs collapsing.
-            # CommonMark takes no other than ASCII whitespace inside a tag.
+            # crossed a block boundary; only its line breaks need collapsing.
             replacement = ("<!---->" if tag == "!--" or tag in _RAW_TEXT_CLOSE
-                           else re.sub(r"\s", " ", self.body[opening:end]))
+                           else self.body[opening:end].replace("\n", " "))
             if self.joined_rows is not None:
                 # The row classifier reads the projection, but deletes from the
                 # original file. Each collapsed newline joins a physical row.
@@ -395,10 +394,6 @@ def _record_row_break(state: StateInline, silent: bool) -> bool:
     return matched
 
 
-_ROW_MARKDOWN = MarkdownIt("commonmark")
-_ROW_MARKDOWN.inline.ruler.before("newline", "capture_row_break", _record_row_break)
-
-
 class _SourceHTMLScope(HTMLParser):
     """Track quoted or literal source across Markdown tokens and block boundaries."""
 
@@ -422,6 +417,29 @@ class _SourceHTMLScope(HTMLParser):
         return not (self.open_tags or self.rawdata)
 
 
+def _protected_start_tag(state: StateInline, silent: bool) -> bool:
+    """Let a start tag protect what it quotes also where CommonMark takes it for text.
+
+    To HTML ``<code @x>`` is an element all the same. Parser versions differ in
+    this too: from 4.4 on a no-break space between attributes makes a tag text.
+    """
+    opening = _START_TAG.match(state.src, state.pos)
+    if not opening or opening[1].lower() not in _SourceHTMLScope.protected:
+        return False
+    tail = _TAG_TAIL.match(state.src, opening.end(), state.posMax)
+    if not tail:
+        return False
+    if not silent:
+        state.push("html_inline", "", 0).content = state.src[state.pos:tail.end()]
+    state.pos = tail.end()
+    return True
+
+
+_ROW_MARKDOWN = MarkdownIt("commonmark")
+_ROW_MARKDOWN.inline.ruler.before("newline", "capture_row_break", _record_row_break)
+_ROW_MARKDOWN.inline.ruler.after("html_inline", "capture_protected_tag", _protected_start_tag)
+
+
 def _independent_boundaries(block: Token, env: EnvType, scope: _SourceHTMLScope) -> set[int]:
     """Return the source offsets at which a paragraph row can begin or end."""
     if "<" not in block.content and "\n" not in block.content:
@@ -435,6 +453,24 @@ def _independent_boundaries(block: Token, env: EnvType, scope: _SourceHTMLScope)
     if scope.outside:
         boundaries.add(len(block.content))
     return boundaries
+
+
+def _first_text_row(rows: list[str], text: list[str]) -> int | None:
+    """Tell at which of its source rows the text of a block begins.
+
+    The block map counts every row. The text can lack rows at either end that
+    look blank, and markdown-it-py versions differ in which ones, so count how
+    many the text still begins with. None when rows and text do not fit.
+    """
+    def blank_rows(some: list[str]) -> int:
+        return next((i for i, row in enumerate(some) if row.strip()), len(some))
+
+    missing = len(rows) - len(text)
+    if missing == 0:
+        return 0
+    above = blank_rows(rows) - blank_rows(text)
+    below = rows[above + len(text):]
+    return above if 0 <= above <= missing and blank_rows(below) == len(below) else None
 
 
 def markdown_row_blocks(body: str, lines: list[str]) -> Iterator[tuple[Token, set[int]]]:
@@ -458,17 +494,11 @@ def markdown_row_blocks(body: str, lines: list[str]) -> Iterator[tuple[Token, se
                 inline = blocks[index + 1]
                 assert inline.map is not None
                 boundaries = _independent_boundaries(inline, env, scope)
-                first, end = inline.map
-                offsets = [-1, *(m.start() for m in re.finditer("\n", inline.content)), len(inline.content)]
-                # markdown-it-py up to 4.3 drops rows of, say, a no-break space from either
-                # end of the text; later versions keep them. The block map counts them
-                # anyway, so skip only as many as the text lacks.
-                while end - first >= len(offsets) and not lines[first].strip():
-                    first += 1
-                while end - first >= len(offsets) and not lines[end - 1].strip():
-                    end -= 1
-                if len(offsets) == end - first + 1:
-                    rows.update(first + i for i in range(end - first)
+                first = _first_text_row(lines[slice(*inline.map)], inline.content.split("\n"))
+                if first is not None:
+                    first += inline.map[0]
+                    offsets = [-1, *(m.start() for m in re.finditer("\n", inline.content)), len(inline.content)]
+                    rows.update(first + i for i in range(len(offsets) - 1)
                                 if offsets[i] in boundaries and offsets[i + 1] in boundaries)
         except (ValueError, AssertionError):
             # After malformed HTML we can only establish the earlier rows.

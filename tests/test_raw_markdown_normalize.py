@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from itertools import product
 from pathlib import Path
 from typing import BinaryIO
 from unittest.mock import patch
@@ -482,6 +483,37 @@ Body text.
                         self.assertEqual(split_frontmatter(path.read_text(encoding="utf-8"))[2], f"\n{before}{after}")
                         self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
 
+    def test_lines_that_look_blank_do_not_shift_the_row_that_is_removed(self) -> None:
+        # A parser can drop such lines at one end of a paragraph and keep them at the other.
+        example = "Intro.\nAn example: `begin\nblob:http://localhost/123\nend` here.\n"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for above, below in product(("", "\u0085\n" * 2, "\u00a0\n" * 2, "\u00a0\n\u0085\n"), repeat=2):
+                with self.subTest(above=above, below=below):
+                    path.write_text(f"{above}{example}{below}", encoding="utf-8")
+                    result = apply_raw_markdown_normalization(vault, path)
+                    self.assertEqual(result.removed_noise_classes, [])
+                    self.assertIn(example, path.read_text(encoding="utf-8"))
+
+    def test_start_tag_that_commonmark_reads_as_text_protects_what_it_quotes(self) -> None:
+        blob = "blob:http://localhost/123\n"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            vault = Path(temp_dir)
+            path = vault / "article.md"
+            for name, attributes in (
+                ("code", " @x"), ("code", ' class="a"\u00a0id="b"'), ("code", "\n\u3000\nhidden"), ("Q", " cite='a>b' @x"),
+            ):
+                tag = f"<{name}{attributes}>"
+                with self.subTest(tag=tag):
+                    example = f"An example: {tag}\n{blob}</{name}> ends.\n"
+                    path.write_text(f"{example}{blob}Article. Literal `<code @x>` only.\n{blob}", encoding="utf-8")
+                    apply_raw_markdown_normalization(vault, path)
+                    self.assertEqual(
+                        split_frontmatter(path.read_text(encoding="utf-8"))[2],
+                        f"\n{example}Article. Literal `<code @x>` only.\n",
+                    )
+
     def test_blob_cleanup_respects_multiline_inline_syntax(self) -> None:
         url = "blob:http://localhost/123"
         image = f"![Photo]({url})"
@@ -517,7 +549,8 @@ Body text.
         banner = "This website uses cookies\nAllow all Customize Allow selection Deny"
         examples = (
             f'Code example <code\n\nclass="sample">\n{banner}\n</code> ends.',
-            f'Code example <code\u3000\n\n\u00a0\nclass="sample">\n{banner}\n</code> ends.',
+            f'Code example <code\n\n\u3000\nclass="sample">\n{banner}\n</code> ends.',
+            f"Code example <code\n\ndata-path=docs\u00a0/v1>\n{banner}\n</code> ends.",
             f"Editorial note <!-- comment\n\n{banner}\n\n--> ends.",
         )
         with tempfile.TemporaryDirectory() as temp_dir:
