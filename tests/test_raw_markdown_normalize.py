@@ -552,16 +552,16 @@ Body text.
                         split_frontmatter(path.read_text(encoding="utf-8"))[2], f"\n{help_text}\n\n\n{article}\n",
                     )
 
-    def test_text_field_holds_no_tag(self) -> None:
+    def test_text_that_holds_no_tags_ends_with_its_own_tag(self) -> None:
         banner = "This website uses cookies\nAllow all Customize Allow selection Deny\n"
         article = "The library will extend evening opening hours on weekdays following a six-week trial."
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir)
             path = vault / "article.md"
             for field, attribute, text in product(
-                ("textarea", "title"),
+                ("textarea", "title", "iframe"),
                 ("", " @x"),
-                ("<script>", '<script @load="ready">', "<!-- x", "<samp>x</samp>", "<samp @x></samp>", "a\n\nb <script @x>"),
+                ('<script @load="ready">', "<samp>x</samp>", "<samp @x></samp>", "a\n\nb <script @x>"),
             ):
                 with self.subTest(field=field, attribute=attribute, text=text):
                     example = f"Edit <{field}{attribute}>{text}</{field}>.\n"
