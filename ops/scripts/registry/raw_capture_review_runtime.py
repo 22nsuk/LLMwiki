@@ -47,10 +47,11 @@ MIN_TITLE_TOKENS = 3
 MIN_BODY_COMPARISON_CHARS = 160
 MIN_BOUNDARY_PROSE_CHARS = 80
 _RAW_TEXT_CLOSE = {tag: re.compile(rf"</{tag}(?=[ \t\r\n\f>])", re.I) for tag in ("script", "style")}
-_START_TAG = re.compile(r"<([a-z][a-z0-9:-]*)(?=[\s/>]|$)", re.I)
+_START_TAG = re.compile(r"<([a-z][a-z0-9:-]*(?:[._]+[a-z0-9:-]+)*)(?=[\s/>]|$)", re.I)
 _HIDDEN_START = re.compile(r"<!--|<(script|style)(?=[\s/>]|$)", re.I)
 # Complete attributes on the source document; a quoted '>' belongs to the value.
-_TAG_TAIL = re.compile(r"""[^'"<>]*(?:(?:"[^"]*"|'[^']*')[^'"<>]*)*>""")
+# As in HTML, a quote opens a value only right after the '='.
+_TAG_TAIL = re.compile(r"""(?>[^<>=]+|=\s*+(?:"[^"]*"|'[^']*'|(?!["'])))*+>""")
 _END_TAG_TAIL = re.compile(r"[ \t\r\n\f]*>")
 _COMMENT_END = re.compile(r"--!?>")
 
@@ -93,9 +94,28 @@ def _markup_end(source: str, opening: int, tag: str,
     return len(source)
 
 
+def _complete_start_tag(state: StateInline, silent: bool) -> bool:
+    """Take a start tag to its end for one also where CommonMark reads it as text.
+
+    To HTML ``<code @x>`` opens an element that protects what it quotes, and a
+    tag inside an attribute value opens none. Parser versions differ in this
+    too: from 4.4 on a no-break space between attributes makes a tag text.
+    """
+    opening = _START_TAG.match(state.src, state.pos)
+    tail = opening and _TAG_TAIL.match(state.src, opening.end(), state.posMax)
+    if not tail:
+        return False
+    if not silent:
+        state.push("html_inline", "", 0).content = state.src[state.pos:tail.end()]
+    state.pos = tail.end()
+    return True
+
+
 def _locate_inline_markup(state: StateInline, silent: bool) -> bool:
     start = state.pos
     parsed = html_inline(state, silent)
+    if not parsed and _complete_start_tag(state, silent):
+        return True
     match = _HIDDEN_START.match(state.src, start)
     if not match:
         if parsed:
@@ -105,8 +125,6 @@ def _locate_inline_markup(state: StateInline, silent: bool) -> bool:
     if not match:
         return False
     tag = (match[1] or "!--").lower()
-    if not parsed and tag != "!--" and _TAG_TAIL.match(state.src, match.end(), state.posMax):
-        return False  # CommonMark rejected a complete inline tag.
     end = _markup_end(state.src, start, tag)
     if not silent:
         token = state.tokens[-1] if parsed else state.push("html_inline", "", 0)
@@ -415,23 +433,6 @@ class _SourceHTMLScope(HTMLParser):
     @property
     def outside(self) -> bool:
         return not (self.open_tags or self.rawdata)
-
-
-def _complete_start_tag(state: StateInline, silent: bool) -> bool:
-    """Take a start tag for one also where CommonMark reads it as text.
-
-    To HTML ``<code @x>`` opens an element that protects what it quotes, and a
-    tag inside an attribute value opens none. Parser versions differ in this
-    too: from 4.4 on a no-break space between attributes makes a tag text.
-    """
-    opening = _START_TAG.match(state.src, state.pos)
-    tail = opening and _TAG_TAIL.match(state.src, opening.end(), state.posMax)
-    if not tail:
-        return False
-    if not silent:
-        state.push("html_inline", "", 0).content = state.src[state.pos:tail.end()]
-    state.pos = tail.end()
-    return True
 
 
 _ROW_MARKDOWN = MarkdownIt("commonmark")

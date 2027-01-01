@@ -23,6 +23,7 @@ from ops.scripts.core.schema_constants_runtime import (
 )
 from ops.scripts.core.schema_runtime import load_schema, validate_with_schema
 from ops.scripts.registry import raw_markdown_runtime
+from ops.scripts.registry.raw_intake_source_quality import extract_clean_lead
 from ops.scripts.registry.raw_markdown_normalize import build_report, main
 from ops.scripts.registry.raw_markdown_runtime import (
     apply_raw_markdown_normalization,
@@ -514,19 +515,42 @@ Body text.
                             self.assertNotIn("URL Source:", text)
                             self.assertTrue(text.endswith(f"\n{heading}Article text.\n"), text)
                             self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
+                for underline in ("---", "==="):
+                    with self.subTest(blank=blank, underline=underline):
+                        # Only a title directly above an underline belongs to it.
+                        rest = f"{blank}\n{underline}\n\nArticle text.\n"
+                        path.write_text("\n".join(headers) + f"\n{rest}", encoding="utf-8")
+                        result = apply_raw_markdown_normalization(vault, path)
+                        self.assertEqual(result.removed_noise_classes, ["transport_header"])
+                        self.assertEqual(
+                            split_frontmatter(path.read_text(encoding="utf-8"))[2].lstrip(), rest.lstrip(),
+                        )
+                        self.assertFalse(apply_raw_markdown_normalization(vault, path).changed)
 
     def test_tag_named_in_an_attribute_protects_nothing(self) -> None:
         banner = "This website uses cookies\nAllow all Customize Allow selection Deny\n"
+        article = (
+            "The library will extend evening opening hours on weekdays following a six-week trial, "
+            "and the council allocated funding for additional staff."
+        )
         with tempfile.TemporaryDirectory() as temp_dir:
             vault = Path(temp_dir)
             path = vault / "article.md"
-            for title in ("<code @x>", "<code>"):
-                with self.subTest(title=title):
-                    help_text = f'Text <span @click="go" title="{title}">Help</span>.\n'
-                    path.write_text(f"{help_text}\nblob:http://localhost/123\n\n{banner}", encoding="utf-8")
+            for name, title in (
+                *product(("span", "help-tip_v2", "help-tip.v2"), ("<code @x>", "<code>", "<script>", "<style>", "<!-- x")),
+                ("span data=it's", "<code>"),
+            ):
+                tag = f'{name} @click="go" title="{title}"'
+                with self.subTest(tag=tag):
+                    help_text = f"Text <{tag}>Help</{name.split()[0]}>.\n"
+                    source = f"{help_text}\nblob:http://localhost/123\n\n{banner}\n{article}\n"
+                    self.assertEqual(extract_clean_lead(source, min_chars=100), article)
+                    path.write_text(source, encoding="utf-8")
                     result = apply_raw_markdown_normalization(vault, path)
                     self.assertEqual(result.removed_noise_classes, ["cookie_banner", "blob_localhost"])
-                    self.assertEqual(split_frontmatter(path.read_text(encoding="utf-8"))[2], f"\n{help_text}")
+                    self.assertEqual(
+                        split_frontmatter(path.read_text(encoding="utf-8"))[2], f"\n{help_text}\n\n\n{article}\n",
+                    )
 
     def test_start_tag_that_commonmark_reads_as_text_protects_what_it_quotes(self) -> None:
         blob = "blob:http://localhost/123\n"
@@ -535,6 +559,7 @@ Body text.
             path = vault / "article.md"
             for name, attributes in (
                 ("code", " @x"), ("code", ' class="a"\u00a0id="b"'), ("code", "\n\u3000\nhidden"), ("Q", " cite='a>b' @x"),
+                ("code", " title=it's @x"),
             ):
                 tag = f"<{name}{attributes}>"
                 with self.subTest(tag=tag):
